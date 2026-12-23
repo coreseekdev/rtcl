@@ -156,19 +156,13 @@ fn return_options_value(t: &TclInterp, result: c_int) -> Value {
         pairs.push(v.clone());
     }
     pairs.push(Value::from_str("-code"));
-    pairs.push(Value::from_str(&if result == 2 {
-        t.return_code
-    } else {
-        result
-    }
-    .to_string()));
+    pairs.push(Value::from_str(
+        &if result == 2 { t.return_code } else { result }.to_string(),
+    ));
     pairs.push(Value::from_str("-level"));
-    pairs.push(Value::from_str(&if result == 2 {
-        t.return_level
-    } else {
-        0
-    }
-    .to_string()));
+    pairs.push(Value::from_str(
+        &if result == 2 { t.return_level } else { 0 }.to_string(),
+    ));
     if result == TCL_ERROR {
         if let Some(info) = &t.error_info {
             pairs.push(Value::from_str("-errorinfo"));
@@ -205,7 +199,9 @@ pub unsafe extern "C" fn Tcl_GetReturnOptions(
 }
 
 fn parse_ret_int(v: &Value) -> Option<i32> {
-    Value::from_str(v.as_str()).as_int().and_then(|n| i32::try_from(n).ok())
+    Value::from_str(v.as_str())
+        .as_int()
+        .and_then(|n| i32::try_from(n).ok())
 }
 
 #[no_mangle]
@@ -274,7 +270,10 @@ pub unsafe extern "C" fn Tcl_SetReturnOptions(
                 None => {
                     return set_error(
                         interp,
-                        &format!("bad -errorline value \"{}\": expected integer", val.as_str()),
+                        &format!(
+                            "bad -errorline value \"{}\": expected integer",
+                            val.as_str()
+                        ),
                     )
                 }
             },
@@ -348,11 +347,7 @@ mod tests {
         interp
     }
 
-    unsafe fn opt(
-        interp: *mut TclInterp,
-        options: *mut TclObj,
-        key: &str,
-    ) -> Option<String> {
+    unsafe fn opt(interp: *mut TclInterp, options: *mut TclObj, key: &str) -> Option<String> {
         let k = new_obj_from_str(key);
         Tcl_IncrRefCount(k);
         let mut out: *mut TclObj = ptr::null_mut();
@@ -393,7 +388,10 @@ mod tests {
             Tcl_IncrRefCount(opts);
             assert_eq!(opt(interp, opts, "-code").as_deref(), Some("1"));
             assert_eq!(opt(interp, opts, "-level").as_deref(), Some("0"));
-            assert_eq!(opt(interp, opts, "-errorinfo").as_deref(), Some("basedetail"));
+            assert_eq!(
+                opt(interp, opts, "-errorinfo").as_deref(),
+                Some("basedetail")
+            );
             assert_eq!(opt(interp, opts, "-errorcode").as_deref(), Some("MY CODE"));
             assert_eq!(opt(interp, opts, "-errorline").as_deref(), Some("7"));
             Tcl_DecrRefCount(opts);

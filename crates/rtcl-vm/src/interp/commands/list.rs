@@ -176,12 +176,7 @@ pub fn set_error_code_list(interp: &mut Interp, elems: &[&str]) {
 }
 
 /// Render Tcl_HashStats output (dict/array `info`/`statistics`).
-pub fn hash_stats_report(
-    entries: usize,
-    buckets: u64,
-    hist: &[u64; 11],
-    avg: f64,
-) -> String {
+pub fn hash_stats_report(entries: usize, buckets: u64, hist: &[u64; 11], avg: f64) -> String {
     let mut out = format!("{entries} entries in table, {buckets} buckets\n");
     for (n, count) in hist.iter().enumerate() {
         let label = if n == 10 {

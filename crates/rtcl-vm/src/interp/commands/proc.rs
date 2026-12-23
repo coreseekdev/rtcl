@@ -273,14 +273,28 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         {
             Some(code)
         } else {
-            let code = compile_body_cl(interp, &defaults, &body, &shadows, None, rtcl_ir::UnitKind::ProcBody);
+            let code = compile_body_cl(
+                interp,
+                &defaults,
+                &body,
+                &shadows,
+                None,
+                rtcl_ir::UnitKind::ProcBody,
+            );
             if let Some(code) = &code {
                 super::super::boot_snapshot::proc_body_insert(&params_key, &body, code);
             }
             code
         }
     } else {
-        compile_body_cl(interp, &defaults, &body, &shadows, body_cl.clone(), rtcl_ir::UnitKind::ProcBody)
+        compile_body_cl(
+            interp,
+            &defaults,
+            &body,
+            &shadows,
+            body_cl.clone(),
+            rtcl_ir::UnitKind::ProcBody,
+        )
     };
     if let Some(code) = &compiled {
         interp.const_pool_insert(code);
@@ -534,8 +548,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     let term = args[1].as_str();
     let term_cl = args[1].cl_locs();
-    let (prov_file, prov_base, prov_anchored) =
-        body_provenance(interp, 1, &args[1], args.len());
+    let (prov_file, prov_base, prov_anchored) = body_provenance(interp, 1, &args[1], args.len());
     // 运行期 lambda（词元非源字面量、无 cl 映射、无第三元 ns）的参数表解析、
     // 体编译与 ProcDef 装配对同一 term 文本恒定 → 整份 `Rc<ProcDef>` 记忆
     // （lambda_def_cache）；命中时每次调用只余 call_proc。源锚定 lambda
@@ -545,7 +558,10 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         && lambda.len() == 2
         && !super::super::vm_exec::diagnostic_mode();
     let mut ns_override: Option<String> = None;
-    let proc_def: Rc<ProcDef> = match memo_ok.then(|| interp.cc.lambda_def_cache.get(term).cloned()).flatten() {
+    let proc_def: Rc<ProcDef> = match memo_ok
+        .then(|| interp.cc.lambda_def_cache.get(term).cloned())
+        .flatten()
+    {
         Some(def) => def,
         None => {
             let param_list = lambda[0].as_list().unwrap_or_default();
@@ -568,84 +584,86 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else {
                 None
             };
-    // Build param defaults (same logic as cmd_proc).  Parse errors carry
-    // a `(parsing lambda expression "<term>")` frame between the message
-    // and the caller's harness frame: pre-seed errorInfo so the harness
-    // logs the command as `invoked from within` (tclsh ERR_ALREADY_LOGGED).
-    let defaults = match parse_param_specs(&param_list) {
-        Ok(d) => d,
-        Err(e) => {
-            interp.error_state.set_err_info(Some(format!(
-                "{}\n    (parsing lambda expression \"{}\")",
-                e,
-                args[1].as_str()
-            )));
-            return Err(e);
-        }
-    };
-
-    // tclsh compiles lambda bodies like proc bodies (a proc-context unit
-    // with compiledLocals): inline foreach/lmap, frameless construct-body
-    // errors, plain loop-variable writes.  Memoised by the term string —
-    // the term IS the lambda's identity — and gated per call by the same
-    // epoch/trace checks as proc bodies in `call_proc`.
-    // F4 诊断模式：lambda_code_cache 全旁路——每 apply 重新编译
-    // （unfused 形由 compile_proc_body 按 diagnostic_mode 取形）。
-    let term = args[1].as_str();
-    let term_cl = args[1].cl_locs();
-    let body_off = rtcl_parser::scan::list_element_byte_span(term, 1)
-        .map(|(s, _)| s)
-        .unwrap_or(0)
-        .min(term.len());
-    let body_cl: Option<Rc<[u32]>> = {
-        let sliced = rtcl_ir::bytecode::slice_cl(
-            term_cl.as_deref(),
-            body_off as u32,
-            (body_off + body.len()).min(term.len()) as u32,
-        );
-        (!sliced.is_empty()).then(|| Rc::from(sliced))
-    };
-    let cacheable = body_cl.is_none() && !super::super::vm_exec::diagnostic_mode();
-    let compiled = match cacheable
-        .then(|| interp.cc.lambda_code_cache.get(term))
-        .flatten()
-    {
-        Some(c) => Some(Rc::clone(c)),
-        None => {
-            let shadows = interp.shadowed_tier1_folds_any_ns();
-            let c = compile_body_cl(interp, &defaults, &body, &shadows, body_cl.clone(), rtcl_ir::UnitKind::LambdaBody);
-            if cacheable {
-                if let Some(code) = &c {
-                    // F4 诊断模式：编译即用，不驻 lambda_code_cache。
-                    let cost = code.estimated_heap_size() + term.len() * 2 + 64;
-                    if interp.cc.lambda_code_cache.len() >= 1024
-                        || interp.cc.lambda_code_cache_bytes + cost
-                            > crate::interp::LAMBDA_CACHE_BYTE_BUDGET
-                    {
-                        interp.cc.lambda_code_cache.clear();
-                        interp.cc.lambda_code_cache_bytes = 0;
-                    }
-                    interp.const_pool_insert(code);
-                    interp
-                        .cc
-                        .lambda_code_cache
-                        .insert(term.to_string(), Rc::clone(code));
-                    interp.cc.lambda_code_cache_bytes += cost;
+            // Build param defaults (same logic as cmd_proc).  Parse errors carry
+            // a `(parsing lambda expression "<term>")` frame between the message
+            // and the caller's harness frame: pre-seed errorInfo so the harness
+            // logs the command as `invoked from within` (tclsh ERR_ALREADY_LOGGED).
+            let defaults = match parse_param_specs(&param_list) {
+                Ok(d) => d,
+                Err(e) => {
+                    interp.error_state.set_err_info(Some(format!(
+                        "{}\n    (parsing lambda expression \"{}\")",
+                        e,
+                        args[1].as_str()
+                    )));
+                    return Err(e);
                 }
-            }
-            c
-        }
-    };
+            };
 
-            let (src_file, mut body_base, src_anchored) =
-                (prov_file, prov_base, prov_anchored);
-            if src_file.is_some() {
-                body_base += rtcl_ir::bytecode::count_lines_with_cl(
-                    term,
+            // tclsh compiles lambda bodies like proc bodies (a proc-context unit
+            // with compiledLocals): inline foreach/lmap, frameless construct-body
+            // errors, plain loop-variable writes.  Memoised by the term string —
+            // the term IS the lambda's identity — and gated per call by the same
+            // epoch/trace checks as proc bodies in `call_proc`.
+            // F4 诊断模式：lambda_code_cache 全旁路——每 apply 重新编译
+            // （unfused 形由 compile_proc_body 按 diagnostic_mode 取形）。
+            let term = args[1].as_str();
+            let term_cl = args[1].cl_locs();
+            let body_off = rtcl_parser::scan::list_element_byte_span(term, 1)
+                .map(|(s, _)| s)
+                .unwrap_or(0)
+                .min(term.len());
+            let body_cl: Option<Rc<[u32]>> = {
+                let sliced = rtcl_ir::bytecode::slice_cl(
                     term_cl.as_deref(),
-                    0,
-                    body_off,
+                    body_off as u32,
+                    (body_off + body.len()).min(term.len()) as u32,
                 );
+                (!sliced.is_empty()).then(|| Rc::from(sliced))
+            };
+            let cacheable = body_cl.is_none() && !super::super::vm_exec::diagnostic_mode();
+            let compiled = match cacheable
+                .then(|| interp.cc.lambda_code_cache.get(term))
+                .flatten()
+            {
+                Some(c) => Some(Rc::clone(c)),
+                None => {
+                    let shadows = interp.shadowed_tier1_folds_any_ns();
+                    let c = compile_body_cl(
+                        interp,
+                        &defaults,
+                        &body,
+                        &shadows,
+                        body_cl.clone(),
+                        rtcl_ir::UnitKind::LambdaBody,
+                    );
+                    if cacheable {
+                        if let Some(code) = &c {
+                            // F4 诊断模式：编译即用，不驻 lambda_code_cache。
+                            let cost = code.estimated_heap_size() + term.len() * 2 + 64;
+                            if interp.cc.lambda_code_cache.len() >= 1024
+                                || interp.cc.lambda_code_cache_bytes + cost
+                                    > crate::interp::LAMBDA_CACHE_BYTE_BUDGET
+                            {
+                                interp.cc.lambda_code_cache.clear();
+                                interp.cc.lambda_code_cache_bytes = 0;
+                            }
+                            interp.const_pool_insert(code);
+                            interp
+                                .cc
+                                .lambda_code_cache
+                                .insert(term.to_string(), Rc::clone(code));
+                            interp.cc.lambda_code_cache_bytes += cost;
+                        }
+                    }
+                    c
+                }
+            };
+
+            let (src_file, mut body_base, src_anchored) = (prov_file, prov_base, prov_anchored);
+            if src_file.is_some() {
+                body_base +=
+                    rtcl_ir::bytecode::count_lines_with_cl(term, term_cl.as_deref(), 0, body_off);
             }
             let proc_def = ProcDef {
                 params: Rc::from(defaults),

@@ -101,7 +101,11 @@ impl<'a> TargetMut<'a> {
     }
 }
 
-fn with_target_mut<R>(interp: &mut Interp, target: &DefineTarget, f: impl FnOnce(&mut TargetMut) -> R) -> Option<R> {
+fn with_target_mut<R>(
+    interp: &mut Interp,
+    target: &DefineTarget,
+    f: impl FnOnce(&mut TargetMut) -> R,
+) -> Option<R> {
     let mut st = oo_mut!(interp);
     let mut part = match target {
         DefineTarget::Class(c) => TargetMut::Class(st.class_of_mut(c)?),
@@ -366,7 +370,8 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
     let Some(target) = oo!(interp).define_stack.last().cloned() else {
         return Err(Error::invalid_command(word));
     };
-    let cmd_name = oo!(interp).define_cmd_prefix
+    let cmd_name = oo!(interp)
+        .define_cmd_prefix
         .as_ref()
         .map_or_else(|| word.to_string(), |prefix| format!("{prefix} {word}"));
     if let Some(spec) = def_word_spec(word) {

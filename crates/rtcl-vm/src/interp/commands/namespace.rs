@@ -1288,15 +1288,14 @@ fn ns_children(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .collect();
     tails.reverse();
     let normal: Vec<String> = tails.iter().map(|s| (*s).to_string()).collect();
-    let ordered: Vec<String> = match crate::interp::extensions::namespace_children_override(
-        interp, &ns, &normal,
-    ) {
-        Some(custom) => custom,
-        None => crate::interp::tclhash::tcl_order(normal.iter().map(|s| s.as_str()))
-            .into_iter()
-            .map(String::from)
-            .collect(),
-    };
+    let ordered: Vec<String> =
+        match crate::interp::extensions::namespace_children_override(interp, &ns, &normal) {
+            Some(custom) => custom,
+            None => crate::interp::tclhash::tcl_order(normal.iter().map(|s| s.as_str()))
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        };
     let children: Vec<Value> = ordered
         .into_iter()
         .filter(|tail| matches(&child_name(tail), tail))
@@ -1371,8 +1370,7 @@ fn ns_which(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if crate::interp::extensions::qualified_virtual_command(interp, &qualified).is_some() {
                 return Ok(Value::from_str(&qualified));
             }
-            if let Some(helper) =
-                crate::interp::extensions::helper_command_name(interp, &cur, name)
+            if let Some(helper) = crate::interp::extensions::helper_command_name(interp, &cur, name)
             {
                 if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
                     return Ok(Value::from_str(&helper));
@@ -2431,7 +2429,11 @@ fn info_ensemble_words(interp: &mut Interp) -> Vec<String> {
     words
 }
 
-pub fn ens_step_rewrites(interp: &mut Interp, cmd_name: &str, args: &[Value]) -> Option<Vec<Vec<Value>>> {
+pub fn ens_step_rewrites(
+    interp: &mut Interp,
+    cmd_name: &str,
+    args: &[Value],
+) -> Option<Vec<Vec<Value>>> {
     if args.len() < 2 {
         return None;
     }

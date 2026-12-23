@@ -88,7 +88,12 @@ unsafe fn intern(interp: *mut TclInterp, name: String) -> *mut TclNamespace {
 }
 
 /// 名称 → 规范全名（`::` / `::foo`）。
-unsafe fn canonical(interp: *mut TclInterp, name: &str, context: *mut TclNamespace, global_only: bool) -> Option<String> {
+unsafe fn canonical(
+    interp: *mut TclInterp,
+    name: &str,
+    context: *mut TclNamespace,
+    global_only: bool,
+) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {
         return None;
@@ -194,7 +199,8 @@ pub unsafe extern "C" fn Tcl_DeleteNamespace(ns: *mut TclNamespace) {
     let name = (*ns).name.to_string_lossy().into_owned();
     let client = (*ns).client_data;
     let delete = (*ns).delete_proc;
-    let interp = crate::INTERP_BY_INNER.with(|m| m.try_borrow().ok().and_then(|m| m.get(&key).copied()));
+    let interp =
+        crate::INTERP_BY_INNER.with(|m| m.try_borrow().ok().and_then(|m| m.get(&key).copied()));
     if let Some(interp) = interp {
         let _ = eval_capture(interp, &format!("namespace delete {}", quote_word(&name)));
     }
@@ -212,7 +218,11 @@ pub unsafe extern "C" fn Tcl_DeleteNamespace(ns: *mut TclNamespace) {
     drop(Box::from_raw(ns));
 }
 
-unsafe fn ns_script(interp: *mut TclInterp, ns: *mut TclNamespace, sub: &str) -> Result<String, String> {
+unsafe fn ns_script(
+    interp: *mut TclInterp,
+    ns: *mut TclNamespace,
+    sub: &str,
+) -> Result<String, String> {
     if interp.is_null() {
         return Err("null interp".to_string());
     }
@@ -221,7 +231,10 @@ unsafe fn ns_script(interp: *mut TclInterp, ns: *mut TclNamespace, sub: &str) ->
     } else {
         (*ns).name.to_string_lossy().into_owned()
     };
-    eval_capture(interp, &format!("namespace eval {} {{{}}}", quote_word(&name), sub))
+    eval_capture(
+        interp,
+        &format!("namespace eval {} {{{}}}", quote_word(&name), sub),
+    )
 }
 
 #[no_mangle]
@@ -232,7 +245,10 @@ pub unsafe extern "C" fn Tcl_AppendExportList(
 ) -> c_int {
     match ns_script(interp, ns, "namespace export") {
         Ok(list) => {
-            let tmp = crate::Tcl_NewStringObj(list.as_ptr() as *const c_char, list.len() as crate::TclSize);
+            let tmp = crate::Tcl_NewStringObj(
+                list.as_ptr() as *const c_char,
+                list.len() as crate::TclSize,
+            );
             let rc = crate::Tcl_ListObjAppendList(interp, obj, tmp);
             crate::Tcl_DecrRefCount(tmp);
             rc
@@ -274,7 +290,11 @@ pub unsafe extern "C" fn Tcl_Import(
         return TCL_ERROR;
     }
     let pat = CStr::from_ptr(pattern).to_string_lossy();
-    match ns_script(interp, ns, &format!("namespace import {}", quote_word(&pat))) {
+    match ns_script(
+        interp,
+        ns,
+        &format!("namespace import {}", quote_word(&pat)),
+    ) {
         Ok(_) => TCL_OK,
         Err(_) => TCL_ERROR,
     }
@@ -290,7 +310,11 @@ pub unsafe extern "C" fn Tcl_ForgetImport(
         return TCL_ERROR;
     }
     let pat = CStr::from_ptr(pattern).to_string_lossy();
-    match ns_script(interp, ns, &format!("namespace forget {}", quote_word(&pat))) {
+    match ns_script(
+        interp,
+        ns,
+        &format!("namespace forget {}", quote_word(&pat)),
+    ) {
         Ok(_) => TCL_OK,
         Err(_) => TCL_ERROR,
     }
@@ -365,30 +389,54 @@ mod tests {
             assert_eq!((*global).name.to_string_lossy(), "::");
             assert_eq!(Tcl_GetCurrentNamespace(interp), global);
 
-            let created = Tcl_CreateNamespace(interp, b"::foo\0".as_ptr() as *const c_char, ptr::null_mut(), None);
+            let created = Tcl_CreateNamespace(
+                interp,
+                b"::foo\0".as_ptr() as *const c_char,
+                ptr::null_mut(),
+                None,
+            );
             assert!(!created.is_null());
             assert_eq!((*created).name.to_string_lossy(), "::foo");
             // 相对名解析 + 句柄身份
             let found = Tcl_FindNamespace(interp, b"foo\0".as_ptr() as *const c_char, global, 0);
             assert_eq!(found, created);
-            let fq = Tcl_FindNamespace(interp, b"::foo\0".as_ptr() as *const c_char, ptr::null_mut(), 0);
+            let fq = Tcl_FindNamespace(
+                interp,
+                b"::foo\0".as_ptr() as *const c_char,
+                ptr::null_mut(),
+                0,
+            );
             assert_eq!(fq, created);
-            assert!(Tcl_FindNamespace(interp, b"::nope\0".as_ptr() as *const c_char, ptr::null_mut(), 0).is_null());
+            assert!(Tcl_FindNamespace(
+                interp,
+                b"::nope\0".as_ptr() as *const c_char,
+                ptr::null_mut(),
+                0
+            )
+            .is_null());
 
-            assert_eq!(Tcl_Export(interp, created, b"*\0".as_ptr() as *const c_char, 1), TCL_OK);
+            assert_eq!(
+                Tcl_Export(interp, created, b"*\0".as_ptr() as *const c_char, 1),
+                TCL_OK
+            );
             let list = crate::Tcl_NewObj();
             assert_eq!(Tcl_AppendExportList(interp, created, list), TCL_OK);
             assert_eq!(obj_string(list), "*");
             crate::Tcl_DecrRefCount(list);
 
             Tcl_DeleteNamespace(created);
-            assert!(Tcl_FindNamespace(interp, b"::foo\0".as_ptr() as *const c_char, ptr::null_mut(), 0).is_null());
+            assert!(Tcl_FindNamespace(
+                interp,
+                b"::foo\0".as_ptr() as *const c_char,
+                ptr::null_mut(),
+                0
+            )
+            .is_null());
             crate::Tcl_DeleteInterp(interp);
         }
     }
 
-    static TEARDOWN_CALLS: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
+    static TEARDOWN_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     unsafe extern "C" fn on_delete(_cd: *mut c_void) {
         TEARDOWN_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }

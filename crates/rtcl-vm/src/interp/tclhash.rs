@@ -233,10 +233,7 @@ pub fn tcl_order<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
 /// arr-list 批：同 [`tcl_order`] 的重放，但载荷 `K` 随键重排（调用方
 /// 免去重排后的二次查找/重探测——array get 批径把 (键, 值格) 对整列
 /// 直排）。
-pub fn tcl_order_payload<'a, K: Copy>(
-    items: &[K],
-    key_of: impl Fn(&K) -> &'a str,
-) -> Vec<K> {
+pub fn tcl_order_payload<'a, K: Copy>(items: &[K], key_of: impl Fn(&K) -> &'a str) -> Vec<K> {
     let mut t = TclTable::<'a, K, &'a str>::new();
     items.iter().for_each(|i| t.insert(key_of(i), *i));
     t.iteration_order()

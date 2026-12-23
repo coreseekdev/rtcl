@@ -15,7 +15,8 @@ pub struct TclStubs {
     pub slots: [*const c_void; 703],
 }
 
-pub const TCL_STUB_MAGIC: c_int = (0xFCA3BACBu32.wrapping_add(std::mem::size_of::<usize>() as u32)) as i32;
+pub const TCL_STUB_MAGIC: c_int =
+    (0xFCA3BACBu32.wrapping_add(std::mem::size_of::<usize>() as u32)) as i32;
 
 pub fn empty_stubs() -> TclStubs {
     TclStubs {

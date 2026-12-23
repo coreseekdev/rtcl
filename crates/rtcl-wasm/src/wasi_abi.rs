@@ -459,12 +459,7 @@ pub extern "C" fn rtcl_resource_stats_copy(handle: u32, out: *mut u8, cap: usize
     copy_out(handle, |st| &st.stats, out, cap)
 }
 
-fn copy_out(
-    handle: u32,
-    pick: impl Fn(&State) -> &String,
-    out: *mut u8,
-    cap: usize,
-) -> usize {
+fn copy_out(handle: u32, pick: impl Fn(&State) -> &String, out: *mut u8, cap: usize) -> usize {
     with_state(
         handle,
         |st| {

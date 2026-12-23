@@ -32,7 +32,9 @@ fn bridge_recorder(interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Res
 fn setup() -> Interp {
     let mut interp = Interp::new();
     interp.register_command("__rtcl_http", bridge_recorder);
-    interp.load_runtime_module("http").expect("load http module");
+    interp
+        .load_runtime_module("http")
+        .expect("load http module");
     interp.eval("set ::http_test_log {}").unwrap();
     interp
 }

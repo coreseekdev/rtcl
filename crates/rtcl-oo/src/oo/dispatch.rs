@@ -298,7 +298,12 @@ oo_fn_table! {
     fn link_private_var(interp: &mut Interp, fi: usize, name: &str, objkey: &str) -> bool { let name_sym = interp.syms.borrow_mut().intern(name); if let Some(UpvarLink::Global(g)) = interp.frames[fi].upvars.get(&name_sym).cloned() { if interp.syms.borrow().get(g) == objkey { return true; } } let slot = interp.frames[fi].slot_index_of(name).map(|i| i as u32); let glink = UpvarLink::Global(interp.syms.borrow_mut().intern(objkey)); interp.degrade_frame_link_sym(fi, name_sym, slot, &glink); if let Some(v) = interp.global_get(objkey).cloned().or_else(|| interp.global_get(name).cloned()) { frame_local_insert(&mut interp.frames[fi], name.to_string(), v); } interp.frames[fi].upvars.insert(name_sym, glink); interp.shadow_prelink_var(fi, name); frame_log_link(&mut interp.frames[fi], name); false }
     pub(super) fn oo_variable_method(interp: &mut Interp, obj_ns: &str, call_args: &[Value]) -> Result<Value> { let caller_ns = current_ns_str(interp); let objkey_prefix = format!("{obj_ns}::"); for a in call_args { let name = a.as_str(); let private_suffix = active_private_suffix(interp, name); if name.contains("::") { return Err(oo_runtime_error(interp, ec::TCL_UPVAR_INVERTED, format!("variable name \"{name}\" illegal: must not contain namespace separator"))); } if split_array_ref(name).is_some() { return Err(oo_runtime_error(interp, ec::TCL_UPVAR_LOCAL_ELEMENT, format!("can't define \"{name}\": name refers to an element in an array"))); } let frame_idx = interp.var_frame_idx(); if let Some(fi) = frame_idx { let exists = interp.var_frame().and_then(|f| frame_local_get(f, name)).is_some_and(|v| !v.is_unset()); if exists { oo_bail!(interp; ec::TCL_UPVAR_EXISTS; format!("variable \"{name}\" already exists")); } let _ = fi; } else { let alias_key = interp.canonical_global_in(&caller_ns, name); if alias_key == format!("{objkey_prefix}{name}") { oo_bail!(interp; ec::TCL_UPVAR_SELF; "can't upvar from variable to itself"); } if interp.var_arena.root().get(&alias_key).is_some_and(|v| v.has_value() || v.is_array()) { oo_bail!(interp; ec::TCL_UPVAR_EXISTS; format!("variable \"{name}\" already exists")); } } let target_local = private_suffix.clone().unwrap_or_else(|| name.to_string()); let objkey = if private_suffix.is_some() { format!("{}::{}", obj_ns.trim_start_matches(':'), target_local) } else { format!("{objkey_prefix}{target_local}") }; interp.global_note_phantom(&objkey); if let Some(info) = interp.ns.namespaces.get_mut(obj_ns) { info.variables.insert(target_local.clone()); } if let (Some(_), Some(fi)) = (&private_suffix, frame_idx) { if link_private_var(interp, fi, name, &objkey) { continue; } } else if let Some(_) = frame_idx { let ns_id = interp.syms.borrow_mut().intern(obj_ns); let prev = std::mem::replace(&mut interp.current_namespace, ns_id); let one = [Value::from_str("variable"), a.clone()]; let r = interp.dispatch_values(&one); interp.current_namespace = prev; r?; } else { let alias_key = interp.canonical_global_in(&caller_ns, name); let target_sym = interp.syms.borrow_mut().intern(objkey.as_str()); interp.var_arena.root_mut().set_link(&alias_key, target_sym); interp.top_flush(); interp.top_slots = None; } } Ok(Value::empty()) }
 }
-pub(super) fn object_ns_of(interp: &Interp, key: &str) -> String { oo!(interp).obj_get(key).map_or_else(|| "::".to_string(), |o| oo!(interp).name_of(o.ns).to_string()) }
+pub(super) fn object_ns_of(interp: &Interp, key: &str) -> String {
+    oo!(interp).obj_get(key).map_or_else(
+        || "::".to_string(),
+        |o| oo!(interp).name_of(o.ns).to_string(),
+    )
+}
 
 oo_fn_table! {
     pub(super) fn object_ns_id_of(interp: &Interp, key: &str) -> u32 { let root = oo!(interp).root_ns_id; oo!(interp).obj_get(key).map_or(root, |o| o.ns) }
@@ -396,7 +401,8 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
         return Err(torn_down_error(interp, args[1].as_str()));
     }
     if args.len() >= 2 {
-        let key_name = oo!(interp).name_of(key_id).to_string(); let fast_ctx_id = match my_call_ctx(interp, &key_name) {
+        let key_name = oo!(interp).name_of(key_id).to_string();
+        let fast_ctx_id = match my_call_ctx(interp, &key_name) {
             Some(Owner::Class(cid)) => cid,
             _ => 0,
         };
@@ -412,17 +418,17 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
         };
         if let Some((k, m, ch)) = cached_hit {
             return exec_chain_cached(
-                    interp,
-                    k,
-                    m,
-                    &ch,
-                    &args[2..],
-                    typed,
-                    &args[0],
-                    false,
-                    None,
-                    true,
-                );
+                interp,
+                k,
+                m,
+                &ch,
+                &args[2..],
+                typed,
+                &args[0],
+                false,
+                None,
+                true,
+            );
         }
     }
     if args.len() < 2 {

@@ -4,13 +4,13 @@
 //! 放在解释器的通用 `module_states` 槽位中，核心不解释其内容。
 //! 命名服务供模块与宿主在运行时动态协商能力，不预置固定服务清单。
 
-use crate::error::{Error, ErrorCode, Result};
 use crate::command::CommandFunc;
+use crate::error::{Error, ErrorCode, Result};
 use crate::interp::ext_registry::ExtRegistryEntry;
-use rtcl_parser::CommandEmitter;
 use crate::interp::varmap::FxHashedMap;
 use crate::interp::Interp;
 use crate::value::Value;
+use rtcl_parser::CommandEmitter;
 use std::rc::Rc;
 
 pub type ServiceHandler = Rc<dyn Fn(&mut Interp, &[Value]) -> Result<Value>>;
@@ -367,8 +367,7 @@ impl RuntimeModuleState {
         for n in owned_emitters {
             Rc::make_mut(&mut self.command_emitters).remove(&n);
         }
-        Rc::make_mut(&mut self.prefix_emitters)
-            .retain(|e| e.owner.as_deref() != Some(name));
+        Rc::make_mut(&mut self.prefix_emitters).retain(|e| e.owner.as_deref() != Some(name));
         if self.loading.as_deref() == Some(name) {
             self.loading = None;
         }
@@ -404,7 +403,10 @@ impl RuntimeModuleState {
 
     pub fn register_bytecode_module(&mut self, def: RuntimeModuleBytecode) {
         let bare = def.name.trim_start_matches("::").to_string();
-        let payload = Rc::new(RuntimeModuleBytecode { name: bare.clone(), ..def });
+        let payload = Rc::new(RuntimeModuleBytecode {
+            name: bare.clone(),
+            ..def
+        });
         let module_def = RuntimeModuleDef {
             name: bare.clone(),
             packages: payload.packages.clone(),
@@ -464,7 +466,9 @@ impl RuntimeModuleState {
     }
 
     pub fn unregister_query_service(&mut self, name: &str) -> bool {
-        Rc::make_mut(&mut self.query_services).remove(name).is_some()
+        Rc::make_mut(&mut self.query_services)
+            .remove(name)
+            .is_some()
     }
 
     pub fn query_service_handler(&self, name: &str) -> Option<QueryServiceHandler> {
@@ -523,7 +527,9 @@ impl RuntimeModuleState {
 
     /// 撤销扩展命令表项。
     pub fn unregister_ext(&mut self, ext_id: u16) -> Option<ExtRegistryEntry> {
-        Rc::make_mut(&mut self.ext_registry).remove(&ext_id).map(|(_, e)| e)
+        Rc::make_mut(&mut self.ext_registry)
+            .remove(&ext_id)
+            .map(|(_, e)| e)
     }
 
     /// 查询扩展命令表项（克隆 Rc；不存在 = None）。
@@ -566,7 +572,9 @@ impl RuntimeModuleState {
 
     /// 移除编译期命令 emitter。
     pub fn unregister_command_emitter(&mut self, name: &str) -> bool {
-        Rc::make_mut(&mut self.command_emitters).remove(name).is_some()
+        Rc::make_mut(&mut self.command_emitters)
+            .remove(name)
+            .is_some()
     }
 
     /// 登记整族前缀 emitter 规则（模块拥有；卸载清表）。
@@ -687,9 +695,9 @@ impl RuntimeModuleState {
             if self.loaded.contains_key(module) {
                 continue;
             }
-            if def.autoload.iter().any(|trigger| {
-                matches!(trigger, AutoloadTrigger::InfoSubcommand(s) if s == subcommand)
-            }) {
+            if def.autoload.iter().any(
+                |trigger| matches!(trigger, AutoloadTrigger::InfoSubcommand(s) if s == subcommand),
+            ) {
                 return Some(module.clone());
             }
         }
@@ -777,7 +785,9 @@ pub(crate) fn bytecode_module_install(interp: &mut Interp) -> std::result::Resul
         return Err("bytecode module install outside module loading".to_string());
     };
     let Some(payload) = interp.runtime_modules.bytecode_module(&module) else {
-        return Err(format!("runtime module \"{module}\" has no bytecode payload"));
+        return Err(format!(
+            "runtime module \"{module}\" has no bytecode payload"
+        ));
     };
     for (name, unit) in &payload.units {
         interp.register_module_bytecode_unit(name, Rc::clone(unit));
@@ -831,10 +841,7 @@ fn command_module_install(interp: &mut Interp) -> std::result::Result<(), String
                 interp.ensure_ns_path(parent);
             }
         }
-        let mut parts: Vec<String> = words
-            .iter()
-            .map(|w| crate::value::tcl_quote(w))
-            .collect();
+        let mut parts: Vec<String> = words.iter().map(|w| crate::value::tcl_quote(w)).collect();
         parts.push("{*}$args".to_string());
         if let Err(e) = interp.eval(&format!(
             "proc {} {{args}} {{ {} }}",
@@ -848,7 +855,9 @@ fn command_module_install(interp: &mut Interp) -> std::result::Result<(), String
         }
         installed.push(full);
     }
-    interp.runtime_modules.set_command_installed(&module, installed);
+    interp
+        .runtime_modules
+        .set_command_installed(&module, installed);
     Ok(())
 }
 
@@ -1015,7 +1024,12 @@ impl Interp {
             ));
         }
         self.runtime_modules.unloading = Some(bare.to_string());
-        if let Some(un) = self.runtime_modules.modules.get(bare).and_then(|d| d.uninstall) {
+        if let Some(un) = self
+            .runtime_modules
+            .modules
+            .get(bare)
+            .and_then(|d| d.uninstall)
+        {
             un(self);
         }
         self.runtime_modules.unloading = None;
@@ -1059,11 +1073,7 @@ impl Interp {
     }
 
     pub fn runtime_module_names(&self) -> Vec<String> {
-        self.runtime_modules
-            .modules
-            .keys()
-            .cloned()
-            .collect()
+        self.runtime_modules.modules.keys().cloned().collect()
     }
 
     pub fn loaded_runtime_modules(&self) -> Vec<String> {
@@ -1101,11 +1111,7 @@ impl Interp {
     }
 
     /// Register a module-owned bytecode unit (owner = loading module).
-    pub fn register_module_bytecode_unit(
-        &mut self,
-        name: &str,
-        unit: Rc<rtcl_parser::ByteCode>,
-    ) {
+    pub fn register_module_bytecode_unit(&mut self, name: &str, unit: Rc<rtcl_parser::ByteCode>) {
         self.runtime_modules.register_bytecode_unit(name, unit);
     }
 
@@ -1237,11 +1243,7 @@ impl Interp {
         self.shared.shared_data(key)
     }
 
-    pub fn shared_data_or_init<T: 'static>(
-        &self,
-        key: &str,
-        init: impl FnOnce() -> T,
-    ) -> Rc<T> {
+    pub fn shared_data_or_init<T: 'static>(&self, key: &str, init: impl FnOnce() -> T) -> Rc<T> {
         self.shared.shared_data_or_init(key, init)
     }
 }
@@ -1418,17 +1420,17 @@ mod tests {
         );
         assert!(interp.try_autoload_command("::demo::x").unwrap());
         assert!(interp.runtime_module_loaded("dep"));
-        assert!(
-            interp
-                .unload_runtime_module("base")
-                .unwrap_err()
-                .contains("required by loaded module \"dep\"")
-        );
+        assert!(interp
+            .unload_runtime_module("base")
+            .unwrap_err()
+            .contains("required by loaded module \"dep\""));
         assert!(interp.unload_runtime_module("dep").unwrap());
         assert!(interp.unload_runtime_module("base").unwrap());
         assert!(interp.call_dynamic_service("ok.svc", &[]).is_err());
         assert!(!interp.has_dynamic_query_service("ok.query"));
-        assert!(!crate::interp::extensions::namespace_virtual(&interp, "::virt"));
+        assert!(!crate::interp::extensions::namespace_virtual(
+            &interp, "::virt"
+        ));
 
         // Version negotiation rejects a too-new ABI requirement.
         interp.register_runtime_module(RuntimeModuleDef {
@@ -1444,12 +1446,10 @@ mod tests {
         });
         let err = interp.load_runtime_module("base").unwrap();
         assert!(err);
-        assert!(
-            interp
-                .load_runtime_module("abanew")
-                .unwrap_err()
-                .contains("ABI 2 < required 3")
-        );
+        assert!(interp
+            .load_runtime_module("abanew")
+            .unwrap_err()
+            .contains("ABI 2 < required 3"));
         assert!(!interp.runtime_module_loaded("abanew"));
         assert!(interp.unload_runtime_module("base").unwrap());
 
@@ -1489,10 +1489,7 @@ mod tests {
             uninstall: None,
         });
         assert!(interp.load_runtime_module("cmdmod").unwrap());
-        assert_eq!(
-            interp.eval("::demo::cmd").unwrap().as_str(),
-            "demo-cmd"
-        );
+        assert_eq!(interp.eval("::demo::cmd").unwrap().as_str(), "demo-cmd");
         assert!(interp.unload_runtime_module("cmdmod").unwrap());
         assert!(!interp.cmd.builtin_contains("::demo::cmd"));
         assert!(interp.eval("::demo::cmd").is_err());
@@ -1521,9 +1518,11 @@ namespace eval ::bcdemo_ns { proc f {} { return nsok } }
             .expect("compile init unit"),
         );
         let unload = Rc::new(
-            rtcl_parser::Compiler::compile_script("namespace delete ::bcdemo_ns
-")
-                .expect("compile unload unit"),
+            rtcl_parser::Compiler::compile_script(
+                "namespace delete ::bcdemo_ns
+",
+            )
+            .expect("compile unload unit"),
         );
         interp.register_runtime_module(RuntimeModuleBytecode {
             name: "bcdemo".to_string(),
@@ -1544,7 +1543,13 @@ namespace eval ::bcdemo_ns { proc f {} { return nsok } }
         assert!(interp.unload_runtime_module("bcdemo").expect("unload"));
         assert!(interp.eval("bc_demo 1").is_err());
         assert!(interp.eval("::bcdemo_ns::f").is_err());
-        assert!(interp.eval("namespace exists ::bcdemo_ns").unwrap().as_str() == "0");
+        assert!(
+            interp
+                .eval("namespace exists ::bcdemo_ns")
+                .unwrap()
+                .as_str()
+                == "0"
+        );
         assert!(interp.module_bytecode_unit("bcdemo.init").is_none());
         assert!(interp.load_runtime_module("bcdemo").expect("reload"));
         assert_eq!(interp.eval("bc_demo 4").expect("bc_demo").as_str(), "8");

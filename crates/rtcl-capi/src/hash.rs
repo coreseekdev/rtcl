@@ -15,8 +15,7 @@ pub const TCL_CUSTOM_TYPE_KEYS: c_int = -2;
 const ENTRY_KEY_OFF: usize = 32;
 const ENTRY_MIN_SIZE: usize = 40;
 
-pub type TclHashKeyProc =
-    Option<unsafe extern "C" fn(*mut TclHashTable, *mut c_void) -> usize>;
+pub type TclHashKeyProc = Option<unsafe extern "C" fn(*mut TclHashTable, *mut c_void) -> usize>;
 pub type TclCompareHashKeysProc =
     Option<unsafe extern "C" fn(*mut c_void, *mut TclHashEntry) -> c_int>;
 pub type TclAllocHashEntryProc =
@@ -52,7 +51,8 @@ pub struct TclHashTable {
     pub mask: usize,
     pub down_shift: c_int,
     pub key_type: c_int,
-    pub find_proc: Option<unsafe extern "C" fn(*mut TclHashTable, *const c_char) -> *mut TclHashEntry>,
+    pub find_proc:
+        Option<unsafe extern "C" fn(*mut TclHashTable, *const c_char) -> *mut TclHashEntry>,
     pub create_proc: Option<
         unsafe extern "C" fn(*mut TclHashTable, *const c_char, *mut c_int) -> *mut TclHashEntry,
     >,
@@ -522,13 +522,9 @@ pub unsafe extern "C" fn Tcl_HashStats(table: *mut TclHashTable) -> *mut c_char 
         }
         (entries, buckets)
     };
-    let mut text = format!(
-        "{entries} entries in table, {buckets} buckets\n"
-    );
+    let mut text = format!("{entries} entries in table, {buckets} buckets\n");
     for (i, c) in count.iter().enumerate() {
-        text.push_str(&format!(
-            "number of buckets with {i} entries: {c}\n"
-        ));
+        text.push_str(&format!("number of buckets with {i} entries: {c}\n"));
     }
     text.push_str(&format!(
         "number of buckets with {NUM_COUNTERS} or more entries: {overflow}\n"
@@ -551,10 +547,7 @@ unsafe extern "C" fn obj_hash_proc(_table: *mut TclHashTable, key_ptr: *mut c_vo
     fnv1a(obj_string(key_ptr as *mut TclObj).as_bytes())
 }
 
-unsafe extern "C" fn obj_compare_proc(
-    key_ptr: *mut c_void,
-    h_ptr: *mut TclHashEntry,
-) -> c_int {
+unsafe extern "C" fn obj_compare_proc(key_ptr: *mut c_void, h_ptr: *mut TclHashEntry) -> c_int {
     if key_ptr.is_null() || h_ptr.is_null() {
         return 0;
     }
@@ -651,10 +644,7 @@ mod tests {
         (k.id as usize).wrapping_mul(2654435761)
     }
 
-    unsafe extern "C" fn custom_compare(
-        key: *mut c_void,
-        entry: *mut TclHashEntry,
-    ) -> c_int {
+    unsafe extern "C" fn custom_compare(key: *mut c_void, entry: *mut TclHashEntry) -> c_int {
         CUSTOM_CMP_CALLS.fetch_add(1, Ordering::SeqCst);
         if key.is_null() || entry.is_null() {
             return 0;
@@ -747,11 +737,8 @@ mod tests {
                 (-1isize) as *mut c_int
             )
             .is_null());
-            let beta = Tcl_CreateHashEntry(
-                &mut table,
-                b"beta\0".as_ptr() as *const c_void,
-                &mut is_new,
-            );
+            let beta =
+                Tcl_CreateHashEntry(&mut table, b"beta\0".as_ptr() as *const c_void, &mut is_new);
             assert!(!beta.is_null());
             assert_eq!(is_new, 1);
 
@@ -789,11 +776,7 @@ mod tests {
             let wf = Tcl_CreateHashEntry(&mut words, key, &mut is_new);
             assert_eq!(wf, we);
             assert_eq!(is_new, 0);
-            assert!(Tcl_CreateHashEntry(
-                &mut words,
-                key.wrapping_add(1),
-                &mut is_new
-            ) != we);
+            assert!(Tcl_CreateHashEntry(&mut words, key.wrapping_add(1), &mut is_new) != we);
             Tcl_DeleteHashTable(&mut words);
 
             // Multi-word integer keys (keyType = 2).
@@ -850,11 +833,7 @@ mod tests {
             let mut is_new = -1;
             for i in 0..24 {
                 let key = CString::new(format!("key-{i}")).unwrap();
-                let e = Tcl_CreateHashEntry(
-                    &mut table,
-                    key.as_ptr() as *const c_void,
-                    &mut is_new,
-                );
+                let e = Tcl_CreateHashEntry(&mut table, key.as_ptr() as *const c_void, &mut is_new);
                 assert!(!e.is_null());
                 assert_eq!(is_new, 1);
                 (*e).client_data = i as usize as *mut c_void;
@@ -871,11 +850,8 @@ mod tests {
                 );
                 assert_eq!(found, entries[i]);
                 assert_eq!((*found).client_data, i as usize as *mut c_void);
-                let existing = Tcl_CreateHashEntry(
-                    &mut table,
-                    key.as_ptr() as *const c_void,
-                    &mut is_new,
-                );
+                let existing =
+                    Tcl_CreateHashEntry(&mut table, key.as_ptr() as *const c_void, &mut is_new);
                 assert_eq!(existing, entries[i]);
                 assert_eq!(is_new, 0);
             }
@@ -901,11 +877,8 @@ mod tests {
             assert_eq!(table.num_entries, 0);
 
             // Re-inserting a deleted key reports it as new.
-            let again = Tcl_CreateHashEntry(
-                &mut table,
-                keys[5].as_ptr() as *const c_void,
-                &mut is_new,
-            );
+            let again =
+                Tcl_CreateHashEntry(&mut table, keys[5].as_ptr() as *const c_void, &mut is_new);
             assert!(!again.is_null());
             assert_eq!(is_new, 1);
             assert_eq!(table.num_entries, 1);
@@ -955,10 +928,7 @@ mod tests {
             assert!(!e1.is_null());
             assert_eq!(is_new, 1);
             assert_eq!(CUSTOM_ALLOC_CALLS.load(Ordering::SeqCst), 1);
-            assert_eq!(
-                (*(entry_key_bytes(e1) as *const CustomKey)).id,
-                7
-            );
+            assert_eq!((*(entry_key_bytes(e1) as *const CustomKey)).id, 7);
             (*e1).client_data = 55usize as *mut c_void;
 
             let e1b = Tcl_CreateHashEntry(
@@ -1023,14 +993,8 @@ mod tests {
             let pe1 = Tcl_CreateHashEntry(&mut ptrs, p1, &mut is_new);
             assert!(!pe1.is_null());
             assert_eq!(is_new, 1);
-            assert_eq!(
-                *(entry_key_bytes(pe1) as *const *mut c_void),
-                p1
-            );
-            assert_eq!(
-                Tcl_CreateHashEntry(&mut ptrs, p1, &mut is_new),
-                pe1
-            );
+            assert_eq!(*(entry_key_bytes(pe1) as *const *mut c_void), p1);
+            assert_eq!(Tcl_CreateHashEntry(&mut ptrs, p1, &mut is_new), pe1);
             assert_eq!(is_new, 0);
             let pe2 = Tcl_CreateHashEntry(&mut ptrs, p2, &mut is_new);
             assert_ne!(pe2, pe1);
@@ -1142,9 +1106,7 @@ mod tests {
                 e
             );
             assert_eq!(is_new, 0);
-            assert!(
-                Tcl_CreateHashEntry(&mut ints, k3.as_ptr() as *const c_void, &mut is_new) != e
-            );
+            assert!(Tcl_CreateHashEntry(&mut ints, k3.as_ptr() as *const c_void, &mut is_new) != e);
             assert_eq!(is_new, 1);
             assert_eq!(ints.num_entries, 2);
 
@@ -1172,11 +1134,7 @@ mod tests {
                 zero
             );
             assert_eq!(is_new, 0);
-            let other = Tcl_CreateHashEntry(
-                &mut words,
-                0x1000usize as *const c_void,
-                &mut is_new,
-            );
+            let other = Tcl_CreateHashEntry(&mut words, 0x1000usize as *const c_void, &mut is_new);
             assert!(!other.is_null());
             assert_ne!(other, zero);
             Tcl_DeleteHashEntry(zero);
@@ -1185,11 +1143,7 @@ mod tests {
             assert_eq!(is_new, 1);
             let find = words.create_proc.unwrap();
             assert_eq!(
-                find(
-                    &mut words,
-                    ptr::null::<c_char>(),
-                    (-1isize) as *mut c_int,
-                ),
+                find(&mut words, ptr::null::<c_char>(), (-1isize) as *mut c_int,),
                 new_zero
             );
             assert_eq!(
@@ -1250,11 +1204,7 @@ mod tests {
             for i in 0..60 {
                 let key = CString::new(format!("grow-{i}")).unwrap();
                 let mut is_new = -1;
-                let e = Tcl_CreateHashEntry(
-                    &mut table,
-                    key.as_ptr() as *const c_void,
-                    &mut is_new,
-                );
+                let e = Tcl_CreateHashEntry(&mut table, key.as_ptr() as *const c_void, &mut is_new);
                 assert!(!e.is_null());
                 assert_eq!(is_new, 1);
                 (*e).client_data = i as usize as *mut c_void;
@@ -1277,11 +1227,7 @@ mod tests {
                 );
                 let mut is_new = 1;
                 assert_eq!(
-                    Tcl_CreateHashEntry(
-                        &mut table,
-                        key.as_ptr() as *const c_void,
-                        &mut is_new
-                    ),
+                    Tcl_CreateHashEntry(&mut table, key.as_ptr() as *const c_void, &mut is_new),
                     entries[i]
                 );
                 assert_eq!(is_new, 0);
@@ -1299,19 +1245,25 @@ mod tests {
 
             for i in 0..60 {
                 let mut is_new = 0;
-                let _ = Tcl_CreateHashEntry(
-                    &mut table,
-                    keys[i].as_ptr() as *const c_void,
-                    &mut is_new,
-                );
+                let _ =
+                    Tcl_CreateHashEntry(&mut table, keys[i].as_ptr() as *const c_void, &mut is_new);
             }
             let stats = Tcl_HashStats(&mut table);
             let text = CStr::from_ptr(stats).to_str().unwrap().to_string();
             Tcl_Free(stats as *mut c_void);
-            assert!(text.starts_with("60 entries in table, 64 buckets\n"), "{text}");
+            assert!(
+                text.starts_with("60 entries in table, 64 buckets\n"),
+                "{text}"
+            );
             assert!(text.contains("number of buckets with 0 entries:"), "{text}");
-            assert!(text.contains("number of buckets with 10 or more entries:"), "{text}");
-            assert!(text.contains("average search distance for entry:"), "{text}");
+            assert!(
+                text.contains("number of buckets with 10 or more entries:"),
+                "{text}"
+            );
+            assert!(
+                text.contains("average search distance for entry:"),
+                "{text}"
+            );
             Tcl_DeleteHashTable(&mut table);
             Tcl_DeleteInterp(interp);
         }

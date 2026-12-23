@@ -75,11 +75,8 @@ pub(crate) fn teardown_interp(_ptr: usize) {
 /// （`None` 条目）——emit 对固定输入决定性，重试只会重复同一拒绝；
 /// 调用面的 `?` 传播语义不变（None = 留解释器），只是不再付重试成本。
 pub(crate) fn compile_cached(code: &ByteCode, key: (usize, u64, u64)) -> Option<Rc<emit::Module>> {
-    if let Some(hit) = PROC_MODULES.with(|c| {
-        c.try_borrow()
-            .ok()
-            .and_then(|c| c.get(&key).cloned())
-    }) {
+    if let Some(hit) = PROC_MODULES.with(|c| c.try_borrow().ok().and_then(|c| c.get(&key).cloned()))
+    {
         return hit;
     }
     // PR#2 融合超指令展开（BEGIN_CMD_PUSH_CONST / FOREACH_NEXT_CLOSE

@@ -1306,9 +1306,12 @@ fn assemble_rejects_word_substitutions_and_keeps_backslash_literals() {
         r#"::tcl::unsupported::assemble {{*}$y}"#,
         r#"::tcl::unsupported::assemble {jump $lbl}"#,
     ] {
-        let err = interp.eval(script).expect_err("substitution must be rejected");
+        let err = interp
+            .eval(script)
+            .expect_err("substitution must be rejected");
         assert!(
-            err.message_text().contains("assembly code may not contain substitutions"),
+            err.message_text()
+                .contains("assembly code may not contain substitutions"),
             "unexpected error: {}",
             err.message_text()
         );

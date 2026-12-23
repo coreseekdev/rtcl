@@ -1,12 +1,12 @@
+use core::cell::RefCell;
 use rtcl_vm::command::CommandFunc;
 use rtcl_vm::error::{Error, ErrorCode, Result};
 use rtcl_vm::interp::commands::list::set_error_code;
 use rtcl_vm::interp::commands::misc;
 use rtcl_vm::interp::commands::namespace::{normalise, qualify};
 use rtcl_vm::interp::{ExtRegistryEntry, Interp, InvalidationReason, ProcDef};
-use std::rc::Rc;
 use rtcl_vm::value::Value;
-use core::cell::RefCell;
+use std::rc::Rc;
 
 use rtcl_vm::interp::varmap::FxHashedMap as HashMap;
 type FxMapK<K, V> = rtcl_vm::interp::varmap::FxHashedMap<K, V>;
@@ -109,10 +109,16 @@ macro_rules! does_not_refer {
     ($interp:expr, $kind_obj:expr, $typed:expr) => {{
         let typed: &str = $typed;
         if $kind_obj {
-            set_error_code($interp, &ec::lookup_object(&rtcl_vm::value::tcl_quote(typed)));
+            set_error_code(
+                $interp,
+                &ec::lookup_object(&rtcl_vm::value::tcl_quote(typed)),
+            );
             Error::Msg(format!("{} does not refer to an object", typed))
         } else {
-            set_error_code($interp, &ec::lookup_class(&rtcl_vm::value::tcl_quote(typed)));
+            set_error_code(
+                $interp,
+                &ec::lookup_class(&rtcl_vm::value::tcl_quote(typed)),
+            );
             Error::Msg(format!("{} does not refer to a class", typed))
         }
     }};
@@ -169,7 +175,8 @@ oo_fn_table! {
 }
 
 pub(crate) fn bytecode_obj_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> {
-    let def = oo!(interp).obj_get(key)
+    let def = oo!(interp)
+        .obj_get(key)
         .and_then(|o| {
             o.methods()
                 .iter()
@@ -405,16 +412,17 @@ pub(crate) fn init(interp: &mut Interp) {
     }
 
     let bootstrap = Rc::new(
-        rtcl_ir::decode_unit(include_bytes!(concat!(env!("OUT_DIR"), "/oo_bootstrap.rtbc")))
-            .expect("decode oo bootstrap AOT unit"),
+        rtcl_ir::decode_unit(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/oo_bootstrap.rtbc"
+        )))
+        .expect("decode oo bootstrap AOT unit"),
     );
     interp.register_module_bytecode_unit("oo.bootstrap", bootstrap);
     // 表面预置（CLI lazy 路径）已提供 version/patchlevel：跳过 bootstrap
     // 求值，避免首次 OO dispatch 触发惰性装载时在 trace 中冒出内部 set/
     // info exists 命令并扰动行锚（无表面/卸载后重装才会执行）。
-    if interp.get_var("::oo::version").is_err()
-        || interp.get_var("::oo::patchlevel").is_err()
-    {
+    if interp.get_var("::oo::version").is_err() || interp.get_var("::oo::patchlevel").is_err() {
         interp
             .eval_module_bytecode_unit("oo.bootstrap")
             .expect("oo bootstrap unit registered")
@@ -596,7 +604,8 @@ mod tests {
                 "e" | "r" | "x" | "n" | "c" | "m" | "q" | "i" | "ip" => {
                     interp = new_interp();
                     if matches!(op, "i" | "ip") {
-                        let _ = interp.eval("namespace import ::rtcl::*; namespace import ::rtcl::*");
+                        let _ =
+                            interp.eval("namespace import ::rtcl::*; namespace import ::rtcl::*");
                     }
                 }
                 _ => {}
@@ -679,7 +688,10 @@ mod tests {
             "1.3.1"
         );
         assert_eq!(
-            interp.eval("set o [oo::object new]; info object creationid $o").unwrap().as_str(),
+            interp
+                .eval("set o [oo::object new]; info object creationid $o")
+                .unwrap()
+                .as_str(),
             "20"
         );
         assert!(interp.load_runtime_module("oo").unwrap());
@@ -705,18 +717,23 @@ mod tests {
         interp.eval("oo::object create ob_demo").unwrap();
         let emitters = interp.command_emitters();
         assert!(
-            emitters.iter().any(|e| e.name == "::ob_demo") && emitters.iter().any(|e| e.name == "ob_demo"),
+            emitters.iter().any(|e| e.name == "::ob_demo")
+                && emitters.iter().any(|e| e.name == "ob_demo"),
             "object command emitter registered in canonical and bare forms"
         );
         assert!(interp.command_emitter_for("::oo::define").is_some());
         assert!(interp.command_emitter_for("oo::class").is_some());
         assert!(interp.command_emitter_for("oo::nosuch").is_none());
         // Object command call still routes through the same OO dispatch.
-        interp.eval("oo::objdefine ob_demo method ping {} { return pong }").unwrap();
+        interp
+            .eval("oo::objdefine ob_demo method ping {} { return pong }")
+            .unwrap();
         assert_eq!(interp.eval("ob_demo ping").unwrap().as_str(), "pong");
         interp.eval("ob_demo destroy").unwrap();
         let after = interp.command_emitters();
-        assert!(!after.iter().any(|e| e.name == "ob_demo" || e.name == "::ob_demo"));
+        assert!(!after
+            .iter()
+            .any(|e| e.name == "ob_demo" || e.name == "::ob_demo"));
         assert!(interp.eval("ob_demo ping").is_err());
     }
 
@@ -750,7 +767,9 @@ mod tests {
                  $o m",
             )
             .expect("base/next method chain");
-        let st = interp.module_state::<std::cell::RefCell<OoState>>("oo").expect("oo state");
+        let st = interp
+            .module_state::<std::cell::RefCell<OoState>>("oo")
+            .expect("oo state");
         let st = st.borrow();
         for cls in ["::Base", "::Sub"] {
             let c = st.class_of(cls).expect("class");
@@ -796,7 +815,9 @@ mod tests {
         assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
         assert!(interp.virtual_command("oo.my").is_none());
-        assert!(interp.module_state::<std::cell::RefCell<OoState>>("oo").is_none());
+        assert!(interp
+            .module_state::<std::cell::RefCell<OoState>>("oo")
+            .is_none());
     }
 
     #[test]
@@ -807,14 +828,8 @@ mod tests {
         assert!(interp.eval("oo::class create X {}").is_err());
         assert!(interp.eval("info class superclasses ::oo::object").is_err());
         assert!(interp.eval("package require TclOO").is_err());
-        assert_eq!(
-            interp.eval("namespace exists ::oo").unwrap().as_str(),
-            "0"
-        );
-        assert_eq!(
-            interp.eval("info commands ::oo::*").unwrap().as_str(),
-            ""
-        );
+        assert_eq!(interp.eval("namespace exists ::oo").unwrap().as_str(), "0");
+        assert_eq!(interp.eval("info commands ::oo::*").unwrap().as_str(), "");
     }
 
     #[test]
@@ -842,21 +857,13 @@ mod tests {
         assert!(!interp.runtime_module_loaded("oo"));
         assert!(interp.pkg.packages.get("TclOO").is_none());
         assert!(interp.pkg.packages.get("oo").is_none());
-        assert!(interp.module_state::<std::cell::RefCell<OoState>>("oo").is_none());
-        assert!(interp.cmd.object_keys().next().is_none());
         assert!(interp
-            .cmd
-            .entries
-            .keys()
-            .all(|k| !is_oo_cmd_key(k)));
-        assert_eq!(
-            interp.eval("info commands ::oo::*").unwrap().as_str(),
-            ""
-        );
-        assert_eq!(
-            interp.eval("namespace exists ::oo").unwrap().as_str(),
-            "0"
-        );
+            .module_state::<std::cell::RefCell<OoState>>("oo")
+            .is_none());
+        assert!(interp.cmd.object_keys().next().is_none());
+        assert!(interp.cmd.entries.keys().all(|k| !is_oo_cmd_key(k)));
+        assert_eq!(interp.eval("info commands ::oo::*").unwrap().as_str(), "");
+        assert_eq!(interp.eval("namespace exists ::oo").unwrap().as_str(), "0");
         assert_eq!(
             interp.eval("info exists ::oo::marker").unwrap().as_str(),
             "0"
@@ -900,7 +907,11 @@ mod tests {
         assert!(interp.unload_runtime_module("oo").unwrap());
         interp.eval("load oo").unwrap();
         assert!(interp.runtime_module_loaded("oo"));
-        assert!(interp.eval("oo::object new").unwrap().as_str().starts_with("::oo::Obj"));
+        assert!(interp
+            .eval("oo::object new")
+            .unwrap()
+            .as_str()
+            .starts_with("::oo::Obj"));
     }
 
     #[test]
@@ -944,20 +955,11 @@ mod tests {
     fn rtcl_module_command_drives_registry() {
         let mut interp = Interp::new();
         crate::register(&mut interp);
-        assert_eq!(
-            interp.eval("::rtcl::module list").unwrap().as_str(),
-            "oo"
-        );
-        assert_eq!(
-            interp.eval("::rtcl::module loaded").unwrap().as_str(),
-            ""
-        );
+        assert_eq!(interp.eval("::rtcl::module list").unwrap().as_str(), "oo");
+        assert_eq!(interp.eval("::rtcl::module loaded").unwrap().as_str(), "");
         interp.eval("::rtcl::module load oo").unwrap();
         assert!(interp.runtime_module_loaded("oo"));
-        assert_eq!(
-            interp.eval("::rtcl::module loaded").unwrap().as_str(),
-            "oo"
-        );
+        assert_eq!(interp.eval("::rtcl::module loaded").unwrap().as_str(), "oo");
         assert!(interp
             .eval("::rtcl::module services")
             .unwrap()
@@ -980,11 +982,10 @@ mod tests {
         let mut child = Interp::fork_child(&parent);
         assert!(child.runtime_module_loaded("oo"));
         assert!(child.has_dynamic_query_service("ext.namespace.virtual"));
-        assert!(child.module_state::<std::cell::RefCell<OoState>>("oo").is_some());
-        assert_eq!(
-            child.eval("info commands ::P").unwrap().as_str(),
-            ""
-        );
+        assert!(child
+            .module_state::<std::cell::RefCell<OoState>>("oo")
+            .is_some());
+        assert_eq!(child.eval("info commands ::P").unwrap().as_str(), "");
         let c_id = child
             .eval("oo::class create C { method m {} { return c } }; info object creationid [C new]")
             .unwrap()
@@ -1065,7 +1066,8 @@ fn h_namespace_children_override(
 ) -> Option<Vec<String>> {
     if ns == "::oo" {
         return Some(
-            oo!(interp).oo_ns_table
+            oo!(interp)
+                .oo_ns_table
                 .iteration_order_keys()
                 .into_iter()
                 .map(String::from)
@@ -1087,11 +1089,7 @@ fn h_namespace_children_override(
     None
 }
 
-fn h_local_virtual_command(
-    interp: &Interp,
-    cur_ns: &str,
-    cmd_name: &str,
-) -> Option<&'static str> {
+fn h_local_virtual_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option<&'static str> {
     if !matches!(
         cmd_name,
         "my" | "myclass" | "self" | "next" | "nextto" | "classvariable"
@@ -1160,7 +1158,8 @@ fn h_helper_command_name(interp: &Interp, cur_ns: &str, name: &str) -> Option<St
 }
 
 fn h_command_type_fallback(interp: &Interp, fq: &str) -> Option<&'static str> {
-    oo!(interp).resolve_virtual_my_owner(fq)
+    oo!(interp)
+        .resolve_virtual_my_owner(fq)
         .is_some()
         .then_some("privateObject")
 }
@@ -1194,12 +1193,7 @@ fn h_rename_claim(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<b
         Ok(false)
     }
 }
-fn h_rename_detach_aux(
-    interp: &mut Interp,
-    old_key: &str,
-    alt_key: &str,
-    deleting: bool,
-) -> Value {
+fn h_rename_detach_aux(interp: &mut Interp, old_key: &str, alt_key: &str, deleting: bool) -> Value {
     let my_owner = {
         let mut st = oo_mut!(interp);
         st.my_commands
@@ -1291,7 +1285,8 @@ fn h_suspended_busy(interp: &Interp) -> bool {
     oo!(interp).prop_cfg_busy
 }
 fn h_next_frame_active(interp: &Interp, frame_depth: usize) -> bool {
-    oo!(interp).active
+    oo!(interp)
+        .active
         .last()
         .map(|a| a.frame_depth == frame_depth)
         .unwrap_or(false)
@@ -1299,11 +1294,7 @@ fn h_next_frame_active(interp: &Interp, frame_depth: usize) -> bool {
 fn h_prelink_ns_name(interp: &Interp, ns_id: u32) -> String {
     oo!(interp).name_of(ns_id).to_string()
 }
-fn h_bytecode_resolve_type(
-    interp: &mut Interp,
-    typed: &str,
-    on_object: bool,
-) -> Result<String> {
+fn h_bytecode_resolve_type(interp: &mut Interp, typed: &str, on_object: bool) -> Result<String> {
     if on_object {
         bytecode_lookup_object(interp, typed)
             .ok_or_else(|| Error::Msg(format!("{typed} does not refer to an object")))
@@ -1355,16 +1346,20 @@ fn coro_take_state(interp: &mut Interp, token: &str) -> Option<Vec<ActiveMethod>
     oo_mut!(interp).coro_states.remove(&tok)
 }
 
-
 /// Install TclOO state, commands, namespaces and extension hooks.
 pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
-    if interp.module_state::<std::cell::RefCell<OoState>>("oo").is_some() {
+    if interp
+        .module_state::<std::cell::RefCell<OoState>>("oo")
+        .is_some()
+    {
         return Ok(());
     }
-    let counter = interp.shared_data_or_init::<std::cell::Cell<usize>>("oo.ns_counter", || {
-        std::cell::Cell::new(0)
-    });
-    interp.set_module_state("oo", std::cell::RefCell::new(OoState::new_with_counter(counter)));
+    let counter = interp
+        .shared_data_or_init::<std::cell::Cell<usize>>("oo.ns_counter", || std::cell::Cell::new(0));
+    interp.set_module_state(
+        "oo",
+        std::cell::RefCell::new(OoState::new_with_counter(counter)),
+    );
     let ext_id = interp
         .alloc_ext_dispatch(ExtRegistryEntry::Service(std::rc::Rc::new(
             oo_object_ext_dispatch,
@@ -1532,18 +1527,15 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     for (name, pred) in [
         (
             "ext.namespace.virtual",
-            (|i: &Interp, ns: &str| oo!(i).is_object_ns(ns))
-                as fn(&Interp, &str) -> bool,
+            (|i: &Interp, ns: &str| oo!(i).is_object_ns(ns)) as fn(&Interp, &str) -> bool,
         ),
         (
             "ext.namespace.alias_parent",
-            (|i: &Interp, ns: &str| oo!(i).is_delegate_parent_ns(ns))
-                as fn(&Interp, &str) -> bool,
+            (|i: &Interp, ns: &str| oo!(i).is_delegate_parent_ns(ns)) as fn(&Interp, &str) -> bool,
         ),
         (
             "ext.namespace.alias_child",
-            (|i: &Interp, ns: &str| oo!(i).ns_has_delegate_child(ns))
-                as fn(&Interp, &str) -> bool,
+            (|i: &Interp, ns: &str| oo!(i).ns_has_delegate_child(ns)) as fn(&Interp, &str) -> bool,
         ),
     ] {
         interp.register_dynamic_query_service(
@@ -1669,12 +1661,20 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     );
     init(interp);
     for name in ["TclOO", "tcl::oo"] {
-        interp.pkg.packages.insert(name.to_string(), "1.3.1".to_string());
-        interp.pkg.packages_ifneeded.entry(name.to_string()).or_default().push((
-            "1.3.1".to_string(),
-            "# Already present, OK?".to_string(),
-            None,
-        ));
+        interp
+            .pkg
+            .packages
+            .insert(name.to_string(), "1.3.1".to_string());
+        interp
+            .pkg
+            .packages_ifneeded
+            .entry(name.to_string())
+            .or_default()
+            .push((
+                "1.3.1".to_string(),
+                "# Already present, OK?".to_string(),
+                None,
+            ));
     }
     // `package require oo` is a non-enumerated alias trigger for the module
     // (oracle `package names` stays TclOO/tcl::oo only).
@@ -1828,9 +1828,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             abi_version: 1,
             capabilities: Vec::new(),
         },
-        std::rc::Rc::new(|interp, _args| {
-            Ok(Value::from_bool(h_define_prefix_active(interp)))
-        }),
+        std::rc::Rc::new(|interp, _args| Ok(Value::from_bool(h_define_prefix_active(interp)))),
     );
     interp.register_dynamic_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {
@@ -1860,9 +1858,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             abi_version: 1,
             capabilities: Vec::new(),
         },
-        std::rc::Rc::new(|interp, _args| {
-            Ok(Value::from_bool(h_suspended_busy(interp)))
-        }),
+        std::rc::Rc::new(|interp, _args| Ok(Value::from_bool(h_suspended_busy(interp)))),
     );
     interp.register_dynamic_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {
@@ -1903,10 +1899,7 @@ fn is_oo_cmd_key(key: &str) -> bool {
 }
 
 fn is_oo_namespace(ns: &str) -> bool {
-    ns == "::oo"
-        || ns.starts_with("::oo::")
-        || ns == "::tcl::oo"
-        || ns.starts_with("::tcl::oo::")
+    ns == "::oo" || ns.starts_with("::oo::") || ns == "::tcl::oo" || ns.starts_with("::tcl::oo::")
 }
 
 /// Unload TclOO completely: commands, namespaces, variables, packages,

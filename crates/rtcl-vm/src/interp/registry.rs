@@ -270,17 +270,15 @@ fn normalize_split_error(e: Error, fam: &str, sub: &str, invoked: &str) -> Error
         Error::WrongArgsMsg(m) => {
             const PREFIX: &str = "wrong # args: should be \"";
             let quoted = crate::value::tcl_quote(invoked);
-            match m
-                .strip_prefix(PREFIX)
-                .and_then(|s| s.strip_suffix('"'))
-            {
+            match m.strip_prefix(PREFIX).and_then(|s| s.strip_suffix('"')) {
                 Some(inner) if inner == fam_sub => {
                     Error::WrongArgsMsg(format!("{PREFIX}{quoted}\""))
                 }
-                Some(inner) => match inner.strip_prefix(&fam_sub).and_then(|r| r.strip_prefix(' ')) {
-                    Some(tail) => {
-                        Error::WrongArgsMsg(format!("{PREFIX}{quoted} {tail}\""))
-                    }
+                Some(inner) => match inner
+                    .strip_prefix(&fam_sub)
+                    .and_then(|r| r.strip_prefix(' '))
+                {
+                    Some(tail) => Error::WrongArgsMsg(format!("{PREFIX}{quoted} {tail}\"")),
                     None => Error::WrongArgsMsg(m),
                 },
                 None => Error::WrongArgsMsg(m),

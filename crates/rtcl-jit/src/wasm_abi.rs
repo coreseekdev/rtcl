@@ -75,8 +75,7 @@ pub fn set_fast_invoke(f: fn(i32, i32, i32, i32) -> i64) {
 /// Host-provided fast dispatcher；`None` = 未接线（调用方回落 classic）。
 #[inline]
 pub fn fast_invoke(entry: i32, slot: i32, argc: i32, argv: i32) -> Option<i64> {
-    let f = FAST_INVOKE
-        .with(|cell| cell.try_borrow().ok().and_then(|c| *c))?;
+    let f = FAST_INVOKE.with(|cell| cell.try_borrow().ok().and_then(|c| *c))?;
     Some(f(entry, slot, argc, argv))
 }
 
@@ -515,7 +514,9 @@ impl SessionGuard {
         let mut pending: Vec<(String, Value)> = Vec::new();
         let mut addr = 0usize;
         SESSIONS.with(|st| {
-            let Ok(mut st) = st.try_borrow_mut() else { return };
+            let Ok(mut st) = st.try_borrow_mut() else {
+                return;
+            };
             let Some(s) = st.last_mut() else { return };
             addr = s.interp as usize;
             for (k, &const_idx) in l2_consts.iter().enumerate() {
@@ -1083,8 +1084,7 @@ pub fn abi_proc_exit_frame(_slot: i32) {
             .as_ref()
             .map(|word| (s.interp as usize, format!("procedure \"{word}\"")))
     })
-    .flatten()
-    else {
+    .flatten() else {
         return;
     };
     if addr == 0 {
@@ -1166,7 +1166,11 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
         let interp = unsafe { &mut *(addr as *mut Interp) };
         let mut vals = vec![Value::empty()];
         for name in names {
-            vals.push(interp.jit_read_var_ref(&name).unwrap_or_else(|_| Value::empty()));
+            vals.push(
+                interp
+                    .jit_read_var_ref(&name)
+                    .unwrap_or_else(|_| Value::empty()),
+            );
         }
         (addr, slot, word, vals)
     };
@@ -1212,7 +1216,9 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
 /// 返回 0 = 替换成功；非 0 = 失败（发射端回落既有直连路径）。
 pub fn abi_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32 {
     SESSIONS.with(|st| {
-        let Ok(mut st) = st.try_borrow_mut() else { return 1 };
+        let Ok(mut st) = st.try_borrow_mut() else {
+            return 1;
+        };
         let Some(old) = st.last_mut() else {
             return 1;
         };
@@ -1246,7 +1252,9 @@ pub fn abi_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32)
 /// 调 arena，LEAVE 回收后句柄悬垂（堆值直连返回实测失败）。
 pub fn abi_frame_retain_leave(val: i64) -> i64 {
     SESSIONS.with(|st| {
-        let Ok(mut st) = st.try_borrow_mut() else { return abi::ERR_SENTINEL };
+        let Ok(mut st) = st.try_borrow_mut() else {
+            return abi::ERR_SENTINEL;
+        };
         // 1) 被调帧（当时栈顶）：解值 + 取错误态。
         let Some(callee) = st.last_mut() else {
             return abi::ERR_SENTINEL;

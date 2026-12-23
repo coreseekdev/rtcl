@@ -138,7 +138,6 @@ fn validate_search(interp: &Interp, array_name: &str, id: &str) -> Result<()> {
     }
 }
 
-
 /// `array` 子命令的 "array" 读/写 trace 触发面（`set/get/names/size/
 /// exists/unset` 分派处，先于子命令体；标量不触发，缺失/数组触发）。
 /// 折叠 op（ArraySize/ArrayNames）与命令面共用；无 trace 宿主零成本早退。

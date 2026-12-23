@@ -20,7 +20,14 @@ mod zipstored;
 use std::fs;
 use std::path::Path;
 
-const EMBEDDED_TCL: &[&str] = &["rtcl_core.tcl", "rtcl_ext.tcl", "ui.tcl", "http.tcl", "log.tcl", "rules.tcl"];
+const EMBEDDED_TCL: &[&str] = &[
+    "rtcl_core.tcl",
+    "rtcl_ext.tcl",
+    "ui.tcl",
+    "http.tcl",
+    "log.tcl",
+    "rules.tcl",
+];
 
 fn ends_with_odd_backslashes(s: &str) -> bool {
     s.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
@@ -110,16 +117,18 @@ fn build_embedded_bytecode_modules(out_dir: &str) {
             .unwrap_or_else(|e| panic!("failed to read {name}.tcl: {e}"));
         let code = rtcl_parser::Compiler::compile_script(&src)
             .unwrap_or_else(|e| panic!("compile {name}.tcl: {e}"));
-        let bytes = rtcl_ir::encode_unit(&code)
-            .unwrap_or_else(|e| panic!("encode {name}.rtbc: {e}"));
+        let bytes =
+            rtcl_ir::encode_unit(&code).unwrap_or_else(|e| panic!("encode {name}.rtbc: {e}"));
         fs::write(root.join(format!("{name}.rtbc")), bytes)
             .unwrap_or_else(|e| panic!("write {name}.rtbc: {e}"));
-        let unload = format!("namespace delete ::{name}
-");
+        let unload = format!(
+            "namespace delete ::{name}
+"
+        );
         let ucode = rtcl_parser::Compiler::compile_script(&unload)
             .unwrap_or_else(|e| panic!("compile {name} unload: {e}"));
-        let ubytes = rtcl_ir::encode_unit(&ucode)
-            .unwrap_or_else(|e| panic!("encode {name} unload: {e}"));
+        let ubytes =
+            rtcl_ir::encode_unit(&ucode).unwrap_or_else(|e| panic!("encode {name} unload: {e}"));
         fs::write(root.join(format!("{name}.unload.rtbc")), ubytes)
             .unwrap_or_else(|e| panic!("write {name}.unload.rtbc: {e}"));
     }
@@ -156,7 +165,8 @@ fn compile_boot_unit(source: &str, max_depth: usize) -> Result<Vec<u8>, String> 
         .map_err(|e| format!("parse error: {e}"))?;
     let folds = canonical_mathop_folds();
     let has_foreach = unit.commands.iter().any(|c| {
-        c.words.first()
+        c.words
+            .first()
             .map(|w| matches!(w, Word::Literal(n) if n == "foreach" || n == "lmap"))
             == Some(true)
     });
@@ -167,12 +177,28 @@ fn compile_boot_unit(source: &str, max_depth: usize) -> Result<Vec<u8>, String> 
     };
     let code = if has_foreach {
         Compiler::compile_unit_skipping_cl_depth_raw(
-            source, &commands, &[], &folds, false, false, None, depth, false,
+            source,
+            &commands,
+            &[],
+            &folds,
+            false,
+            false,
+            None,
+            depth,
+            false,
             &rtcl_parser::NoCommandEmitters,
         )
     } else {
         Compiler::compile_unit_toplevel_skipping_cl_depth_raw(
-            source, &commands, &[], &folds, false, false, None, depth, false,
+            source,
+            &commands,
+            &[],
+            &folds,
+            false,
+            false,
+            None,
+            depth,
+            false,
             &rtcl_parser::NoCommandEmitters,
         )
     };
@@ -220,9 +246,7 @@ fn collect_stdlib_tcl(root: &Path, rel: &mut String, out: &mut Vec<String>) {
                 rel.push('/');
             }
             rel.push_str(&name);
-            if !matches!(name.as_str(), "msgcat" | "cookiejar")
-                && !name.contains("auto_mkindex")
-            {
+            if !matches!(name.as_str(), "msgcat" | "cookiejar") && !name.contains("auto_mkindex") {
                 collect_stdlib_tcl(&path, rel, out);
             }
             rel.truncate(saved);
@@ -261,7 +285,12 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
     }
     if !stdlib_on && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
         let root = Path::new(manifest_dir).join("tcl-stdlib");
-        for name in ["parray.tcl", "readfile.tcl", "writefile.tcl", "foreachline.tcl"] {
+        for name in [
+            "parray.tcl",
+            "readfile.tcl",
+            "writefile.tcl",
+            "foreachline.tcl",
+        ] {
             if let Ok(src) = fs::read_to_string(root.join(name)) {
                 mini_sources.push(src.clone());
                 // General (non-toplevel) AOT shape: the wasm mini prelude is
@@ -290,9 +319,7 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
     // 查取只触目标容器页。
     let aot_dir = Path::new(out_dir).join("aot");
     let _ = fs::create_dir_all(&aot_dir);
-    let mut meta = String::from(
-        "pub(crate) const AOT_MATHOP_FOLDS: &[&str] = &[\n",
-    );
+    let mut meta = String::from("pub(crate) const AOT_MATHOP_FOLDS: &[&str] = &[\n");
     for f in canonical_mathop_folds() {
         let _ = writeln!(meta, "    {:?},", f);
     }
@@ -319,8 +346,7 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
             (unit, false)
         };
         let file = format!("{i:02}.rtbc");
-        fs::write(aot_dir.join(&file), &stored)
-            .unwrap_or_else(|e| panic!("write aot/{file}: {e}"));
+        fs::write(aot_dir.join(&file), &stored).unwrap_or_else(|e| panic!("write aot/{file}: {e}"));
         let hash = aot_fnv1a64(src.as_bytes());
         let _ = writeln!(
             meta,
@@ -332,7 +358,10 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
     fs::write(Path::new(out_dir).join("tcl_stdlib_aot_meta.rs"), meta)
         .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_aot_meta.rs: {e}"));
     if !sources.is_empty() {
-        println!("cargo:rerun-if-changed={}", Path::new(manifest_dir).join("tcl-stdlib").display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            Path::new(manifest_dir).join("tcl-stdlib").display()
+        );
     }
 }
 
@@ -441,21 +470,15 @@ fn vendor_tcl_stdlib() {
         std::collections::HashMap::new();
     let mut p = 64usize;
     while p + 30 <= container.len() && &container[p..p + 4] == b"PK\x03\x04" {
-        let method = u16::from_le_bytes(
-            container[p + 8..p + 10].try_into().unwrap_or([0; 2]),
-        );
-        let csize = u32::from_le_bytes(
-            container[p + 18..p + 22].try_into().unwrap_or([0; 4]),
-        ) as usize;
-        let usize_ = u32::from_le_bytes(
-            container[p + 22..p + 26].try_into().unwrap_or([0; 4]),
-        ) as usize;
-        let nlen = u16::from_le_bytes(
-            container[p + 26..p + 28].try_into().unwrap_or([0; 2]),
-        ) as usize;
-        let xlen = u16::from_le_bytes(
-            container[p + 28..p + 30].try_into().unwrap_or([0; 2]),
-        ) as usize;
+        let method = u16::from_le_bytes(container[p + 8..p + 10].try_into().unwrap_or([0; 2]));
+        let csize =
+            u32::from_le_bytes(container[p + 18..p + 22].try_into().unwrap_or([0; 4])) as usize;
+        let usize_ =
+            u32::from_le_bytes(container[p + 22..p + 26].try_into().unwrap_or([0; 4])) as usize;
+        let nlen =
+            u16::from_le_bytes(container[p + 26..p + 28].try_into().unwrap_or([0; 2])) as usize;
+        let xlen =
+            u16::from_le_bytes(container[p + 28..p + 30].try_into().unwrap_or([0; 2])) as usize;
         let name_start = p + 30;
         let Ok(name) = std::str::from_utf8(&container[name_start..name_start + nlen]) else {
             break;
@@ -463,12 +486,7 @@ fn vendor_tcl_stdlib() {
         let data_start = name_start + nlen + xlen;
         offsets.insert(
             name.to_string(),
-            (
-                data_start as u32,
-                csize as u32,
-                usize_ as u32,
-                method,
-            ),
+            (data_start as u32, csize as u32, usize_ as u32, method),
         );
         p = data_start + csize;
     }
@@ -484,11 +502,19 @@ fn vendor_tcl_stdlib() {
         let Some(&(off, csize, usize_, method)) = offsets.get(&key) else {
             panic!("container missing entry {key}");
         };
-        assert_eq!(usize_ as usize, data.len(), "container entry size drift for {key}");
+        assert_eq!(
+            usize_ as usize,
+            data.len(),
+            "container entry size drift for {key}"
+        );
         if method == 0 {
             assert_eq!(csize, usize_, "stored entry size drift for {key}");
         }
-        let _ = writeln!(index, "({:?}, {}, {}, {}, {}),", name, off, csize, usize_, method);
+        let _ = writeln!(
+            index,
+            "({:?}, {}, {}, {}, {}),",
+            name, off, csize, usize_, method
+        );
     }
     index.push_str("];\n");
     fs::write(&out_dir.join("tcl_stdlib_index.rs"), index)

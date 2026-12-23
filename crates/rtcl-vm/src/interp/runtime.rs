@@ -42,14 +42,16 @@ impl RuntimeShared {
     }
 
     pub fn shared_data<T: 'static>(&self, key: &str) -> Option<Rc<T>> {
-        self.data.try_borrow().ok()?.get(key)?.clone().downcast::<T>().ok()
+        self.data
+            .try_borrow()
+            .ok()?
+            .get(key)?
+            .clone()
+            .downcast::<T>()
+            .ok()
     }
 
-    pub fn shared_data_or_init<T: 'static>(
-        &self,
-        key: &str,
-        init: impl FnOnce() -> T,
-    ) -> Rc<T> {
+    pub fn shared_data_or_init<T: 'static>(&self, key: &str, init: impl FnOnce() -> T) -> Rc<T> {
         if let Some(v) = self.shared_data::<T>(key) {
             return v;
         }
@@ -67,7 +69,10 @@ impl RuntimeShared {
     }
 
     pub fn boot(&self) -> Option<Rc<BootBlueprint>> {
-        self.boot.try_borrow().ok().and_then(|b| b.as_ref().map(Rc::clone))
+        self.boot
+            .try_borrow()
+            .ok()
+            .and_then(|b| b.as_ref().map(Rc::clone))
     }
 }
 

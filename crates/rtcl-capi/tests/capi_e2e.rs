@@ -29,9 +29,15 @@ fn eval_and_result_roundtrip() {
     unsafe {
         let interp = Tcl_CreateInterp();
         assert!(!interp.is_null());
-        assert_eq!(eval_script(interp, b"set x 40\0".as_ptr() as *const c_char), TCL_OK);
+        assert_eq!(
+            eval_script(interp, b"set x 40\0".as_ptr() as *const c_char),
+            TCL_OK
+        );
         assert_eq!(result_string(interp), "40");
-        assert_eq!(eval_script(interp, b"expr {$x + 2}\0".as_ptr() as *const c_char), TCL_OK);
+        assert_eq!(
+            eval_script(interp, b"expr {$x + 2}\0".as_ptr() as *const c_char),
+            TCL_OK
+        );
         assert_eq!(result_string(interp), "42");
         let ro = Tcl_GetObjResult(interp);
         let mut n: c_int = 0;
@@ -49,7 +55,13 @@ fn eval_and_result_roundtrip() {
 fn variables_and_lists() {
     unsafe {
         let interp = Tcl_CreateInterp();
-        let ok = Tcl_SetVar2(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), b"hello\0".as_ptr() as *const c_char, 0);
+        let ok = Tcl_SetVar2(
+            interp,
+            b"v\0".as_ptr() as *const c_char,
+            ptr::null(),
+            b"hello\0".as_ptr() as *const c_char,
+            0,
+        );
         assert!(!ok.is_null());
         assert_eq!(cstr(ok), "hello");
         let obj = Tcl_GetVar2Ex(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), 0);
@@ -74,10 +86,19 @@ fn variables_and_lists() {
         assert_eq!(count, 2);
         let mut c2: TclSize = 0;
         let mut elems: *mut *mut TclObj = ptr::null_mut();
-        assert_eq!(Tcl_ListObjGetElements(interp, list, &mut c2, &mut elems), TCL_OK);
+        assert_eq!(
+            Tcl_ListObjGetElements(interp, list, &mut c2, &mut elems),
+            TCL_OK
+        );
         assert_eq!(c2, 2);
-        assert_eq!(cstr(Tcl_GetStringFromObj(*elems.add(0), ptr::null_mut())), "alpha");
-        assert_eq!(cstr(Tcl_GetStringFromObj(*elems.add(1), ptr::null_mut())), "beta gamma");
+        assert_eq!(
+            cstr(Tcl_GetStringFromObj(*elems.add(0), ptr::null_mut())),
+            "alpha"
+        );
+        assert_eq!(
+            cstr(Tcl_GetStringFromObj(*elems.add(1), ptr::null_mut())),
+            "beta gamma"
+        );
         Tcl_DecrRefCount(list);
         Tcl_DeleteInterp(interp);
     }
@@ -92,7 +113,10 @@ unsafe extern "C" fn c_sum(
     if objc != 3 {
         Tcl_SetObjResult(
             interp,
-            Tcl_NewStringObj(br#"wrong # args: should be "csum a b""#.as_ptr() as *mut c_char, -1),
+            Tcl_NewStringObj(
+                br#"wrong # args: should be "csum a b""#.as_ptr() as *mut c_char,
+                -1,
+            ),
         );
         return TCL_ERROR;
     }
@@ -146,15 +170,24 @@ fn c_command_callbacks_and_client_lifetime() {
             ptr::null_mut(),
             None,
         );
-        assert_eq!(eval_script(interp, b"csum 20 22\0".as_ptr() as *const c_char), TCL_OK);
+        assert_eq!(
+            eval_script(interp, b"csum 20 22\0".as_ptr() as *const c_char),
+            TCL_OK
+        );
         assert_eq!(result_string(interp), "42");
         assert_eq!(
             eval_script(interp, b"clist a {b c} d\0".as_ptr() as *const c_char),
             TCL_OK
         );
         assert_eq!(result_string(interp), "a {b c} d");
-        assert_eq!(Tcl_DeleteCommand(interp, b"csum\0".as_ptr() as *const c_char), 0);
-        assert_eq!(eval_script(interp, b"csum 1 2\0".as_ptr() as *const c_char), TCL_ERROR);
+        assert_eq!(
+            Tcl_DeleteCommand(interp, b"csum\0".as_ptr() as *const c_char),
+            0
+        );
+        assert_eq!(
+            eval_script(interp, b"csum 1 2\0".as_ptr() as *const c_char),
+            TCL_ERROR
+        );
         Tcl_DeleteInterp(interp);
     }
 }
@@ -170,8 +203,14 @@ fn extended_generic_apis_match_tcl_91() {
         Tcl_GetVersion(&mut major, &mut minor, &mut patch, &mut rel);
         assert_eq!((major, minor, patch), (9, 1, 0));
 
-        assert_eq!(Tcl_CommandComplete(b"set x 1\0".as_ptr() as *const c_char), 1);
-        assert_eq!(Tcl_CommandComplete(b"set x {\0".as_ptr() as *const c_char), 0);
+        assert_eq!(
+            Tcl_CommandComplete(b"set x 1\0".as_ptr() as *const c_char),
+            1
+        );
+        assert_eq!(
+            Tcl_CommandComplete(b"set x {\0".as_ptr() as *const c_char),
+            0
+        );
 
         let mut b = 1;
         assert_eq!(
@@ -247,7 +286,10 @@ fn extended_generic_apis_match_tcl_91() {
         Tcl_IncrRefCount(o);
         assert_eq!(Tcl_HasStringRep(o), 0);
         Tcl_StoreInternalRep(o, tp, ptr::null());
-        assert!(std::ptr::eq(Tcl_FetchInternalRep(o, tp), &mut (*o).internal_rep));
+        assert!(std::ptr::eq(
+            Tcl_FetchInternalRep(o, tp),
+            &mut (*o).internal_rep
+        ));
         assert_eq!(Tcl_HasStringRep(o), 0);
         let _ = get_string(o);
         assert_eq!(Tcl_HasStringRep(o), 1);
@@ -293,7 +335,10 @@ unsafe extern "C" fn c_legacy_sum(
     if argc != 3 {
         Tcl_SetObjResult(
             interp,
-            Tcl_NewStringObj(b"wrong # args: should be \"lsum a b\"".as_ptr() as *mut c_char, -1),
+            Tcl_NewStringObj(
+                b"wrong # args: should be \"lsum a b\"".as_ptr() as *mut c_char,
+                -1,
+            ),
         );
         return TCL_ERROR;
     }
@@ -328,12 +373,7 @@ fn newly_added_tcl91_apis_work() {
         let empty = Tcl_NewStringObj(b"\0".as_ptr() as *const c_char, 0);
         let mut bn: c_int = 0;
         assert_eq!(
-            Tcl_GetBoolFromObj(
-                interp,
-                empty,
-                32 | 4,
-                &mut bn as *mut c_int as *mut c_char
-            ),
+            Tcl_GetBoolFromObj(interp, empty, 32 | 4, &mut bn as *mut c_int as *mut c_char),
             TCL_OK
         );
         assert_eq!(bn, -1);
@@ -344,11 +384,20 @@ fn newly_added_tcl91_apis_work() {
         );
         assert_eq!(bsrc, 1);
         let mut bleg: c_int = 1;
-        assert_eq!(Tcl_GetBoolFromObj(interp, no, 4, &mut bleg as *mut c_int as *mut c_char), TCL_OK);
+        assert_eq!(
+            Tcl_GetBoolFromObj(interp, no, 4, &mut bleg as *mut c_int as *mut c_char),
+            TCL_OK
+        );
         assert_eq!(bleg, 0);
 
         // Variadic append APIs.
-        Tcl_SetVar2(interp, b"dummy\0".as_ptr() as *const c_char, ptr::null(), b"x\0".as_ptr() as *const c_char, 0);
+        Tcl_SetVar2(
+            interp,
+            b"dummy\0".as_ptr() as *const c_char,
+            ptr::null(),
+            b"x\0".as_ptr() as *const c_char,
+            0,
+        );
         Tcl_ResetResult(interp);
         Tcl_AppendResult(
             interp,
@@ -609,7 +658,10 @@ fn dstring_list_string_index_utf_apis_work() {
         assert_eq!(consumed, 2);
         let mut buf = [0 as c_char; 4];
         assert_eq!(Tcl_UniCharToUtf(0x3b2, buf.as_mut_ptr()), 2);
-        assert_eq!(&buf[..2].iter().map(|&c| c as u8).collect::<Vec<_>>(), "β".as_bytes());
+        assert_eq!(
+            &buf[..2].iter().map(|&c| c as u8).collect::<Vec<_>>(),
+            "β".as_bytes()
+        );
         assert_eq!(
             Tcl_NumUtfChars("αβγ\0".as_bytes().as_ptr() as *const c_char, -1),
             3

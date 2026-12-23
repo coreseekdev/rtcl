@@ -323,8 +323,7 @@ impl<V: Clone> SymOverlayMap<V> {
     }
 }
 
-pub type VarMap<V> =
-    std::collections::HashMap<String, V, std::hash::BuildHasherDefault<VarHasher>>;
+pub type VarMap<V> = std::collections::HashMap<String, V, std::hash::BuildHasherDefault<VarHasher>>;
 
 /// Generic Fx-hashed map: same unkeyed fast hash, any key/value.  For
 /// interpreter-side hot tables whose keys are interpreter-shaped
@@ -333,11 +332,9 @@ pub type FxHashedMap<K, V> =
     std::collections::HashMap<K, V, std::hash::BuildHasherDefault<VarHasher>>;
 
 /// Generic Fx-hashed set: same unkeyed fast hash, any key.
-pub type FxHashedSet<K> =
-    std::collections::HashSet<K, std::hash::BuildHasherDefault<VarHasher>>;
+pub type FxHashedSet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<VarHasher>>;
 
-pub type VarSet =
-    std::collections::HashSet<String, std::hash::BuildHasherDefault<VarHasher>>;
+pub type VarSet = std::collections::HashSet<String, std::hash::BuildHasherDefault<VarHasher>>;
 
 #[inline]
 pub fn fx_map_with_cap<K, V>(cap: usize) -> FxHashedMap<K, V> {

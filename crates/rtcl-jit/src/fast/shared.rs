@@ -865,7 +865,9 @@ macro_rules! fast_engine_driver {
                 bc.serial,
             );
             $store_tl.with(|f| {
-                let Ok(mut cell) = f.try_borrow_mut() else { return None };
+                let Ok(mut cell) = f.try_borrow_mut() else {
+                    return None;
+                };
                 if cell.is_none() {
                     *cell = Some($init(interp));
                 }
@@ -1002,7 +1004,9 @@ macro_rules! fast_store_lifecycle {
 
         fn retire_host(ptr: usize) {
             $store_tl.with(|cell| {
-                let Ok(mut cell) = cell.try_borrow_mut() else { return };
+                let Ok(mut cell) = cell.try_borrow_mut() else {
+                    return;
+                };
                 let Some(store) = cell.as_ref() else { return };
                 let h = store.data();
                 let owner = h.sh.interp as usize;
@@ -1033,7 +1037,9 @@ macro_rules! fast_store_lifecycle {
                 }
             });
             $store_tl.with(|cell| {
-                let Ok(mut cell) = cell.try_borrow_mut() else { return };
+                let Ok(mut cell) = cell.try_borrow_mut() else {
+                    return;
+                };
                 if cell
                     .as_ref()
                     .is_some_and(|store| store.data().sh.interp == ptr as *mut rtcl_core::Interp)

@@ -72,17 +72,18 @@ pub(crate) fn generic_int_count(interp: &mut Interp, v: &Value) -> Result<i64> {
 fn resolve_string_subcmd(raw: &str) -> Result<&'static str> {
     // 精确名一次建索引（表是静态数据；原先每次子命令调用线性扫表 +
     // 逐字符串比较）。前缀/未知回落下方的前缀解析（语义不变）。
-    static EXACT: std::sync::LazyLock<crate::interp::varmap::FxHashedMap<&'static str, &'static str>> =
-        std::sync::LazyLock::new(|| {
-            let mut m = crate::interp::varmap::FxHashedMap::default();
-            for s in STRING_EXTRA_SUBCMDS.iter().copied() {
-                m.insert(s, s);
-            }
-            for s in data_words(include_str!("data/string_subcmds.txt")) {
-                m.insert(s, s);
-            }
-            m
-        });
+    static EXACT: std::sync::LazyLock<
+        crate::interp::varmap::FxHashedMap<&'static str, &'static str>,
+    > = std::sync::LazyLock::new(|| {
+        let mut m = crate::interp::varmap::FxHashedMap::default();
+        for s in STRING_EXTRA_SUBCMDS.iter().copied() {
+            m.insert(s, s);
+        }
+        for s in data_words(include_str!("data/string_subcmds.txt")) {
+            m.insert(s, s);
+        }
+        m
+    });
     if let Some(exact) = EXACT.get(raw) {
         return Ok(*exact);
     }
@@ -129,11 +130,7 @@ fn resolve_is_class(interp: &mut Interp, raw: &str) -> Result<&'static str> {
 
 /// `string is <class> <str>` 4 词折叠 op 的执行面（与命令面共用类别表与
 /// 解析/类型标记语义；非 strict、无选项）。
-pub(crate) fn string_is_fold(
-    interp: &mut Interp,
-    class_idx: u32,
-    val: Value,
-) -> Result<Value> {
+pub(crate) fn string_is_fold(interp: &mut Interp, class_idx: u32, val: Value) -> Result<Value> {
     let Some(&class) = STRING_IS_CLASSES.get(class_idx as usize) else {
         return Err(Error::Msg(format!(
             "string is: bad class index {class_idx}"
@@ -1429,7 +1426,8 @@ pub(crate) fn title_string(s: &str) -> Value {
         }
         // ASCII in, ASCII out — safe conversion keeps the invariant without unsafe.
         return Value::from_string_fresh(
-            String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+            String::from_utf8(out)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
         );
     }
     let mut out = String::with_capacity(s.len());

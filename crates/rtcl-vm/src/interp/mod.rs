@@ -52,13 +52,13 @@ pub mod commands;
 // unicode 表已抽独立 crate（rtcl-regexp-spencer 双端共用同一份 Tcl
 // 分类/大小写表）——re-export 保持 crate::interp::unicode 路径不变。
 pub use rtcl_unicode as unicode;
+pub mod builtin_bytecode_modules;
 pub mod cmd_meta;
 pub mod error_code;
 pub mod error_state;
 pub mod eval_site;
 pub mod registry;
 pub mod return_opts;
-pub mod builtin_bytecode_modules;
 pub mod stdlib_aot;
 pub mod stdlib_data;
 pub mod trace_invoke;
@@ -96,8 +96,8 @@ pub mod diag_codec;
 pub mod ext_registry;
 pub use ext_registry::ExtRegistryEntry;
 pub mod extensions;
-pub mod runtime_modules;
 pub mod runtime;
+pub mod runtime_modules;
 pub mod tclhash;
 pub mod tip280;
 pub mod vararena;
@@ -109,14 +109,13 @@ pub use varmap::VarMap;
 #[cfg(feature = "diag-serialize")]
 pub use diag_codec::DiagnosticRecordOwned;
 pub use vm_exec::{
-    add_interp_teardown_hook, clear_diagnostic_breakpoints, diagnostic_mode,
-    diagnostic_source_fnv, emit_disassemble_records, set_diagnostic_breakpoints,
-    set_diagnostic_hook, set_diagnostic_mode, set_bytecode_retire_hook, DiagnosticBreakpoint,
-    DiagnosticHook, DiagnosticRecord,
-    set_interp_teardown_hook,     set_proc_body_executor, set_proc_precompile_hook, ByteCodeRetireHook,
-    InterpTeardownHook, ProcBodyExecutor, ProcPrecompileHook,
-    set_extension_loader, set_extension_unloader, extension_loader, extension_unloader,
-    ExtensionLoader, ExtensionUnloader,
+    add_interp_teardown_hook, clear_diagnostic_breakpoints, diagnostic_mode, diagnostic_source_fnv,
+    emit_disassemble_records, extension_loader, extension_unloader, set_bytecode_retire_hook,
+    set_diagnostic_breakpoints, set_diagnostic_hook, set_diagnostic_mode, set_extension_loader,
+    set_extension_unloader, set_interp_teardown_hook, set_proc_body_executor,
+    set_proc_precompile_hook, ByteCodeRetireHook, DiagnosticBreakpoint, DiagnosticHook,
+    DiagnosticRecord, ExtensionLoader, ExtensionUnloader, InterpTeardownHook, ProcBodyExecutor,
+    ProcPrecompileHook,
 };
 
 use crate::command::{CommandCategory, CommandFunc, CommandMeta};
@@ -1721,7 +1720,8 @@ impl Interp {
         // ②a core-in 脚本面（lambda/curry/function）——D6 裁定恒在，
         //     与 std-only 的 rtcl_ext.tcl（ext_rtcl 门）分离。
         {
-            if let Some(code) = crate::interp::stdlib_aot::lookup_boot_named("rtcl_core.tcl", self) {
+            if let Some(code) = crate::interp::stdlib_aot::lookup_boot_named("rtcl_core.tcl", self)
+            {
                 if let Err(e) = self.eval_precompiled_unit(&code) {
                     return Err(format!("rtcl_core.tcl failed to load: {e}"));
                 }
@@ -1746,8 +1746,7 @@ impl Interp {
                     return Err(format!("rtcl_ext.tcl failed to load: {e}"));
                 }
             } else {
-                const RTCL_EXT_TCL: &str =
-                    include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl"));
+                const RTCL_EXT_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl"));
                 if let Err(e) = self.eval(RTCL_EXT_TCL) {
                     return Err(format!("rtcl_ext.tcl failed to load: {e}"));
                 }
@@ -1848,7 +1847,9 @@ impl Interp {
         } else {
             Some(lookup("init.tcl").ok_or("vendored tcl stdlib missing init.tcl")?)
         };
-        let init = init_buf.as_deref().map(std::str::from_utf8)
+        let init = init_buf
+            .as_deref()
+            .map(std::str::from_utf8)
             .transpose()
             .map_err(|_| "vendored init.tcl is not UTF-8".to_string())?;
         let hist_buf = if boot_hist.is_some() {
@@ -1856,7 +1857,9 @@ impl Interp {
         } else {
             Some(lookup("history.tcl").ok_or("vendored tcl stdlib missing history.tcl")?)
         };
-        let hist = hist_buf.as_deref().map(std::str::from_utf8)
+        let hist = hist_buf
+            .as_deref()
+            .map(std::str::from_utf8)
             .transpose()
             .map_err(|_| "vendored history.tcl is not UTF-8".to_string())?;
         let zipfs_buf = if boot_zipfs.is_some() {
@@ -1872,7 +1875,9 @@ impl Interp {
                     vendored_lookup("zipfs_procs.tcl")
                 })
         };
-        let zipfs_procs = zipfs_buf.as_deref().and_then(|b| std::str::from_utf8(b).ok());
+        let zipfs_procs = zipfs_buf
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok());
         // ① zipfs 挂载：vendored 树打包成临时容器，挂载在 //zipfs:/app
         //    （tclsh 9.1 同布局：容器内含 tcl_library/...，根部条目是
         //    挂载点 //zipfs:/app）。
@@ -1880,15 +1885,19 @@ impl Interp {
             Some(t) => tcl_library_container(t, deterministic_key),
             None => embedded_tcl_library_container(),
         };
-        if let Some((container_path, bytes)) = container
-        {
+        if let Some((container_path, bytes)) = container {
             let mounted = match bytes {
-                std::borrow::Cow::Borrowed(static_bytes) => self
-                    .zipfs
-                    .mount_archive_static(static_bytes, "//zipfs:/app", &container_path, None, true),
-                std::borrow::Cow::Owned(vec_bytes) => self
-                    .zipfs
-                    .mount_archive(vec_bytes, "//zipfs:/app", &container_path, None, true),
+                std::borrow::Cow::Borrowed(static_bytes) => self.zipfs.mount_archive_static(
+                    static_bytes,
+                    "//zipfs:/app",
+                    &container_path,
+                    None,
+                    true,
+                ),
+                std::borrow::Cow::Owned(vec_bytes) => {
+                    self.zipfs
+                        .mount_archive(vec_bytes, "//zipfs:/app", &container_path, None, true)
+                }
             };
             if let Err(e) = mounted {
                 return Err(format!("zipfs stdlib mount failed: {}", e));
@@ -2507,11 +2516,7 @@ impl Interp {
     }
 
     /// 命令元数据/类别冷表（SymId 键，与 interner 去重）访问器。
-    pub fn cmd_meta_insert(
-        &mut self,
-        key: &str,
-        meta: CommandMeta,
-    ) -> Option<CommandMeta> {
+    pub fn cmd_meta_insert(&mut self, key: &str, meta: CommandMeta) -> Option<CommandMeta> {
         let id = self.syms.borrow_mut().intern(key);
         self.command_meta.insert(id, meta)
     }

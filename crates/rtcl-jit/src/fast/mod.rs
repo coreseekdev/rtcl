@@ -40,9 +40,7 @@ pub(crate) fn is_fast_rejected(key: (usize, u64, u64)) -> bool {
     if !HAS_FAST_REJECTS.with(|c| c.get()) {
         return false;
     }
-    let hit = FAST_REJECTS.with(|s| {
-        s.try_borrow().ok().is_some_and(|s| s.contains(&key))
-    });
+    let hit = FAST_REJECTS.with(|s| s.try_borrow().ok().is_some_and(|s| s.contains(&key)));
     if hit {
         LAST_FAST_REJECT.with(|c| c.set(key));
     }

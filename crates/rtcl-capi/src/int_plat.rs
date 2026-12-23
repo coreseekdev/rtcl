@@ -346,10 +346,10 @@ pub unsafe extern "C" fn tclWinCPUID(index: c_int, regs: *mut c_int) -> c_int {
     }
     #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
     {
-        #[cfg(target_arch = "x86_64")]
-        use core::arch::x86_64::__cpuid_count;
         #[cfg(target_arch = "x86")]
         use core::arch::x86::__cpuid_count;
+        #[cfg(target_arch = "x86_64")]
+        use core::arch::x86_64::__cpuid_count;
         let r = __cpuid_count(index as u32, 0);
         *regs.add(0) = r.eax as c_int;
         *regs.add(1) = r.ebx as c_int;
@@ -500,11 +500,8 @@ mod tests {
             let wf = &*(wp as *const std::fs::File);
             let mut wclone = wf.try_clone().unwrap();
             wclone.write_all(b"ping").unwrap();
-            let readable = tclUnixWaitForFile(
-                (*(rp as *const std::fs::File)).as_raw_fd(),
-                1 << 1,
-                1000,
-            );
+            let readable =
+                tclUnixWaitForFile((*(rp as *const std::fs::File)).as_raw_fd(), 1 << 1, 1000);
             assert_ne!(readable & (1 << 1), 0);
             let mut buf = [0u8; 4];
             let mut rclone = (*(rp as *const std::fs::File)).try_clone().unwrap();
@@ -573,12 +570,7 @@ mod tests {
             let base_obj = Tcl_NewStringObj(b"rtcl_base\0".as_ptr() as *const c_char, -1);
             let ext_obj = Tcl_NewStringObj(b".dat\0".as_ptr() as *const c_char, -1);
             let name_obj = Tcl_NewObj();
-            let fd = tclUnixOpenTemporaryFile(
-                dir_obj,
-                base_obj,
-                ext_obj,
-                name_obj,
-            );
+            let fd = tclUnixOpenTemporaryFile(dir_obj, base_obj, ext_obj, name_obj);
             assert!(fd >= 0);
             let name = obj_string(name_obj);
             assert!(name.contains("rtcl_base_"));
@@ -586,12 +578,7 @@ mod tests {
             let file = std::fs::File::from_raw_fd(fd);
             drop(file);
             let _ = std::fs::remove_file(name);
-            let fd2 = tclUnixOpenTemporaryFile(
-                dir_obj,
-                base_obj,
-                ext_obj,
-                ptr::null_mut(),
-            );
+            let fd2 = tclUnixOpenTemporaryFile(dir_obj, base_obj, ext_obj, ptr::null_mut());
             assert!(fd2 >= 0);
             let file2 = std::fs::File::from_raw_fd(fd2);
             drop(file2);

@@ -39,9 +39,8 @@ macro_rules! stub_pool {
     };
 }
 
-static DYNMOD_STUBS: [extern "C" fn(i32) -> i32; SLOT_COUNT] = stub_pool!(
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-);
+static DYNMOD_STUBS: [extern "C" fn(i32) -> i32; SLOT_COUNT] =
+    stub_pool!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,);
 
 pub fn slot_table_index(slot: usize) -> u32 {
     DYNMOD_STUBS[slot] as usize as u32

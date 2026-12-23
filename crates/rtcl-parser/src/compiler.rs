@@ -43,17 +43,36 @@ struct LoopCtx {
 /// 时只改这一处。
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
-    "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange", "linsert", "lreplace", "dict",
-    "info", "array", "lsearch", "concat",
+    "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange", "linsert", "lreplace",
+    "dict", "info", "array", "lsearch", "concat",
 ];
 
 /// `string is` classes accepted by the 4-word fold (`string is <class> <str>`).
 /// Order MUST match `crates/rtcl-vm/src/interp/commands/data/string_is_classes.txt`
 /// (a vm unit test asserts the sync); the op payload is this ordinal.
 pub const STR_IS_FOLD_CLASSES: &[&str] = &[
-    "alnum", "alpha", "ascii", "control", "boolean", "dict", "digit", "double", "entier",
-    "false", "graph", "integer", "list", "lower", "print", "punct", "space", "true", "upper",
-    "wideinteger", "wordchar", "xdigit",
+    "alnum",
+    "alpha",
+    "ascii",
+    "control",
+    "boolean",
+    "dict",
+    "digit",
+    "double",
+    "entier",
+    "false",
+    "graph",
+    "integer",
+    "list",
+    "lower",
+    "print",
+    "punct",
+    "space",
+    "true",
+    "upper",
+    "wideinteger",
+    "wordchar",
+    "xdigit",
 ];
 
 /// Literal-head mathop associative operators whose compiled form reverses
@@ -447,15 +466,8 @@ fn dict_for_shape(cmd: &Command) -> Option<DictForShape<'_>> {
 enum SubstPart {
     Lit(String),
     Var(String),
-    VarIndex {
-        name: String,
-        idx: Vec<SubstPart>,
-    },
-    Cmd {
-        script: String,
-        cs: u32,
-        ce: u32,
-    },
+    VarIndex { name: String, idx: Vec<SubstPart> },
+    Cmd { script: String, cs: u32, ce: u32 },
 }
 
 struct SubstTemplate {
@@ -569,13 +581,7 @@ fn parse_subst_template(
                         let idx: String = chars[nci + 1..after - 1].iter().collect();
                         let idx_pos = base_pos + c2b[nci + 1] as u32;
                         subst_flush_lit(&mut parts, &mut lit);
-                        let sub = parse_subst_template(
-                            &idx,
-                            backslashes,
-                            variables,
-                            true,
-                            idx_pos,
-                        );
+                        let sub = parse_subst_template(&idx, backslashes, variables, true, idx_pos);
                         if sub.error.is_some() {
                             return SubstTemplate {
                                 parts,
@@ -657,7 +663,9 @@ fn parse_subst_template(
                     }
                     return SubstTemplate {
                         parts,
-                        error: Some(split_err.unwrap_or_else(|| "missing close-bracket".to_string())),
+                        error: Some(
+                            split_err.unwrap_or_else(|| "missing close-bracket".to_string()),
+                        ),
                     };
                 }
             }
@@ -1154,7 +1162,9 @@ fn switch_dyn_shape(cmd: &Command) -> Option<SwitchDynShape<'_>> {
     let mut indexvar: Option<String> = None;
     let mut mode_set = false;
     while i + 2 < cmd.words.len() {
-        let Word::Literal(w) = &cmd.words[i] else { break };
+        let Word::Literal(w) = &cmd.words[i] else {
+            break;
+        };
         if w == "--" {
             i += 1;
             break;
@@ -1224,9 +1234,10 @@ fn switch_dyn_shape(cmd: &Command) -> Option<SwitchDynShape<'_>> {
     {
         return None;
     }
-    let default_body = if pairs.last().is_some_and(|&(pi, _)| {
-        matches!(&cmd.words[pi], Word::Literal(s) if s == "default")
-    }) {
+    let default_body = if pairs
+        .last()
+        .is_some_and(|&(pi, _)| matches!(&cmd.words[pi], Word::Literal(s) if s == "default"))
+    {
         Some(pairs.pop().unwrap().1)
     } else {
         None
@@ -1970,9 +1981,7 @@ impl<'a> Compiler<'a> {
                 {
                     return self.compile_dict_get(cmd)
                 }
-                "dict" if dict_for_shape(cmd).is_some() => {
-                    return self.compile_dict_for(cmd)
-                }
+                "dict" if dict_for_shape(cmd).is_some() => return self.compile_dict_for(cmd),
                 "switch" => return self.compile_switch(cmd),
                 "subst" => return self.compile_subst(cmd),
                 // 顶层 slot 单元：foreach/lmap 保持分派（bind 写帧槽的
@@ -2079,18 +2088,14 @@ impl<'a> Compiler<'a> {
                 {
                     return self.compile_string_case(cmd, OpCode::StrUpper)
                 }
-                "concat"
-                    if cmd.words.len() == 3 =>
-                {
+                "concat" if cmd.words.len() == 3 => {
                     let line = self.abs_line(cmd);
                     self.compile_word_spanned(&cmd.words[1], line, cmd, 1);
                     self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
                     self.bytecode.emit(OpCode::ListConcat, line);
                     return;
                 }
-                "lsearch"
-                    if cmd.words.len() == 3 =>
-                {
+                "lsearch" if cmd.words.len() == 3 => {
                     let line = self.abs_line(cmd);
                     self.compile_word_spanned(&cmd.words[1], line, cmd, 1);
                     self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
@@ -3199,7 +3204,8 @@ impl<'a> Compiler<'a> {
         let end_pc = self.bytecode.current_offset();
         self.bytecode.emit(OpCode::ForeachEnd, line);
         self.bytecode.patch_jump(jump_idx, next_pc);
-        self.bytecode.patch_foreach_start(start_idx, next_pc, end_pc);
+        self.bytecode
+            .patch_foreach_start(start_idx, next_pc, end_pc);
     }
 
     /// Dynamic-pattern multi-word switch: all pattern words are evaluated
@@ -3207,7 +3213,10 @@ impl<'a> Compiler<'a> {
     /// against the subject; each arm marks its actual matched pattern value
     /// for `("pattern" arm line N)` error frames.
     fn compile_switch_dynamic(&mut self, cmd: &Command, shape: SwitchDynShape<'_>) {
-        if shape.groups.iter().any(|(_, bi)| !self.body_inlinable(cmd, *bi))
+        if shape
+            .groups
+            .iter()
+            .any(|(_, bi)| !self.body_inlinable(cmd, *bi))
             || shape
                 .default_body
                 .is_some_and(|bi| !self.body_inlinable(cmd, bi))
@@ -3271,7 +3280,12 @@ impl<'a> Compiler<'a> {
             let mut test_jumps = Vec::new();
             for &_wi in &patterns {
                 self.bytecode.emit(OpCode::Over { depth: n }, line);
-                self.bytecode.emit(OpCode::Over { depth: n - pi as u16 }, line);
+                self.bytecode.emit(
+                    OpCode::Over {
+                        depth: n - pi as u16,
+                    },
+                    line,
+                );
                 if regexp_vars {
                     self.bytecode.emit(
                         OpCode::ExprMatchVars {
@@ -3319,10 +3333,8 @@ impl<'a> Compiler<'a> {
                             },
                             line,
                         );
-                        self.bytecode.emit(
-                            OpCode::SwitchArmMarkDyn { line: arm_line },
-                            line,
-                        );
+                        self.bytecode
+                            .emit(OpCode::SwitchArmMarkDyn { line: arm_line }, line);
                     }
                 }
                 for _ in 0..n {
@@ -3418,7 +3430,10 @@ impl<'a> Compiler<'a> {
             let resolved = if SUBST_OPTIONS.contains(&raw.as_str()) {
                 raw.as_str()
             } else {
-                let mut hits = SUBST_OPTIONS.iter().copied().filter(|o| o.starts_with(raw.as_str()));
+                let mut hits = SUBST_OPTIONS
+                    .iter()
+                    .copied()
+                    .filter(|o| o.starts_with(raw.as_str()));
                 match (hits.next(), hits.next()) {
                     (Some(one), None) => one,
                     _ => return self.compile_dyncall(cmd),
@@ -3434,9 +3449,7 @@ impl<'a> Compiler<'a> {
                 _ => {}
             }
         }
-        if (pos_back || pos_cmds || pos_vars)
-            && (nobackslashes || nocommands || novariables)
-        {
+        if (pos_back || pos_cmds || pos_vars) && (nobackslashes || nocommands || novariables) {
             return self.compile_dyncall(cmd);
         }
         let (nobackslashes, nocommands, novariables) = if pos_back || pos_cmds || pos_vars {
@@ -3448,13 +3461,7 @@ impl<'a> Compiler<'a> {
         let Word::Literal(template) = &cmd.words[template_idx] else {
             return self.compile_dyncall(cmd);
         };
-        let tmpl = parse_subst_template(
-            template,
-            !nobackslashes,
-            !novariables,
-            !nocommands,
-            0,
-        );
+        let tmpl = parse_subst_template(template, !nobackslashes, !novariables, !nocommands, 0);
         if tmpl.error.is_some()
             || tmpl
                 .parts
@@ -3499,11 +3506,8 @@ impl<'a> Compiler<'a> {
                         let cs_abs = base + *cs;
                         let ce_abs = base + *ce;
                         let sub_line = self.line_index.line_of(cs_abs as usize) + 1;
-                        let sub_cl = rtcl_ir::bytecode::slice_cl(
-                            self.cl_locs.as_deref(),
-                            cs_abs,
-                            ce_abs,
-                        );
+                        let sub_cl =
+                            rtcl_ir::bytecode::slice_cl(self.cl_locs.as_deref(), cs_abs, ce_abs);
                         if sub_cl.is_empty() {
                             self.bytecode.emit_push_const(script, sub_line);
                         } else {
@@ -3513,9 +3517,7 @@ impl<'a> Compiler<'a> {
                                 Rc::from(sub_cl),
                             );
                         }
-                        let idx = self
-                            .bytecode
-                            .emit(OpCode::SubstBracket(0), sub_line);
+                        let idx = self.bytecode.emit(OpCode::SubstBracket(0), sub_line);
                         break_jumps.push(idx);
                     }
                 }
@@ -3710,7 +3712,10 @@ impl<'a> Compiler<'a> {
     }
 
     fn compile_switch_multi(&mut self, cmd: &Command, shape: SwitchShape<'_>) {
-        if shape.groups.iter().any(|(_, bi)| !self.body_inlinable(cmd, *bi))
+        if shape
+            .groups
+            .iter()
+            .any(|(_, bi)| !self.body_inlinable(cmd, *bi))
             || shape
                 .default_body
                 .is_some_and(|bi| !self.body_inlinable(cmd, bi))

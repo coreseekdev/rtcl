@@ -69,15 +69,21 @@ pub(crate) fn expr_parser_rewrite_error(expr: &str) -> Option<String> {
         let word = &expr[start..i];
         let low = word.to_ascii_lowercase();
         let mut j = i;
-        while j < b.len() && b[j].is_ascii_whitespace() { j += 1; }
+        while j < b.len() && b[j].is_ascii_whitespace() {
+            j += 1;
+        }
         if j < b.len() && b[j] == b'(' {
             let bad = if low == "inf" || low == "infinity" {
                 true
             } else if low == "nan" {
                 let mut k = j + 1;
-                while k < b.len() && (b[k].is_ascii_alphanumeric() || b[k] == b'_') { k += 1; }
+                while k < b.len() && (b[k].is_ascii_alphanumeric() || b[k] == b'_') {
+                    k += 1;
+                }
                 !(k > j + 1 && k < b.len() && b[k] == b')')
-            } else { false };
+            } else {
+                false
+            };
             if bad {
                 let mut marked = String::with_capacity(expr.len() + 3);
                 marked.push_str(&expr[..start]);

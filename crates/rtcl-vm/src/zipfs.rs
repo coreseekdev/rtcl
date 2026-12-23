@@ -609,7 +609,13 @@ impl ZipFs {
         password: Option<&str>,
         need_zip: bool,
     ) -> Result<String, String> {
-        self.mount_archive_data(ArchiveData::Owned(Rc::new(data)), mountpoint, target, password, need_zip)
+        self.mount_archive_data(
+            ArchiveData::Owned(Rc::new(data)),
+            mountpoint,
+            target,
+            password,
+            need_zip,
+        )
     }
 
     /// 挂载构建期内嵌的 `'static` 归档（借用，不复制）。
@@ -1356,7 +1362,8 @@ fn parse_archive(
 /// 缺页常驻）。容器由 build.rs 生成：stored、无 extra、无加密、mtime=0，
 /// 本地头固定 `30 + 原始名字节数`，条目字段与中央目录逐字段相同。
 fn parse_archive_trusted(data: &[u8]) -> Result<ParsedArchive, String> {
-    let eocd = find_eocd(data).ok_or_else(|| "archive directory end signature not found".to_string())?;
+    let eocd =
+        find_eocd(data).ok_or_else(|| "archive directory end signature not found".to_string())?;
     let num_files = u16le(data, eocd + 8) as usize;
     if num_files == 0 {
         return Err("empty archive".to_string());
@@ -1607,11 +1614,7 @@ impl ZipChannel {
     fn release(&mut self) {
         let mut g = self.state.borrow_mut();
         let s = &mut *g;
-        if let Some(m) = s
-            .mounts
-            .iter_mut()
-            .find(|m| m.id == self.mount_id)
-        {
+        if let Some(m) = s.mounts.iter_mut().find(|m| m.id == self.mount_id) {
             if m.num_open > 0 {
                 m.num_open -= 1;
             }
@@ -1972,8 +1975,11 @@ pub fn build_stored_zip_into(out: &mut Vec<u8>, entries: &[(String, &[u8])]) {
 /// Build a simple stored ZIP (borrowed payloads — no intermediate copies).
 #[cfg(feature = "tcl-stdlib")]
 pub fn build_stored_zip(entries: &[(String, &[u8])]) -> Vec<u8> {
-    let est: usize =
-        entries.iter().map(|(n, d)| 76 + 2 * n.len() + d.len()).sum::<usize>() + 22;
+    let est: usize = entries
+        .iter()
+        .map(|(n, d)| 76 + 2 * n.len() + d.len())
+        .sum::<usize>()
+        + 22;
     let mut out = Vec::with_capacity(est);
     build_stored_zip_into(&mut out, entries);
     out

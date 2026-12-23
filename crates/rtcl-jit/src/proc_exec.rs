@@ -136,7 +136,9 @@ static AC_DUMPED: AtomicBool = AtomicBool::new(false);
 /// 记一条拒绝原因（精确文本去重，64 桶上限，溢出并桶）。
 fn record_reject_reason(reason: &str) {
     AC_REASONS.with(|r| {
-        let Ok(mut r) = r.try_borrow_mut() else { return };
+        let Ok(mut r) = r.try_borrow_mut() else {
+            return;
+        };
         let key = if r.len() >= 64 && !r.iter().any(|(s, _)| s == reason) {
             "…(other)"
         } else {
@@ -188,7 +190,9 @@ fn autocompile_proc(_interp: &mut Interp, code: &Rc<ByteCode>) {
         }
     }
     AC_SAMPLES.with(|s| {
-        let Ok(mut s) = s.try_borrow_mut() else { return };
+        let Ok(mut s) = s.try_borrow_mut() else {
+            return;
+        };
         if s.len() < 4096 {
             s.push((ns, ops as u32));
         }

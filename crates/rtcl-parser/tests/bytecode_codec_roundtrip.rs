@@ -7,7 +7,11 @@ fn roundtrip(i: usize, src: &str) {
     let enc = encode_unit(&bc).unwrap_or_else(|e| panic!("encode {i}: {e}"));
     let dec = decode_unit(&enc).unwrap_or_else(|e| panic!("decode {i}: {e}"));
     assert_eq!(dec.ops(), bc.ops(), "ops mismatch {i}");
-    assert_eq!(dec.source.as_ref(), bc.source.as_ref(), "source mismatch {i}");
+    assert_eq!(
+        dec.source.as_ref(),
+        bc.source.as_ref(),
+        "source mismatch {i}"
+    );
     assert_eq!(dec.sites.len(), bc.sites.len(), "sites mismatch {i}");
     assert_eq!(dec.kind as u8, bc.kind as u8);
     assert_eq!(dec.constants(), bc.constants());
@@ -32,4 +36,3 @@ fn compiled_units_roundtrip_v1() {
         roundtrip(i, s);
     }
 }
-

@@ -10,8 +10,8 @@
 //! 库；显式 `unload` 立即 dlclose。库内注册的 C 命令由既有 C API
 //! 命令表持有，随解释器销毁一并清理。
 
-use crate::{inner_key, tcl_interp_from_ptr, TclInterp, TCL_OK, INTERP_BY_INNER};
-use rtcl_core::interp::{Interp, ExtensionLoader, ExtensionUnloader};
+use crate::{inner_key, tcl_interp_from_ptr, TclInterp, INTERP_BY_INNER, TCL_OK};
+use rtcl_core::interp::{ExtensionLoader, ExtensionUnloader, Interp};
 use rtcl_core::{Error, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -122,8 +122,8 @@ fn init_symbol(path: &str, prefix: Option<&str>) -> String {
 fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Value, Error> {
     let key = interp as *mut Interp as usize;
     let sym = init_symbol(path, prefix);
-    let cpath = CString::new(path)
-        .map_err(|_| Error::Msg("load: path contains NUL".to_string()))?;
+    let cpath =
+        CString::new(path).map_err(|_| Error::Msg("load: path contains NUL".to_string()))?;
     let csym = CString::new(sym.as_str())
         .map_err(|_| Error::Msg("load: symbol contains NUL".to_string()))?;
 
@@ -141,9 +141,7 @@ fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Va
         let handle = sys::open(cpath.as_ptr());
         if handle.is_null() {
             let msg = sys::error();
-            return Err(Error::Msg(format!(
-                "couldn't load file \"{path}\": {msg}"
-            )));
+            return Err(Error::Msg(format!("couldn't load file \"{path}\": {msg}")));
         }
         let sym_ptr = sys::sym(handle, csym.as_ptr());
         if sym_ptr.is_null() {
@@ -152,7 +150,8 @@ fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Va
                 "couldn't find symbol \"{sym}\" in \"{path}\""
             )));
         }
-        let tcl_ptr = INTERP_BY_INNER.with(|m| m.try_borrow().ok().and_then(|m| m.get(&key).copied()));
+        let tcl_ptr =
+            INTERP_BY_INNER.with(|m| m.try_borrow().ok().and_then(|m| m.get(&key).copied()));
         let Some(tcl_ptr) = tcl_ptr else {
             sys::close(handle);
             return Err(Error::Msg(
@@ -216,7 +215,6 @@ fn unloader_fn(interp: &mut Interp, path: &str, _prefix: &str) -> Result<bool, E
     }
     Ok(true)
 }
-
 
 fn result_string(interp: *mut TclInterp) -> String {
     unsafe {

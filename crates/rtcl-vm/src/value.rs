@@ -1333,7 +1333,12 @@ thread_local! {
 
 impl VPtr {
     fn new(inner: ValueInner) -> VPtr {
-        let recycled = FREELIST.try_with(|fl| { let mut v = fl.0.take(); let p = v.pop(); fl.0.set(v); p });
+        let recycled = FREELIST.try_with(|fl| {
+            let mut v = fl.0.take();
+            let p = v.pop();
+            fl.0.set(v);
+            p
+        });
         match recycled {
             Ok(Some(ptr)) => {
                 // The box's payload was dropped when it was recycled; the

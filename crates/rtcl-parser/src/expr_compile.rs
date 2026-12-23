@@ -136,9 +136,7 @@ fn tokens_are_constant(tokens: &[Token]) -> bool {
                     return false;
                 }
                 let low = name.to_ascii_lowercase();
-                if !is_bool_word(name)
-                    && !matches!(low.as_str(), "nan" | "inf" | "infinity")
-                {
+                if !is_bool_word(name) && !matches!(low.as_str(), "nan" | "inf" | "infinity") {
                     return false;
                 }
             }
@@ -459,9 +457,7 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
                     continue;
                 }
                 if c == '$' {
-                    if let Some((Token::Var(name), after)) =
-                        scan_var(&chars, j + 1, raw_strings)
-                    {
+                    if let Some((Token::Var(name), after)) = scan_var(&chars, j + 1, raw_strings) {
                         if !lit.is_empty() {
                             parts.push(StrPart::Lit(std::mem::take(&mut lit)));
                         }
@@ -558,9 +554,7 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             i = j;
             continue;
         }
-        let dot_float = chars[i] == '.'
-            && i + 1 < len
-            && chars[i + 1].is_ascii_digit();
+        let dot_float = chars[i] == '.' && i + 1 < len && chars[i + 1].is_ascii_digit();
         if chars[i].is_ascii_digit() || dot_float {
             let (tok, after) = scan_number(&chars, i)?;
             tokens.push(tok);

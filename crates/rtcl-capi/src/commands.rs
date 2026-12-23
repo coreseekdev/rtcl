@@ -42,9 +42,7 @@ fn resolve_key(interp: *mut TclInterp, name: &str) -> Option<String> {
     if interp.is_null() {
         return None;
     }
-    unsafe {
-        rtcl_core::interp::commands::proc::resolve_command_key(&(*interp).interp, name)
-    }
+    unsafe { rtcl_core::interp::commands::proc::resolve_command_key(&(*interp).interp, name) }
 }
 
 fn find_c_entry(interp_key: usize, key: &str) -> Option<CCommandEntry> {
@@ -77,10 +75,7 @@ fn invalidate_token_name(interp_key: usize, key: &str) {
     let id = NAME_TOKENS.with(|m| {
         m.try_borrow_mut()
             .ok()
-            .and_then(|mut map| {
-                map.get_mut(&interp_key)
-                    .and_then(|map| map.remove(key))
-            })
+            .and_then(|mut map| map.get_mut(&interp_key).and_then(|map| map.remove(key)))
     });
     if let Some(id) = id {
         TOKENS.with(|m| {
@@ -131,9 +126,7 @@ fn token_for_key(interp: *mut TclInterp, interp_key: usize, key: &str) -> *mut c
     });
     NAME_TOKENS.with(|m| {
         if let Ok(mut m) = m.try_borrow_mut() {
-            m.entry(interp_key)
-                .or_default()
-                .insert(key.to_string(), id);
+            m.entry(interp_key).or_default().insert(key.to_string(), id);
         }
     });
     id as *mut c_void
@@ -151,10 +144,7 @@ pub(crate) unsafe fn clear_interp_tokens(interp_key: usize) {
     let ids: Vec<usize> = NAME_TOKENS.with(|m| {
         m.try_borrow_mut()
             .ok()
-            .and_then(|mut m| {
-                m.remove(&interp_key)
-                    .map(|map| map.into_values().collect())
-            })
+            .and_then(|mut m| m.remove(&interp_key).map(|map| map.into_values().collect()))
             .unwrap_or_default()
     });
     if !ids.is_empty() {
@@ -266,11 +256,7 @@ fn fill_info_from_entry(entry: Option<CCommandEntry>) -> TclCmdInfo {
     info
 }
 
-unsafe fn apply_cmd_info(
-    interp_key: usize,
-    key: &str,
-    info: *const TclCmdInfo,
-) -> bool {
+unsafe fn apply_cmd_info(interp_key: usize, key: &str, info: *const TclCmdInfo) -> bool {
     if info.is_null() {
         return false;
     }
@@ -499,12 +485,21 @@ pub unsafe extern "C" fn Tcl_DeleteCommandFromToken(
 
 pub fn fill_commands(s: &mut TclStubs) {
     let slots: &[(usize, *const c_void)] = &[
-        (104, Tcl_DeleteCommandFromToken as *const () as *const c_void),
+        (
+            104,
+            Tcl_DeleteCommandFromToken as *const () as *const c_void,
+        ),
         (159, Tcl_GetCommandInfo as *const () as *const c_void),
         (160, Tcl_GetCommandName as *const () as *const c_void),
         (226, Tcl_SetCommandInfo as *const () as *const c_void),
-        (484, Tcl_GetCommandInfoFromToken as *const () as *const c_void),
-        (485, Tcl_SetCommandInfoFromToken as *const () as *const c_void),
+        (
+            484,
+            Tcl_GetCommandInfoFromToken as *const () as *const c_void,
+        ),
+        (
+            485,
+            Tcl_SetCommandInfoFromToken as *const () as *const c_void,
+        ),
         (515, Tcl_FindCommand as *const () as *const c_void),
         (516, Tcl_GetCommandFromObj as *const () as *const c_void),
         (517, Tcl_GetCommandFullName as *const () as *const c_void),
@@ -613,7 +608,10 @@ mod tests {
             assert_eq!(info.client_data, cd1);
             assert!(info.delete_proc.is_some());
             assert_eq!(info.delete_data, cd1);
-            assert_eq!(Tcl_GetCommandInfo(interp, b"c2\0".as_ptr() as *const c_char, &mut info), 1);
+            assert_eq!(
+                Tcl_GetCommandInfo(interp, b"c2\0".as_ptr() as *const c_char, &mut info),
+                1
+            );
             assert_eq!(info.obj_client_data, cd2);
             assert!(info.delete_proc.is_none());
 
@@ -632,7 +630,12 @@ mod tests {
             let name_obj = new_obj_from_str("c1");
             assert_eq!(Tcl_GetCommandFromObj(interp, name_obj), tok1);
             assert_eq!(
-                Tcl_FindCommand(interp, b"c1\0".as_ptr() as *const c_char, ptr::null_mut(), 0),
+                Tcl_FindCommand(
+                    interp,
+                    b"c1\0".as_ptr() as *const c_char,
+                    ptr::null_mut(),
+                    0
+                ),
                 tok1
             );
             let full = new_obj_from_str("");
@@ -648,7 +651,10 @@ mod tests {
             info2.delete_data = cd3;
             assert_eq!(Tcl_SetCommandInfoFromToken(tok1, &info2), 1);
             let mut info3: TclCmdInfo = std::mem::zeroed();
-            assert_eq!(Tcl_GetCommandInfo(interp, b"c1\0".as_ptr() as *const c_char, &mut info3), 1);
+            assert_eq!(
+                Tcl_GetCommandInfo(interp, b"c1\0".as_ptr() as *const c_char, &mut info3),
+                1
+            );
             assert_eq!(info3.obj_client_data, cd3);
             assert_eq!(info3.delete_data, cd3);
 
@@ -713,8 +719,14 @@ mod tests {
             assert_eq!(linfo.is_native_object_proc, 0);
             assert!(linfo.proc_fn.is_some());
             assert_eq!(linfo.client_data, cd2);
-            assert_eq!(Tcl_DeleteCommand(interp, b"c3\0".as_ptr() as *const c_char), 0);
-            assert_eq!(Tcl_DeleteCommand(interp, b"c3\0".as_ptr() as *const c_char), -1);
+            assert_eq!(
+                Tcl_DeleteCommand(interp, b"c3\0".as_ptr() as *const c_char),
+                0
+            );
+            assert_eq!(
+                Tcl_DeleteCommand(interp, b"c3\0".as_ptr() as *const c_char),
+                -1
+            );
             assert_eq!(DELETE_CALLS.load(Ordering::SeqCst), 2);
 
             // Replacing a command creates a new token and calls old deleteProc.
@@ -754,9 +766,7 @@ mod tests {
 
 /// 命令名 → C proc 地址（扩展 loader 归属判定用：Init 前后比较，
 /// 新增或被替换的命令都归本库所有）。
-pub(crate) fn command_proc_map(
-    key: usize,
-) -> std::collections::HashMap<String, usize> {
+pub(crate) fn command_proc_map(key: usize) -> std::collections::HashMap<String, usize> {
     crate::COMMANDS.with(|m| {
         m.borrow()
             .get(&key)

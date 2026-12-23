@@ -101,7 +101,10 @@ impl DiagnosticRecordOwned {
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         if self.version != VERSION {
-            return Err(format!("unsupported diagnostic record version {}", self.version));
+            return Err(format!(
+                "unsupported diagnostic record version {}",
+                self.version
+            ));
         }
         let mut out = Vec::new();
         out.extend_from_slice(&MAGIC);
@@ -150,8 +153,8 @@ impl DiagnosticRecordOwned {
         }
         let kind = r.string()?;
         let unit_id = r.u64()?;
-        let unit_kind = UnitKind::from_u8(r.u8()?)
-            .ok_or_else(|| "invalid diagnostic unit_kind".to_string())?;
+        let unit_kind =
+            UnitKind::from_u8(r.u8()?).ok_or_else(|| "invalid diagnostic unit_kind".to_string())?;
         let pc = r.u32()?;
         let opcode = r.string()?;
         let site = match r.u8()? {
@@ -171,7 +174,10 @@ impl DiagnosticRecordOwned {
         let frame_depth = r.u32()?;
         let source = r.string()?;
         if r.p != bytes.len() {
-            return Err(format!("trailing {} bytes in diagnostic record", bytes.len() - r.p));
+            return Err(format!(
+                "trailing {} bytes in diagnostic record",
+                bytes.len() - r.p
+            ));
         }
         Ok(Self {
             version,
@@ -201,8 +207,8 @@ impl DiagnosticRecord<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::vm_exec::DiagnosticRecord;
+    use super::*;
 
     #[test]
     fn diagnostic_record_roundtrips() {

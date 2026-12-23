@@ -62,9 +62,16 @@ pub fn namespace_children_override(
     if !interp.has_dynamic_service(SVC_NAMESPACE_CHILDREN) {
         return None;
     }
-    let list_val = Value::from_list(&normal.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>());
+    let list_val = Value::from_list(
+        &normal
+            .iter()
+            .map(|s| Value::from_str(s))
+            .collect::<Vec<_>>(),
+    );
     let args = [Value::from_str(ns), list_val];
-    let v = interp.call_dynamic_service(SVC_NAMESPACE_CHILDREN, &args).ok()?;
+    let v = interp
+        .call_dynamic_service(SVC_NAMESPACE_CHILDREN, &args)
+        .ok()?;
     let elems = v.as_list()?;
     if elems.first().and_then(|x| x.as_int()) != Some(1) {
         return None;
@@ -73,11 +80,7 @@ pub fn namespace_children_override(
     Some(out.iter().map(|x| x.as_str().to_string()).collect())
 }
 
-fn service_entry_hook(
-    interp: &mut Interp,
-    service: &str,
-    args: &[Value],
-) -> Option<Result<Value>> {
+fn service_entry_hook(interp: &mut Interp, service: &str, args: &[Value]) -> Option<Result<Value>> {
     if !interp.has_dynamic_service(service) {
         return None;
     }
@@ -116,11 +119,7 @@ fn query_virtual_command(interp: &Interp, svc: &str, args: &[Value]) -> Option<C
         .or_else(|| interp.cmd.builtin_get(name))
 }
 
-pub fn local_virtual_command(
-    interp: &Interp,
-    cur_ns: &str,
-    cmd_name: &str,
-) -> Option<CommandFunc> {
+pub fn local_virtual_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option<CommandFunc> {
     let args = [Value::from_str(cur_ns), Value::from_str(cmd_name)];
     query_virtual_command(interp, SVC_VIRTUAL_LOCAL, &args)
 }
@@ -128,19 +127,11 @@ pub fn qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<Comm
     let args = [Value::from_str(cmd_name)];
     query_virtual_command(interp, SVC_VIRTUAL_QUALIFIED, &args)
 }
-pub fn fallback_command(
-    interp: &Interp,
-    cur_ns: &str,
-    cmd_name: &str,
-) -> Option<CommandFunc> {
+pub fn fallback_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option<CommandFunc> {
     let args = [Value::from_str(cur_ns), Value::from_str(cmd_name)];
     query_virtual_command(interp, SVC_VIRTUAL_FALLBACK, &args)
 }
-pub fn helper_command_name(
-    interp: &mut Interp,
-    cur_ns: &str,
-    name: &str,
-) -> Option<String> {
+pub fn helper_command_name(interp: &mut Interp, cur_ns: &str, name: &str) -> Option<String> {
     if !interp.has_dynamic_service(SVC_HELPER_COMMAND_NAME) {
         return None;
     }
@@ -172,7 +163,9 @@ pub fn command_type_fallback(interp: &mut Interp, name: &str) -> Option<String> 
         return None;
     }
     let args = [Value::from_str(name)];
-    let v = interp.call_dynamic_service(SVC_COMMAND_TYPE_FALLBACK, &args).ok()?;
+    let v = interp
+        .call_dynamic_service(SVC_COMMAND_TYPE_FALLBACK, &args)
+        .ok()?;
     tagged_string_result(v)
 }
 pub fn command_name_augment(interp: &mut Interp, ns: &str) -> Vec<String> {
@@ -196,11 +189,7 @@ pub fn family_target_override(fam: &str, sub: &str) -> Option<String> {
     let _ = (fam, sub);
     None
 }
-pub fn family_target_override_interp(
-    interp: &mut Interp,
-    fam: &str,
-    sub: &str,
-) -> Option<String> {
+pub fn family_target_override_interp(interp: &mut Interp, fam: &str, sub: &str) -> Option<String> {
     if !interp.has_dynamic_service(SVC_FAMILY_TARGET_OVERRIDE) {
         return None;
     }
@@ -221,11 +210,7 @@ pub fn rename_prepare(interp: &mut Interp, old_name: &str) {
         let _ = interp.call_dynamic_service(SVC_RENAME_PREPARE, &args);
     }
 }
-pub fn rename_claim(
-    interp: &mut Interp,
-    old_key: &str,
-    new_key: &str,
-) -> Result<bool> {
+pub fn rename_claim(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<bool> {
     if !interp.has_dynamic_service(SVC_RENAME_CLAIM) {
         return Ok(false);
     }
@@ -288,7 +273,9 @@ pub fn frame_metadata(
         Some(idx) => vec![Value::from_int(1), Value::from_int(idx as i64)],
         None => vec![Value::from_int(0)],
     };
-    let v = interp.call_dynamic_service(SVC_FRAME_METADATA, &args).ok()?;
+    let v = interp
+        .call_dynamic_service(SVC_FRAME_METADATA, &args)
+        .ok()?;
     let elems = v.as_list()?;
     if elems.first().and_then(|x| x.as_int()) != Some(1) {
         return None;
@@ -365,11 +352,7 @@ const SVC_BYTECODE_RESOLVE_TYPE: &str = "ext.bytecode.resolve_type";
 const SVC_BYTECODE_MEMBER_BODY: &str = "ext.bytecode.member_body";
 const SVC_BYTECODE_CTOR_DTOR_BODY: &str = "ext.bytecode.ctor_dtor_body";
 
-pub fn bytecode_resolve_type(
-    interp: &mut Interp,
-    typed: &str,
-    on_object: bool,
-) -> Result<String> {
+pub fn bytecode_resolve_type(interp: &mut Interp, typed: &str, on_object: bool) -> Result<String> {
     if !interp.has_dynamic_service(SVC_BYTECODE_RESOLVE_TYPE) {
         // 类/对象字节码检视需要类系统模块（TclOO）提供服务；按 class 触发
         // 器的通用 autoload 先装载，错误词面才与 oracle 一致（含 nosuchclass）。
@@ -403,17 +386,15 @@ pub fn bytecode_member_body(
         Value::from_str(method),
         Value::from_bool(on_object),
     ];
-    let v = interp.call_dynamic_service(SVC_BYTECODE_MEMBER_BODY, &args).ok()?;
+    let v = interp
+        .call_dynamic_service(SVC_BYTECODE_MEMBER_BODY, &args)
+        .ok()?;
     let elems = v.as_list()?;
     (elems.first().is_some_and(|f| f.as_str() == "1"))
         .then(|| elems.get(1).map(|b| b.as_str().to_string()))
         .flatten()
 }
-pub fn bytecode_ctor_dtor_body(
-    interp: &mut Interp,
-    key: &str,
-    ctor: bool,
-) -> Option<String> {
+pub fn bytecode_ctor_dtor_body(interp: &mut Interp, key: &str, ctor: bool) -> Option<String> {
     if !interp.has_dynamic_service(SVC_BYTECODE_CTOR_DTOR_BODY) {
         return None;
     }
@@ -511,7 +492,9 @@ pub fn info_subcommands(interp: &mut Interp) -> Option<Vec<String>> {
     if !interp.has_dynamic_service(SVC_INFO_SUBCOMMANDS) {
         return None;
     }
-    let v = interp.call_dynamic_service(SVC_INFO_SUBCOMMANDS, &[]).ok()?;
+    let v = interp
+        .call_dynamic_service(SVC_INFO_SUBCOMMANDS, &[])
+        .ok()?;
     let elems = v.as_list()?;
     Some(elems.iter().map(|x| x.as_str().to_string()).collect())
 }
@@ -522,10 +505,7 @@ pub fn cmd_namespace_entry(interp: &mut Interp, args: &[Value]) -> Result<Value>
     }
     // `namespace exists` 对已实体化的顶层命名空间（如 CLI 预建的 ::oo）
     // 直接由核心回答，不为单纯存在性查询物化整个扩展。
-    if args.len() >= 3
-        && args[1].as_str() == "exists"
-        && interp.ns_exists(args[2].as_str())
-    {
+    if args.len() >= 3 && args[1].as_str() == "exists" && interp.ns_exists(args[2].as_str()) {
         return crate::interp::commands::namespace::cmd_namespace(interp, args);
     }
     let mut loaded = false;

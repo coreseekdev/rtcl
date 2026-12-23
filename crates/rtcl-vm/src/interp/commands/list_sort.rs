@@ -63,11 +63,7 @@ fn real_of(item: &Value) -> Result<f64> {
 
 /// `lsearch <list> <pattern>`（无选项默认 -glob/ascii/返回首命中下标）
 /// ——3 词折叠 op 与命令面共用（列表严格解析、lazy 视图、匹配语义同源）。
-pub(crate) fn lsearch_default(
-    interp: &mut Interp,
-    list_v: &Value,
-    pat_v: &Value,
-) -> Result<Value> {
+pub(crate) fn lsearch_default(interp: &mut Interp, list_v: &Value, pat_v: &Value) -> Result<Value> {
     let items = if list_v.lazy_len().is_some() {
         None
     } else {

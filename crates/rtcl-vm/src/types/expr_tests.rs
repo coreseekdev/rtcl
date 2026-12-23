@@ -34,12 +34,7 @@ fn run_fixture(name: &str) {
                 "{}",
                 f[2]
             ),
-            "eval_str" => assert_eq!(
-                interp.eval_expr(f[2]).unwrap().as_str(),
-                f[3],
-                "{}",
-                f[2]
-            ),
+            "eval_str" => assert_eq!(interp.eval_expr(f[2]).unwrap().as_str(), f[3], "{}", f[2]),
             "eval_str_contains" => {
                 let r = interp.eval_expr(f[2]).unwrap();
                 assert!(r.as_str().contains(f[3]), "{} = {}", f[2], r.as_str());
@@ -143,4 +138,3 @@ fn test_int_float_cmp_negative_fraction() {
     let b3 = Value::from_str("3.0");
     assert!(crate::types::expr_ops::cmp_bool(&a3, &b3, 4));
 }
-

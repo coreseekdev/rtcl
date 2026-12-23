@@ -122,8 +122,7 @@ fn shape_common(interp: &Interp) -> bool {
         return false;
     }
     let folds = interp.mathop_fold_heads();
-    folds.len() == AOT_MATHOP_FOLDS.len()
-        && folds.iter().zip(AOT_MATHOP_FOLDS).all(|(a, b)| a == b)
+    folds.len() == AOT_MATHOP_FOLDS.len() && folds.iter().zip(AOT_MATHOP_FOLDS).all(|(a, b)| a == b)
 }
 
 /// 预置窗口内按源文本查 AOT 单元；只在形状完全匹配时返回（epoch 由
@@ -176,8 +175,7 @@ fn shape_matches_general(interp: &Interp) -> bool {
         return false;
     }
     let folds = interp.mathop_fold_heads();
-    folds.len() == AOT_MATHOP_FOLDS.len()
-        && folds.iter().zip(AOT_MATHOP_FOLDS).all(|(a, b)| a == b)
+    folds.len() == AOT_MATHOP_FOLDS.len() && folds.iter().zip(AOT_MATHOP_FOLDS).all(|(a, b)| a == b)
 }
 
 pub(crate) fn lookup_general(script: &str, interp: &Interp) -> Option<Rc<ByteCode>> {
@@ -215,13 +213,19 @@ mod tests {
         let mut interp = Interp::new();
         assert!(interp.eval("set __aot_probe 1").is_ok());
         let hits = AOT_HITS.load(core::sync::atomic::Ordering::Relaxed);
-        assert!(hits >= 5, "expected 5+ boot AOT hits (init/history/zipfs_procs/rtcl_core/rtcl_ext), got {hits}");
+        assert!(
+            hits >= 5,
+            "expected 5+ boot AOT hits (init/history/zipfs_procs/rtcl_core/rtcl_ext), got {hits}"
+        );
         let mut boot = 0usize;
         let mut general = 0usize;
         for entry in AOT_ENTRIES {
             if entry.kind == 0 {
                 boot += 1;
-                assert!(!entry.compressed, "boot AOT units stay raw for zero-copy startup");
+                assert!(
+                    !entry.compressed,
+                    "boot AOT units stay raw for zero-copy startup"
+                );
                 let code = rtcl_ir::decode_unit(entry.unit).expect("decode boot AOT unit");
                 let expected: &str = match entry.name {
                     "init.tcl" => include_str!("../../tcl-stdlib/init.tcl"),
@@ -241,7 +245,10 @@ mod tests {
             } else {
                 assert_eq!(entry.kind, 1);
                 general += 1;
-                assert!(entry.compressed, "general AOT units must be stored compressed");
+                assert!(
+                    entry.compressed,
+                    "general AOT units must be stored compressed"
+                );
                 let raw = miniz_oxide::inflate::decompress_to_vec_zlib(entry.unit)
                     .expect("inflate general AOT unit");
                 assert!(
@@ -256,8 +263,7 @@ mod tests {
                         .join(entry.name),
                 )
                 .unwrap();
-                let code =
-                    rtcl_ir::decode_unit_with_source(&raw, &owned).expect("decode AOT unit");
+                let code = rtcl_ir::decode_unit_with_source(&raw, &owned).expect("decode AOT unit");
                 assert_eq!(code.source.len() as u32, entry.source_len);
                 assert_eq!(fnv1a64(code.source.as_bytes()), entry.source_hash);
             }

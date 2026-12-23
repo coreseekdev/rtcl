@@ -163,18 +163,17 @@ impl Interp {
     /// 执行已解码的 AOT 单元（boot 字节码容器按名直取路径）：与
     /// `eval()` 同语境包装（root CmdFrame、eval_depth +1、UnitCtxGuard、
     /// 区帧截断），不查缓存/不 parse。
-    pub(crate) fn eval_precompiled_unit(&mut self, code: &Rc<rtcl_parser::ByteCode>) -> Result<Value> {
+    pub(crate) fn eval_precompiled_unit(
+        &mut self,
+        code: &Rc<rtcl_parser::ByteCode>,
+    ) -> Result<Value> {
         let base = crate::region::region_depth();
         let r = self.eval_precompiled_inner(code);
         crate::region::region_truncate_to(base);
         // 启动期库单元只执行一次：执行结束后撤掉 const_pool 对顶层单元的
         // 钉留（否则 ByteCode/Site/源码副本随 pool 常驻到解释器结束；
         // 过程体另有独立编译单元，不依赖顶层单元）。
-        if let Some(entry) = self
-            .cc
-            .const_pool
-            .remove(&(Rc::as_ptr(code) as usize))
-        {
+        if let Some(entry) = self.cc.const_pool.remove(&(Rc::as_ptr(code) as usize)) {
             let bytes: usize = entry.values.iter().map(|v| v.as_str().len() + 32).sum();
             self.cc.const_pool_bytes = self.cc.const_pool_bytes.saturating_sub(bytes);
         }
@@ -297,8 +296,7 @@ impl Interp {
         // eval_impl_uncached 按请求编译即弃。
         if script.len() <= parse_cache_max_script() && !super::vm_exec::diagnostic_mode() {
             let cached = unit_ctx.cc.bytecode_cache.get(script).cloned();
-            let code = match cached
-                .filter(|_| super::vm_exec::bytecode_applicable(&mut *unit_ctx))
+            let code = match cached.filter(|_| super::vm_exec::bytecode_applicable(&mut *unit_ctx))
             {
                 Some(code) if code.epoch == unit_ctx.tier1_epoch => Some(code),
                 Some(code) => return unit_ctx.eval_impl_recompile(script, code),
@@ -422,7 +420,8 @@ impl Interp {
         // `RTCL_PARSE_CACHE_MAX_SCRIPT` 可配（字节）。F1 的 u16 操作数
         // 上限已由宽操作数关闭；F5 落地后超门单元按请求编译，这里只剩
         // 「是否进缓存」的语义。
-        let cacheable = script.len() <= parse_cache_max_script() && !super::vm_exec::diagnostic_mode();
+        let cacheable =
+            script.len() <= parse_cache_max_script() && !super::vm_exec::diagnostic_mode();
         let cached = cacheable
             .then(|| self.cc.parse_cache.get(script).cloned())
             .flatten();
@@ -496,8 +495,7 @@ impl Interp {
         // 与原流逐字一致）；fallback/诊断/大单元落 F5 尾。
         if cacheable {
             let hit = self.cc.bytecode_cache.get(script).cloned().filter(|code| {
-                super::vm_exec::bytecode_applicable(self)
-                    && code.epoch == self.tier1_epoch
+                super::vm_exec::bytecode_applicable(self) && code.epoch == self.tier1_epoch
             });
             if let Some(code) = hit {
                 return self.exec_unit_restore(&code);
@@ -585,9 +583,7 @@ impl Interp {
             self.cc
                 .body_memo
                 .iter()
-                .find(|(v, c)| {
-                    v.same_allocation(body) && c.epoch == self.tier1_epoch
-                })
+                .find(|(v, c)| v.same_allocation(body) && c.epoch == self.tier1_epoch)
                 .map(|(_, c)| Rc::clone(c))
         };
         if let Some(code) = hit {
@@ -1687,10 +1683,7 @@ impl Interp {
     /// Compile a runtime expression string into a `kind=Expr` ByteCodeUnit when
     /// the expression compiler covers it (same ops as inline expr compilation).
     /// Brackets/complex syntax still fall back to the runtime evaluator.
-    fn compile_runtime_expr_unit(
-        interp: &Interp,
-        expr: &str,
-    ) -> rtcl_parser::ByteCode {
+    fn compile_runtime_expr_unit(interp: &Interp, expr: &str) -> rtcl_parser::ByteCode {
         let mut bc = rtcl_parser::ByteCode::new();
         bc.kind = rtcl_ir::UnitKind::Expr;
         bc.source = Rc::from(expr);

@@ -68,12 +68,7 @@ impl DebugState {
     }
 
     /// 移除一条精确匹配的命令 trace（返回是否删除）。
-    pub fn unregister_command_trace(
-        &mut self,
-        key: &str,
-        ops: &[String],
-        script: &str,
-    ) -> bool {
+    pub fn unregister_command_trace(&mut self, key: &str, ops: &[String], script: &str) -> bool {
         let Some(v) = self.cmd_traces.get_mut(key) else {
             return false;
         };
@@ -103,12 +98,7 @@ impl DebugState {
     }
 
     /// 注册执行 trace 记录，分配稳定记录 id。
-    pub fn register_exec_trace(
-        &mut self,
-        key: String,
-        ops: Vec<String>,
-        script: String,
-    ) -> u64 {
+    pub fn register_exec_trace(&mut self, key: String, ops: Vec<String>, script: String) -> u64 {
         self.exec_trace_ids += 1;
         let id = self.exec_trace_ids;
         self.exec_traces
@@ -119,12 +109,7 @@ impl DebugState {
     }
 
     /// 移除一条精确匹配的执行 trace（返回是否删除）。
-    pub fn unregister_exec_trace(
-        &mut self,
-        key: &str,
-        ops: &[String],
-        script: &str,
-    ) -> bool {
+    pub fn unregister_exec_trace(&mut self, key: &str, ops: &[String], script: &str) -> bool {
         let Some(v) = self.exec_traces.get_mut(key) else {
             return false;
         };
@@ -275,7 +260,11 @@ impl<'a> DebugView<'a> {
             stack_used_bytes,
             tcl_limit_active: rl.active,
             tcl_limit_exceeded: rl.exceeded,
-            tcl_command_limit: if rl.active & 1 != 0 { rl.cmd_value } else { None },
+            tcl_command_limit: if rl.active & 1 != 0 {
+                rl.cmd_value
+            } else {
+                None
+            },
             tcl_time_limit_ms: if rl.active & 2 != 0 {
                 Some(rl.time_moment_ms)
             } else {
@@ -779,12 +768,7 @@ impl Interp {
     /// whole per-command sequence.  Each command's sequence starts fresh
     /// from that command's own result; the command's outcome itself is
     /// not replaced.
-    pub fn exec_step_end(
-        &mut self,
-        ctx: &ExecStepCtx,
-        code: &str,
-        result: &str,
-    ) -> Result<()> {
+    pub fn exec_step_end(&mut self, ctx: &ExecStepCtx, code: &str, result: &str) -> Result<()> {
         if self.debug.trace_guards.step_running() > 0 {
             return Ok(());
         }
@@ -915,9 +899,7 @@ mod tests {
         interp.set_max_steps(Some(1000));
         interp.set_max_call_depth(77);
         interp.set_stack_budget(256 * 1024);
-        interp
-            .eval("set x 0; while {$x < 5} {incr x}")
-            .unwrap();
+        interp.eval("set x 0; while {$x < 5} {incr x}").unwrap();
         let r = interp.debug_snapshot().resources;
         assert_eq!(r.step_budget, Some(1000));
         assert!(r.steps_used >= 1, "steps_used={}", r.steps_used);
@@ -932,6 +914,9 @@ mod tests {
         let r2 = interp.debug_snapshot().resources;
         assert_eq!(r2.step_budget, None);
         assert_eq!(r2.steps_remaining, None);
-        assert_eq!(r2.steps_used, 0, "re-arming/disarming resets the step counter");
+        assert_eq!(
+            r2.steps_used, 0,
+            "re-arming/disarming resets the step counter"
+        );
     }
 }

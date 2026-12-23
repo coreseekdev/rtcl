@@ -622,11 +622,7 @@ pub enum LoopKind {
 /// selects the collection mode: lmap accumulates body results (surviving
 /// a `break`, a `continue` skips), lfilter accumulates the first
 /// variable's value while the body result is a true boolean.
-pub fn foreach_lexical(
-    interp: &mut Interp,
-    args: &[Value],
-    kind: LoopKind,
-) -> Result<Value> {
+pub fn foreach_lexical(interp: &mut Interp, args: &[Value], kind: LoopKind) -> Result<Value> {
     let n = args.len();
     let body = &args[n - 1];
     let (groups, max_iters) = foreach_groups(interp, args, false)?;

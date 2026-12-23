@@ -32,7 +32,10 @@ impl Interp {
     }
 
     /// 分配空闲 ext_id 并登记（owner = 当前 loading 模块）。
-    pub fn alloc_ext_dispatch(&mut self, entry: ExtRegistryEntry) -> std::result::Result<u16, String> {
+    pub fn alloc_ext_dispatch(
+        &mut self,
+        entry: ExtRegistryEntry,
+    ) -> std::result::Result<u16, String> {
         self.runtime_modules
             .alloc_ext(entry)
             .ok_or_else(|| "extension dispatch table full".to_string())
@@ -94,13 +97,7 @@ mod tests {
         bc.emit(OpCode::BeginCmd(0), 1);
         bc.emit(OpCode::PushConst(c_cmd as u16), 1);
         bc.emit(OpCode::PushConst(c_arg as u16), 1);
-        bc.emit(
-            OpCode::ExtCall {
-                ext_id: 7,
-                argc: 2,
-            },
-            1,
-        );
+        bc.emit(OpCode::ExtCall { ext_id: 7, argc: 2 }, 1);
         let out = crate::interp::vm_exec::exec_bytecode(&mut interp, &Rc::new(bc))
             .expect("ExtCall executes");
         assert_eq!(out.as_str(), "n=2");

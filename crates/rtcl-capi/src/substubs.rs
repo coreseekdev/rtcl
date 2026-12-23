@@ -43,7 +43,10 @@ pub unsafe extern "C" fn Tcl_MacOSXOpenVersionedBundleResources(
     _max_path_len: TclSize,
     _library_path: *mut c_char,
 ) -> c_int {
-    super::set_error(interp, "MacOSX bundle resources are not available on this platform")
+    super::set_error(
+        interp,
+        "MacOSX bundle resources are not available on this platform",
+    )
 }
 
 #[no_mangle]
@@ -449,13 +452,15 @@ pub unsafe extern "C" fn tclListObjSetElement(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn tclpUtfNcmp2(
-    s1: *const c_void,
-    s2: *const c_void,
-    n: usize,
-) -> c_int {
+pub unsafe extern "C" fn tclpUtfNcmp2(s1: *const c_void, s2: *const c_void, n: usize) -> c_int {
     if s1.is_null() || s2.is_null() {
-        return if s1 == s2 { 0 } else if s1.is_null() { -1 } else { 1 };
+        return if s1 == s2 {
+            0
+        } else if s1.is_null() {
+            -1
+        } else {
+            1
+        };
     }
     let a = s1 as *const u8;
     let b = s2 as *const u8;
@@ -730,7 +735,10 @@ mod tests {
 
             let mut buf = [0i8; 32];
             assert_eq!(tclFormatInt(buf.as_mut_ptr(), -1234567890), 11);
-            assert_eq!(CStr::from_ptr(buf.as_ptr()).to_str().unwrap(), "-1234567890");
+            assert_eq!(
+                CStr::from_ptr(buf.as_ptr()).to_str().unwrap(),
+                "-1234567890"
+            );
 
             let name = CString::new("/tmp/a.tar.gz").unwrap();
             let ext = tclGetExtension(name.as_ptr());
@@ -777,10 +785,7 @@ mod tests {
             assert!(!cwd.is_null());
             Tcl_DStringFree(&mut ds);
 
-            assert_eq!(
-                *tclGetPlatform(),
-                if cfg!(windows) { 2 } else { 0 }
-            );
+            assert_eq!(*tclGetPlatform(), if cfg!(windows) { 2 } else { 0 });
             assert_eq!(tclMSB(8), 3);
             assert_eq!(tclMSB(1), 0);
             assert_eq!(tclMSB(1u64 << 63), 63);
@@ -789,13 +794,7 @@ mod tests {
 
             let a = b"abc\0";
             let b = b"abd\0";
-            assert!(
-                tclpUtfNcmp2(
-                    a.as_ptr() as *const c_void,
-                    b.as_ptr() as *const c_void,
-                    3
-                ) < 0
-            );
+            assert!(tclpUtfNcmp2(a.as_ptr() as *const c_void, b.as_ptr() as *const c_void, 3) < 0);
             let us = [b'a' as c_int, b'b' as c_int, b'c' as c_int];
             let up = [b'a' as c_int, b'*' as c_int, b'c' as c_int];
             assert!(tclUniCharMatch(us.as_ptr(), 3, up.as_ptr(), 3, 0));

@@ -10,11 +10,7 @@ use crate::interp::Interp;
 use crate::value::Value;
 
 /// Dispatch the debug-state backed `info` subcommands; `None` = not ours.
-pub fn try_dispatch(
-    interp: &mut Interp,
-    args: &[Value],
-    subcmd: &str,
-) -> Option<Result<Value>> {
+pub fn try_dispatch(interp: &mut Interp, args: &[Value], subcmd: &str) -> Option<Result<Value>> {
     match subcmd {
         "cmdcount" => Some(cmdcount(interp, args)),
         "errorstack" => Some(errorstack(interp, args)),

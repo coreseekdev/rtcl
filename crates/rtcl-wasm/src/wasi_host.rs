@@ -41,8 +41,8 @@ fn parse_frame(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     let mut off = 4usize;
     let mut out = Vec::with_capacity(n.min(64));
     for _ in 0..n {
-        let len = read_u32_le(bytes.get(off..).unwrap_or_default())
-            .ok_or("truncated frame length")?;
+        let len =
+            read_u32_le(bytes.get(off..).unwrap_or_default()).ok_or("truncated frame length")?;
         off += 4;
         let end = off.checked_add(len).ok_or("frame field length overflow")?;
         let field = bytes.get(off..end).ok_or("truncated frame field")?;

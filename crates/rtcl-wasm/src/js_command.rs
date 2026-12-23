@@ -20,7 +20,9 @@ thread_local! {
         Cell::new(HashMap::new());
 }
 
-fn with_commands<R>(f: impl FnOnce(&mut HashMap<u64, HashMap<String, js_sys::Function>>) -> R) -> R {
+fn with_commands<R>(
+    f: impl FnOnce(&mut HashMap<u64, HashMap<String, js_sys::Function>>) -> R,
+) -> R {
     let mut m = JS_COMMANDS.with(|c| c.take());
     let r = f(&mut m);
     JS_COMMANDS.with(|c| c.set(m));
@@ -68,11 +70,8 @@ pub fn js_dispatch_cmd(
     let interp_id = _interp.host_instance_id();
     let cmd_name = args[2].to_string();
 
-    let callback = with_commands(|cmds| {
-        cmds.get(&interp_id)
-            .and_then(|b| b.get(&cmd_name))
-            .cloned()
-    });
+    let callback =
+        with_commands(|cmds| cmds.get(&interp_id).and_then(|b| b.get(&cmd_name)).cloned());
 
     match callback {
         Some(func) => {

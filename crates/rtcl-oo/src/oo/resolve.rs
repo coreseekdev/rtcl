@@ -48,7 +48,8 @@ pub(super) fn resolve_object_key(interp: &Interp, typed: &str) -> Option<String>
 }
 
 fn object_id(interp: &Interp, key: &str) -> Option<u32> {
-    oo!(interp).lookup_name(key)
+    oo!(interp)
+        .lookup_name(key)
         .filter(|id| oo!(interp).objects.contains_key(id))
 }
 
@@ -58,7 +59,10 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
             return Some(id);
         }
     }
-    let same_ns = { let sym = lookup_ns_sym(interp); interp.syms.borrow().get(sym) == ns };
+    let same_ns = {
+        let sym = lookup_ns_sym(interp);
+        interp.syms.borrow().get(sym) == ns
+    };
     if same_ns {
         use rtcl_vm::interp::commands::namespace::{origin_of, resolve_command_common, CmdFacet};
         if let Some((key, facet)) = resolve_command_common(interp, typed) {
@@ -130,7 +134,8 @@ pub(super) fn lin_rec(
     if let Some(cached) = cache.get(class) {
         return cached.clone();
     }
-    let parents = oo!(interp).class_of(class)
+    let parents = oo!(interp)
+        .class_of(class)
         .map(|cls| cls.superclasses.clone())
         .unwrap_or_default();
     let mut lists: Vec<Vec<String>> = parents
@@ -280,9 +285,11 @@ fn prepend_private_entry(
             let def = private_def(o.methods(), method)?;
             Some((def, o.variables_opt().cloned()))
         }),
-        Owner::Class(cid) => oo!(interp).class_of(oo!(interp).name_of(cid)).and_then(|c| {
-            private_def(&c.methods, method).map(|def| (def, Some(Rc::clone(&c.variables))))
-        }),
+        Owner::Class(cid) => oo!(interp)
+            .class_of(oo!(interp).name_of(cid))
+            .and_then(|c| {
+                private_def(&c.methods, method).map(|def| (def, Some(Rc::clone(&c.variables))))
+            }),
     };
     let Some((def, vars)) = entry else {
         return false;
@@ -389,8 +396,7 @@ fn full_walk_class(
             hidden.insert(h.clone());
         }
     });
-    let cid = st.lookup_name(class)
-        .expect("linearized class interned");
+    let cid = st.lookup_name(class).expect("linearized class interned");
     for (name, def) in &cls.methods {
         if out.iter().any(|(n, _)| n == name) || hidden.contains(name) {
             continue;
@@ -429,7 +435,8 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
         }
     }
     for c in linearize(interp, oo!(interp).name_of(obj.class)) {
-        let mixins = oo!(interp).class_of(&c)
+        let mixins = oo!(interp)
+            .class_of(&c)
             .map(|x| x.mixins.clone())
             .unwrap_or_default();
         for mx in &mixins {
@@ -467,7 +474,9 @@ pub(super) fn owner_private_variables(
 #[inline]
 pub(super) fn owner_variables(interp: &Interp, owner: &Owner, key: &str) -> Option<Rc<[String]>> {
     match owner {
-        Owner::Object => oo!(interp).obj_get(key).and_then(|o| o.variables_opt().cloned()),
+        Owner::Object => oo!(interp)
+            .obj_get(key)
+            .and_then(|o| o.variables_opt().cloned()),
         Owner::Class(cid) => oo!(interp)
             .class_of(oo!(interp).name_of(*cid))
             .map(|c| Rc::clone(&c.variables)),
@@ -492,7 +501,8 @@ oo_fn_table! {
 
 pub(super) fn cleanup_active(interp: &mut Interp) {
     let len = interp.frames.len();
-    while oo!(interp).active
+    while oo!(interp)
+        .active
         .last()
         .is_some_and(|a| a.frame_depth > len || (a.frame_depth == len && !a.virtual_frame))
     {
@@ -513,7 +523,8 @@ pub(super) fn unknown_method_error(
     include_private: bool,
     ctx: Option<Owner>,
 ) -> Error {
-    let hidden = oo!(interp).obj_get(key)
+    let hidden = oo!(interp)
+        .obj_get(key)
         .map_or_else(Vec::new, |o| o.hidden().to_vec());
     let forced = forced_export_names(interp, key);
     let walk = full_walk(interp, key);

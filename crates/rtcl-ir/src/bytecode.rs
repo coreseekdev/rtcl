@@ -240,7 +240,9 @@ pub enum UnitKind {
 }
 
 impl UnitKind {
-    pub fn as_u8(self) -> u8 { self as u8 }
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
     pub fn from_u8(v: u8) -> Option<Self> {
         Some(match v {
             0 => UnitKind::Script,
@@ -530,8 +532,7 @@ macro_rules! visit_targets {
                 $f(start);
                 $f(end);
             }
-            OpCode::ForeachStart { next, end, .. }
-            | OpCode::DictForStart { next, end, .. } => {
+            OpCode::ForeachStart { next, end, .. } | OpCode::DictForStart { next, end, .. } => {
                 $f(next);
                 $f(end);
             }
@@ -839,7 +840,10 @@ impl ByteCode {
                     *b = t;
                 }
             }
-            _ => panic!("patch_subst_index on non-index-bracket instruction at {}", idx),
+            _ => panic!(
+                "patch_subst_index on non-index-bracket instruction at {}",
+                idx
+            ),
         }
     }
 
@@ -896,7 +900,9 @@ impl ByteCode {
     }
 
     /// Read-only view of the instruction list.
-    pub fn line_map(&self) -> &[u32] { &self.line_map }
+    pub fn line_map(&self) -> &[u32] {
+        &self.line_map
+    }
 
     pub fn ops(&self) -> &[OpCode] {
         &self.ops

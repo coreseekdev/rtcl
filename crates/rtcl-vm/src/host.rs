@@ -944,8 +944,7 @@ impl MountTable {
             if abs == slot.prefix {
                 return Some((i, "/".to_string()));
             }
-            if abs.starts_with(&slot.prefix)
-                && abs.as_bytes().get(slot.prefix.len()) == Some(&b'/')
+            if abs.starts_with(&slot.prefix) && abs.as_bytes().get(slot.prefix.len()) == Some(&b'/')
             {
                 return Some((i, abs[slot.prefix.len()..].to_string()));
             }
@@ -962,8 +961,7 @@ impl MountTable {
         };
         mounts.iter().any(|s| {
             s.prefix == abs
-                || (s.prefix.starts_with(abs)
-                    && s.prefix.as_bytes().get(abs.len()) == Some(&b'/'))
+                || (s.prefix.starts_with(abs) && s.prefix.as_bytes().get(abs.len()) == Some(&b'/'))
         })
     }
 
@@ -1053,7 +1051,8 @@ impl HostFs for MountTable {
         if self.is_virtual_dir(&abs) {
             return true;
         }
-        self.get_leaf(&abs, |fs, rel| fs.exists(rel)).unwrap_or(false)
+        self.get_leaf(&abs, |fs, rel| fs.exists(rel))
+            .unwrap_or(false)
     }
 
     fn is_file(&self, path: &str) -> bool {
@@ -1070,7 +1069,8 @@ impl HostFs for MountTable {
         if self.is_virtual_dir(&abs) {
             return true;
         }
-        self.get_leaf(&abs, |fs, rel| fs.is_dir(rel)).unwrap_or(false)
+        self.get_leaf(&abs, |fs, rel| fs.is_dir(rel))
+            .unwrap_or(false)
     }
 
     fn size(&self, path: &str) -> std::io::Result<u64> {
@@ -1160,8 +1160,7 @@ impl HostFs for MountTable {
                 "device or resource busy",
             ));
         }
-        let (Some((si, srel)), Some((di, drel))) =
-            (self.route_idx(&s_abs), self.route_idx(&d_abs))
+        let (Some((si, srel)), Some((di, drel))) = (self.route_idx(&s_abs), self.route_idx(&d_abs))
         else {
             return vfs_not_found(src);
         };
@@ -1171,9 +1170,10 @@ impl HostFs for MountTable {
                 "Invalid cross-device link",
             ));
         }
-        let mounts = self.mounts.try_borrow().map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::Other, "mount table busy")
-        })?;
+        let mounts = self
+            .mounts
+            .try_borrow()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
         mounts[si].fs.rename(&srel, &drel)
     }
 
@@ -1186,26 +1186,28 @@ impl HostFs for MountTable {
                 "is a directory",
             ));
         }
-        let (Some((si, srel)), Some((di, drel))) =
-            (self.route_idx(&s_abs), self.route_idx(&d_abs))
+        let (Some((si, srel)), Some((di, drel))) = (self.route_idx(&s_abs), self.route_idx(&d_abs))
         else {
             return vfs_not_found(src);
         };
         if si == di {
-            let mounts = self.mounts.try_borrow().map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::Other, "mount table busy")
-            })?;
+            let mounts = self
+                .mounts
+                .try_borrow()
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
             return mounts[si].fs.copy(&srel, &drel);
         }
         let bytes = {
-            let mounts = self.mounts.try_borrow().map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::Other, "mount table busy")
-            })?;
+            let mounts = self
+                .mounts
+                .try_borrow()
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
             mounts[si].fs.read_file_bytes(&srel)?
         };
-        let mounts = self.mounts.try_borrow().map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::Other, "mount table busy")
-        })?;
+        let mounts = self
+            .mounts
+            .try_borrow()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
         mounts[di].fs.write_file_bytes(&drel, &bytes)
     }
 
@@ -1218,9 +1220,10 @@ impl HostFs for MountTable {
             return vfs_not_found(&abs);
         }
         if let Some((idx, rel)) = routed {
-            let mounts = self.mounts.try_borrow().map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::Other, "mount table busy")
-            })?;
+            let mounts = self
+                .mounts
+                .try_borrow()
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
             match mounts[idx].fs.list_dir(&rel) {
                 Ok(v) => out.extend(v),
                 Err(e) if virtual_dir && e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1249,9 +1252,10 @@ impl HostFs for MountTable {
                 "not a directory",
             ));
         }
-        let mut cwd = self.cwd.try_borrow_mut().map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::Other, "cwd busy")
-        })?;
+        let mut cwd = self
+            .cwd
+            .try_borrow_mut()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "cwd busy"))?;
         *cwd = abs;
         Ok(())
     }
@@ -1281,9 +1285,10 @@ impl HostFs for MountTable {
     }
 
     fn tempfile(&self, prefix: &str) -> std::io::Result<String> {
-        let mounts = self.mounts.try_borrow().map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::Other, "mount table busy")
-        })?;
+        let mounts = self
+            .mounts
+            .try_borrow()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
         let idx = mounts
             .iter()
             .position(|s| s.prefix == "/")
@@ -1316,12 +1321,7 @@ impl HostFs for MountTable {
             .unwrap_or_else(|| vfs_not_found(&abs))
     }
 
-    fn set_times(
-        &self,
-        path: &str,
-        atime: Option<i64>,
-        mtime: Option<i64>,
-    ) -> std::io::Result<()> {
+    fn set_times(&self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> std::io::Result<()> {
         let abs = self.abs(path);
         if self.is_virtual_dir(&abs) {
             return Err(std::io::Error::new(
@@ -1366,8 +1366,7 @@ impl HostFs for MountTable {
                 "device or resource busy",
             ));
         }
-        let (Some((ti, trel)), Some((li, lrel))) =
-            (self.route_idx(&t_abs), self.route_idx(&l_abs))
+        let (Some((ti, trel)), Some((li, lrel))) = (self.route_idx(&t_abs), self.route_idx(&l_abs))
         else {
             return vfs_not_found(target);
         };
@@ -1377,9 +1376,10 @@ impl HostFs for MountTable {
                 "Invalid cross-device link",
             ));
         }
-        let mounts = self.mounts.try_borrow().map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::Other, "mount table busy")
-        })?;
+        let mounts = self
+            .mounts
+            .try_borrow()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
         mounts[li].fs.hard_link(&trel, &lrel)
     }
 
@@ -1407,12 +1407,7 @@ impl HostFs for MountTable {
             .unwrap_or_else(|| vfs_not_found(&abs))
     }
 
-    fn chown(
-        &self,
-        path: &str,
-        uid: Option<u32>,
-        gid: Option<u32>,
-    ) -> std::io::Result<()> {
+    fn chown(&self, path: &str, uid: Option<u32>, gid: Option<u32>) -> std::io::Result<()> {
         let abs = self.abs(path);
         if self.is_virtual_dir(&abs) {
             return Err(std::io::Error::new(
@@ -1663,9 +1658,10 @@ impl HostFs for NativeFs {
             ));
         }
         let canon = std::fs::canonicalize(&target)?;
-        let mut cwd = self.cwd.try_borrow_mut().map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::Other, "cwd busy")
-        })?;
+        let mut cwd = self
+            .cwd
+            .try_borrow_mut()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "cwd busy"))?;
         *cwd = canon;
         Ok(())
     }

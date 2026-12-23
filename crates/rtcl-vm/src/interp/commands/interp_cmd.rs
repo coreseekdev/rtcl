@@ -190,7 +190,11 @@ fn preserve(target: *mut Interp) {
 /// checks this to divert the Box into the graveyard instead of dropping.
 fn is_preserved(target: *mut Interp) -> bool {
     let key = target as usize;
-    PRESERVED.with(|v| v.try_borrow().ok().is_some_and(|v| v.iter().any(|p| p.ptr == key)))
+    PRESERVED.with(|v| {
+        v.try_borrow()
+            .ok()
+            .is_some_and(|v| v.iter().any(|p| p.ptr == key))
+    })
 }
 
 /// A deleted interpreter an invocation still holds: keep it readable
@@ -261,18 +265,20 @@ impl Drop for PreserveGuard {
 /// its subtree (via the owner chain stored on holder pointers).
 fn deferred_holder_busy(box_ptr: *mut Interp) -> bool {
     IN_FLIGHT.with(|v| {
-        v.try_borrow().ok().is_some_and(|v| v.iter().any(|f| {
-            for start in [Some(f.parent), Some(f.child)] {
-                let mut cur = start;
-                while let Some(p) = cur {
-                    if p == box_ptr {
-                        return true;
+        v.try_borrow().ok().is_some_and(|v| {
+            v.iter().any(|f| {
+                for start in [Some(f.parent), Some(f.child)] {
+                    let mut cur = start;
+                    while let Some(p) = cur {
+                        if p == box_ptr {
+                            return true;
+                        }
+                        cur = owner_of(p);
                     }
-                    cur = owner_of(p);
                 }
-            }
-            false
-        }))
+                false
+            })
+        })
     })
 }
 

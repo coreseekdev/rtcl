@@ -373,8 +373,8 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 // 特性缺席（如 embedded 内嵌子集）时命令面不存在，整套用例随之门控。
 #[cfg(all(test, feature = "load-cmd"))]
 mod tests {
-    use crate::interp::runtime_modules::RuntimeModuleCommands;
     use crate::interp::commands::fpmath::row_fns;
+    use crate::interp::runtime_modules::RuntimeModuleCommands;
     use crate::interp::Interp;
     use crate::value::Value;
 
@@ -473,14 +473,8 @@ mod tests {
         assert_eq!(interp.eval("myext::add 2 3").unwrap().as_str(), "5");
         interp.eval("::rtcl::module unload myext").unwrap();
         assert!(!interp.runtime_module_loaded("myext"));
-        assert_eq!(
-            interp.eval("info commands myext::*").unwrap().as_str(),
-            ""
-        );
+        assert_eq!(interp.eval("info commands myext::*").unwrap().as_str(), "");
         assert!(interp.unregister_runtime_module("myext"));
-        assert!(!interp
-            .runtime_module_names()
-            .iter()
-            .any(|n| n == "myext"));
+        assert!(!interp.runtime_module_names().iter().any(|n| n == "myext"));
     }
 }

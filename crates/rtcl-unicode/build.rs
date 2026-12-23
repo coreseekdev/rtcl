@@ -17,9 +17,18 @@ use std::path::PathBuf;
 const BLOCK: usize = 16;
 
 const RANGE_TABLES: &[(&str, bool)] = &[
-    ("L", false), ("LL", false), ("LT", false), ("ND", false),
-    ("N", false), ("M", false), ("P", false), ("S", false),
-    ("CF", false), ("PC", false), ("Z", false), ("LU", false),
+    ("L", false),
+    ("LL", false),
+    ("LT", false),
+    ("ND", false),
+    ("N", false),
+    ("M", false),
+    ("P", false),
+    ("S", false),
+    ("CF", false),
+    ("PC", false),
+    ("Z", false),
+    ("LU", false),
     ("DIGIT_CLASSIC", false),
     ("gcb", true),
 ];
@@ -205,7 +214,12 @@ fn convert(stem: &str, data: &PathBuf, out: &PathBuf) -> Vec<u8> {
         let has_class = RANGE_TABLES.iter().any(|(n, c)| *n == stem && *c);
         encode_ranges(&raw, has_class)
     };
-    assert!(enc.len() < raw.len(), "{stem}: compressed {} >= raw {}", enc.len(), raw.len());
+    assert!(
+        enc.len() < raw.len(),
+        "{stem}: compressed {} >= raw {}",
+        enc.len(),
+        raw.len()
+    );
     let dst = out.join(format!("{stem}.dv"));
     fs::write(&dst, &enc).unwrap_or_else(|e| panic!("write {}: {e}", dst.display()));
     println!("cargo:rerun-if-changed={}", src.display());

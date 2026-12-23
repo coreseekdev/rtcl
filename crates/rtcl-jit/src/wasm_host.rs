@@ -135,12 +135,7 @@ pub fn set_trampoline_invoke(f: fn(u32, i32) -> i32) {
 /// the `compile(ptr, len, table_slot, flags)` host contract.
 #[inline]
 fn call_compiled(slot: usize, entry_idx: i32) -> i32 {
-    let tramp = TRAMPOLINE.with(|t| {
-        t.try_borrow()
-            .ok()
-            .map(|t| t[slot])
-            .unwrap_or(false)
-    });
+    let tramp = TRAMPOLINE.with(|t| t.try_borrow().ok().map(|t| t[slot]).unwrap_or(false));
     if tramp {
         let f = TRAMP_INVOKE.with(|cell| cell.try_borrow().ok().and_then(|c| *c));
         match f {
@@ -657,7 +652,9 @@ fn teardown_interp(interp: *mut Interp) {
     // per-ByteCode retirement already ran through the retire hook.
     let dying = interp as usize;
     RUNTIME.with(|rt| {
-        let Ok(mut rt) = rt.try_borrow_mut() else { return };
+        let Ok(mut rt) = rt.try_borrow_mut() else {
+            return;
+        };
         let drop_keys: Vec<BcKey> = rt
             .fns
             .iter()
@@ -693,7 +690,9 @@ pub(crate) struct FrameCtx {
 
 pub(crate) fn jit_frame_ctx_tpl(slot: usize, entry_id: i32) -> Result<Rc<FrameCtx>, ()> {
     RUNTIME.with(|rt_cell| {
-        let Ok(rt) = rt_cell.try_borrow() else { return Err(()) };
+        let Ok(rt) = rt_cell.try_borrow() else {
+            return Err(());
+        };
         rt.slot_ctx
             .get(&slot)
             .and_then(|m| m.get(&entry_id))
@@ -725,8 +724,8 @@ fn install_bundle_phased(
     owners: Vec<BcKey>,
     pinned: bool,
 ) -> Result<(usize, u32), String> {
-    let pending = with_rt(|rt| rt.prepare_install())
-        .ok_or_else(|| "jit runtime busy".to_string())??;
+    let pending =
+        with_rt(|rt| rt.prepare_install()).ok_or_else(|| "jit runtime busy".to_string())??;
     let rc = (pending.bridge.compile)(
         bundle.bytes.as_ptr(),
         bundle.bytes.len(),
@@ -886,7 +885,9 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             ensure_stdlib(interp);
             let promoted = ns.as_deref().is_some_and(|ns_name| {
                 let should_promote = RUNTIME.with(|rt_cell| {
-                    let Ok(rt) = rt_cell.try_borrow() else { return false };
+                    let Ok(rt) = rt_cell.try_borrow() else {
+                        return false;
+                    };
                     let hot_in_ns = rt
                         .fns
                         .values()

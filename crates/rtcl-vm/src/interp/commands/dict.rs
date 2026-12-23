@@ -148,7 +148,11 @@ pub(crate) fn dict_get_missing(interp: &mut Interp, key: &str) -> Error {
 }
 
 /// The two-variable-name list shared by `dict for/map/filter script`.
-pub(crate) fn dict_two_vars(interp: &mut Interp, v: &Value, syntax_code: &str) -> Result<(String, String)> {
+pub(crate) fn dict_two_vars(
+    interp: &mut Interp,
+    v: &Value,
+    syntax_code: &str,
+) -> Result<(String, String)> {
     let var_list = super::list::strict_list(interp, v)?;
     if var_list.len() != 2 {
         super::list::set_error_code(interp, syntax_code);

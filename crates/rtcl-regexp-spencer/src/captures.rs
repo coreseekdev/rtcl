@@ -194,7 +194,11 @@ impl<'a> Dissect<'a> {
         let key = node as *const Node as usize;
         // The lookup's borrow ends before the miss arm takes the map
         // mutably.
-        let cached = self.progs.try_borrow().ok().and_then(|m| m.get(&key).cloned());
+        let cached = self
+            .progs
+            .try_borrow()
+            .ok()
+            .and_then(|m| m.get(&key).cloned());
         let prog = match cached {
             Some(p) => p,
             None => {

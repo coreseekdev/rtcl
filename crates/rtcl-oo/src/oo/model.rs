@@ -135,7 +135,8 @@ oo_fn_table! {
 
 /// 摘出 `frames_base` 之上的全部活跃方法语境（挂起边界）。返回底→顶序 的条目，frame_depth 已平移到记录坐标（0 = 记录帧链底）。
 pub(crate) fn oo_ctx_suspend(interp: &mut Interp, frames_base: usize) -> Vec<ActiveMethod> {
-    let idx = oo!(interp).active
+    let idx = oo!(interp)
+        .active
         .iter()
         .rposition(|a| a.frame_depth < frames_base)
         .map_or(0, |i| i + 1);
@@ -149,10 +150,12 @@ pub(crate) fn oo_ctx_suspend(interp: &mut Interp, frames_base: usize) -> Vec<Act
 
 /// 回放冻结的方法语境（恢复边界）：frame_depth 平移回栈坐标后按原栈序 压回。与 [`Self::oo_ctx_suspend`] 严格成对（终态路径的条目由 coro.rs 以同函数摘出后丢弃）。
 pub(crate) fn oo_ctx_resume(interp: &mut Interp, frames_base: usize, entries: Vec<ActiveMethod>) {
-    oo_mut!(interp).active.extend(entries.into_iter().map(|mut a| {
-        a.frame_depth += frames_base;
-        a
-    }));
+    oo_mut!(interp)
+        .active
+        .extend(entries.into_iter().map(|mut a| {
+            a.frame_depth += frames_base;
+            a
+        }));
 }
 
 /// One resolvable link in a method chain.
@@ -544,9 +547,13 @@ fn materialize_virtual(
 ) {
     let resolve = |interp: &Interp, cmd: &str| -> Option<String> {
         if myclass {
-            oo!(interp).resolve_virtual_myclass_owner(cmd).map(str::to_string)
+            oo!(interp)
+                .resolve_virtual_myclass_owner(cmd)
+                .map(str::to_string)
         } else {
-            oo!(interp).resolve_virtual_my_owner(cmd).map(str::to_string)
+            oo!(interp)
+                .resolve_virtual_my_owner(cmd)
+                .map(str::to_string)
         }
     };
     let cand = if old_name.starts_with("::") {

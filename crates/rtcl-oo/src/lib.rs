@@ -36,18 +36,12 @@ pub fn module_def() -> RuntimeModuleDef {
         packages: vec!["TclOO".to_string(), "tcl::oo".to_string(), "oo".to_string()],
         requires: Vec::new(),
         autoload: vec![
-            rtcl_vm::interp::runtime_modules::AutoloadTrigger::CommandPrefix(
-                "::oo::".to_string(),
-            ),
+            rtcl_vm::interp::runtime_modules::AutoloadTrigger::CommandPrefix("::oo::".to_string()),
             rtcl_vm::interp::runtime_modules::AutoloadTrigger::CommandPrefix(
                 "::tcl::oo::".to_string(),
             ),
-            rtcl_vm::interp::runtime_modules::AutoloadTrigger::InfoSubcommand(
-                "class".to_string(),
-            ),
-            rtcl_vm::interp::runtime_modules::AutoloadTrigger::InfoSubcommand(
-                "object".to_string(),
-            ),
+            rtcl_vm::interp::runtime_modules::AutoloadTrigger::InfoSubcommand("class".to_string()),
+            rtcl_vm::interp::runtime_modules::AutoloadTrigger::InfoSubcommand("object".to_string()),
         ],
         install: |interp| oo::install(interp),
         #[cfg(feature = "unload")]
@@ -66,9 +60,7 @@ pub fn register_with_surface(interp: &mut Interp) {
     crate::oo::init_surface(interp);
     let mut def = module_def();
     def.autoload.push(
-        rtcl_vm::interp::runtime_modules::AutoloadTrigger::NamespacePrefix(
-            "::oo".to_string(),
-        ),
+        rtcl_vm::interp::runtime_modules::AutoloadTrigger::NamespacePrefix("::oo".to_string()),
     );
     def.autoload
         .push(rtcl_vm::interp::runtime_modules::AutoloadTrigger::PackageQuery);

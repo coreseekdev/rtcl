@@ -210,10 +210,7 @@ pub fn must_be_list(table: &[&str]) -> String {
 
 /// unique-prefix matching (exact matches win). `Err(())` = unknown or
 /// ambiguous.
-pub fn resolve_prefix(
-    table: &[&'static str],
-    s: &str,
-) -> std::result::Result<&'static str, ()> {
+pub fn resolve_prefix(table: &[&'static str], s: &str) -> std::result::Result<&'static str, ()> {
     for t in table {
         ok_if! { *t == s, t }
     }
@@ -4494,7 +4491,10 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     macro_rules! int_arg {
         ($arg:expr) => {
-            match $arg.as_int().or_else(|| parse_tcl_int_strict($arg.as_str())) {
+            match $arg
+                .as_int()
+                .or_else(|| parse_tcl_int_strict($arg.as_str()))
+            {
                 Some(v) => v,
                 None => {
                     let msg = crate::value::value_report("integer", $arg.as_str());
@@ -4516,7 +4516,10 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     macro_rules! int_star_arg {
         ($arg:expr) => {
-            match $arg.as_int().or_else(|| parse_tcl_int_strict($arg.as_str())) {
+            match $arg
+                .as_int()
+                .or_else(|| parse_tcl_int_strict($arg.as_str()))
+            {
                 Some(v) => v,
                 None => {
                     // 9.1：* 宽度/精度的实参错误码同 VALUE NUMBER
@@ -4582,9 +4585,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 out.push_str(core::str::from_utf8(&buf[i..]).unwrap_or("0"));
                 return Ok(Value::from_string_fresh(out));
             }
-            b's'
-                if args[2].type_name() != "bytearray" && !args[2].is_unset() =>
-            {
+            b's' if args[2].type_name() != "bytearray" && !args[2].is_unset() => {
                 return Ok(args[2].clone());
             }
             b'x' | b'X' | b'o' | b'b' | b'u' => {
@@ -5212,10 +5213,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // + int_field）。宽度按字符计（%s）。
         if precision.is_none() && !star_width && !star_prec {
             if let Some(w) = width {
-                if matches!(ch, 'd' | 'i')
-                    && matches!(size, FmtSize::None)
-                    && !flag_hash
-                {
+                if matches!(ch, 'd' | 'i') && matches!(size, FmtSize::None) && !flag_hash {
                     let v = (int_arg!(arg) as i32) as i64;
                     let neg = v < 0;
                     let mag = v.unsigned_abs() as u32;

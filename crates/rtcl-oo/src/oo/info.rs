@@ -15,7 +15,8 @@ fn dispatch_info_entry(
     let mut sub: Vec<Value> = vec![args[0].clone(), Value::from_str(kind)];
     if with_sub {
         let key = args[0].as_str();
-        let word = oo!(interp).slot_words
+        let word = oo!(interp)
+            .slot_words
             .get(key)
             .cloned()
             .unwrap_or_else(|| key.rsplit("::").next().unwrap_or(key).to_string());
@@ -313,7 +314,8 @@ fn class_walk_push(
         let Some(cls) = oo!(interp).class_of(&c).cloned() else {
             continue;
         };
-        let cid = oo!(interp).lookup_name(&c)
+        let cid = oo!(interp)
+            .lookup_name(&c)
             .expect("linearized class interned");
         push_masked(masked, &cls.hidden);
         for mx in &cls.mixins {
@@ -345,7 +347,12 @@ oo_fn_table! {
     pub(super) fn call_entry_detail(interp: &Interp, def: &MethodDef) -> String { method_kind_desc(interp, &def.kind).unwrap_or_else(|| "method".to_string()) }
 }
 
-pub(super) fn owner_word(interp: &Interp, owner: &Owner) -> String { match owner { Owner::Object => "object".to_string(), Owner::Class(cid) => oo!(interp).name_of(*cid).to_string() } }
+pub(super) fn owner_word(interp: &Interp, owner: &Owner) -> String {
+    match owner {
+        Owner::Object => "object".to_string(),
+        Owner::Class(cid) => oo!(interp).name_of(*cid).to_string(),
+    }
+}
 
 pub(super) fn class_call_chain(
     interp: &Interp,
@@ -372,7 +379,8 @@ pub(super) fn class_call_chain(
         );
     };
     let mixins = |class: &str| {
-        oo!(interp).class_of(class)
+        oo!(interp)
+            .class_of(class)
             .map(|c| c.mixins.clone())
             .unwrap_or_default()
     };
@@ -702,11 +710,14 @@ fn info_isa(
                     && linearize(interp, &key).iter().any(|c| c == "::oo::class")
         }
         "mixin" => resolve_object_key(interp, args[5].as_str()).is_some_and(|t| {
-            oo!(interp).obj_get(&key)
+            oo!(interp)
+                .obj_get(&key)
                 .is_some_and(|o| o.mixins().iter().any(|m| m.as_str() == t))
         }),
         "typeof" => resolve_object_key(interp, args[5].as_str()).is_some_and(|t| {
-            let cls_name = oo!(interp).obj_get(&key).map(|o| oo!(interp).name_of(o.class).to_string());
+            let cls_name = oo!(interp)
+                .obj_get(&key)
+                .map(|o| oo!(interp).name_of(o.class).to_string());
             cls_name.is_some_and(|cn| class_hierarchy_contains(interp, &cn, &t))
         }),
         _ => false,
@@ -751,7 +762,10 @@ fn info_constructors(interp: &Interp, key: &str, sub: &str) -> Value {
     let cls = oo!(interp).class_of(key).cloned();
     if sub == "destructor" {
         match cls.as_ref().and_then(|c| c.destructor.as_ref()) {
-            Some(d) => { let n = oo!(interp).name_of(d.body).to_string(); Value::from_str(&n) }
+            Some(d) => {
+                let n = oo!(interp).name_of(d.body).to_string();
+                Value::from_str(&n)
+            }
             None => Value::empty(),
         }
     } else {

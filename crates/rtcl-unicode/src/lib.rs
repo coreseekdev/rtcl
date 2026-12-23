@@ -35,7 +35,8 @@ type Ranges = &'static [u8];
 
 macro_rules! range_table {
     ($name:ident) => {
-        static $name: Ranges = include_bytes!(concat!(env!("OUT_DIR"), "/", stringify!($name), ".dv"));
+        static $name: Ranges =
+            include_bytes!(concat!(env!("OUT_DIR"), "/", stringify!($name), ".dv"));
     };
 }
 range_table!(L);

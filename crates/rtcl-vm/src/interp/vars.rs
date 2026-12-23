@@ -210,11 +210,7 @@ impl Interp {
 
     /// 全局标量格的原地值变更（`incr`/`lappend`/`append`/`dict set` 的
     /// arena 权威格路径）。D1 步骤 3：元素形键经子表格。
-    pub fn global_cell<R>(
-        &mut self,
-        key: &str,
-        f: impl FnOnce(&mut Value) -> R,
-    ) -> Option<R> {
+    pub fn global_cell<R>(&mut self, key: &str, f: impl FnOnce(&mut Value) -> R) -> Option<R> {
         if let Some((base, index)) = split_array_ref(key) {
             return self
                 .var_arena
@@ -1286,9 +1282,7 @@ impl Interp {
             }
             return match self.syms.borrow().lookup(name) {
                 Some(sym) => VarLoc::Frame(idx, sym),
-                None if frame.is_compiled_local(name) => {
-                    VarLoc::FrameOwned(idx, name.to_string())
-                }
+                None if frame.is_compiled_local(name) => VarLoc::FrameOwned(idx, name.to_string()),
                 None => VarLoc::Missing,
             };
         }
@@ -2165,9 +2159,8 @@ impl Interp {
         // 使用户 shadow/覆写落在真实模块状态之后（仅绝对限定名走查）。
         if ns_sep && name.starts_with("::") {
             if let Some(module) = self.runtime_modules.namespace_autoload_target(name) {
-                self.load_runtime_module(&module).map_err(|e| {
-                    Error::runtime(e, crate::error::ErrorCode::Generic)
-                })?;
+                self.load_runtime_module(&module)
+                    .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Generic))?;
             }
         }
         // Tcl_Main's `Tcl_LinkVar(interp, "tcl_interactive", &is.tty,
@@ -2466,11 +2459,7 @@ impl Interp {
     /// [`Value::into_key_rc`] 移交给新键槽——tcl objv 语义：表保留计
     /// 算所得对象；消费位以 unset 占位回填，调用方在 Ok(false) 回逐对
     /// 时不会再读它们——Ok(false) 只在任何批内消费前返回）。
-    pub fn array_set_batch(
-        &mut self,
-        array_name: &str,
-        pairs: &mut [Value],
-    ) -> Result<bool> {
+    pub fn array_set_batch(&mut self, array_name: &str, pairs: &mut [Value]) -> Result<bool> {
         if pairs.is_empty() || array_name == "env" || has_ns_sep(array_name) {
             return Ok(false);
         }

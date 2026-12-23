@@ -9,7 +9,11 @@ const fn crc_tables() -> [[u32; 256]; 8] {
         let mut c = i as u32;
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
             k += 1;
         }
         t[0][i] = c;
@@ -124,7 +128,14 @@ pub fn build_zip_into(out: &mut Vec<u8>, entries: &[(String, &[u8], Option<Vec<u
         out.extend_from_slice(&h);
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(payload);
-        recs.push((name.clone(), crc, payload.len(), data.len(), method, header_pos));
+        recs.push((
+            name.clone(),
+            crc,
+            payload.len(),
+            data.len(),
+            method,
+            header_pos,
+        ));
     }
     let dir_start = out.len() - data_start;
     for (name, crc, csize, usize_, method, header_pos) in &recs {

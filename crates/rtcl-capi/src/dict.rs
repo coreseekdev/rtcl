@@ -73,9 +73,7 @@ unsafe fn dict_iter_step(
     }
     let state_ptr = s.next as *mut DictIterState;
     let state = &mut *state_ptr;
-    if !state.dict_obj.is_null()
-        && obj_box(state.dict_obj).dict_epoch != state.epoch
-    {
+    if !state.dict_obj.is_null() && obj_box(state.dict_obj).dict_epoch != state.epoch {
         dict_search_finish(search);
         if !done_ptr.is_null() {
             *done_ptr = 1;
@@ -258,8 +256,7 @@ unsafe fn dict_put_path_objs(
         if child.is_null() {
             return Err("expected dictionary".to_string());
         }
-        dict_cache_ensure(child)
-            .map_err(|e| e.to_string())?;
+        dict_cache_ensure(child).map_err(|e| e.to_string())?;
         dict_put_path_objs(interp, child, &keys[1..], value_obj)?;
         sync_dict_string(dict_obj);
     } else {
@@ -274,10 +271,7 @@ unsafe fn dict_put_path_objs(
             .dict_entries
             .as_mut()
             .unwrap()
-            .push(TclDictEntryCache {
-                key,
-                value: child,
-            });
+            .push(TclDictEntryCache { key, value: child });
         sync_dict_string(dict_obj);
     }
     Ok(())
@@ -319,8 +313,7 @@ unsafe fn dict_remove_path_objs(
     if child.is_null() {
         return Err("expected dictionary".to_string());
     }
-    dict_cache_ensure(child)
-        .map_err(|e| e.to_string())?;
+    dict_cache_ensure(child).map_err(|e| e.to_string())?;
     dict_remove_path_objs(interp, child, &keys[1..])?;
     sync_dict_string(dict_obj);
     Ok(())
@@ -474,14 +467,7 @@ mod tests {
             let mut value: *mut TclObj = ptr::null_mut();
             let mut done: c_int = 0;
             assert_eq!(
-                Tcl_DictObjFirst(
-                    interp,
-                    dict,
-                    &mut search,
-                    &mut key,
-                    &mut value,
-                    &mut done
-                ),
+                Tcl_DictObjFirst(interp, dict, &mut search, &mut key, &mut value, &mut done),
                 TCL_OK
             );
             let mut seen = Vec::new();
@@ -508,14 +494,7 @@ mod tests {
 
             // Early termination releases the search state and Next stays safe.
             assert_eq!(
-                Tcl_DictObjFirst(
-                    interp,
-                    dict,
-                    &mut search,
-                    &mut key,
-                    &mut value,
-                    &mut done
-                ),
+                Tcl_DictObjFirst(interp, dict, &mut search, &mut key, &mut value, &mut done),
                 TCL_OK
             );
             assert_eq!(done, 0);
@@ -529,14 +508,7 @@ mod tests {
             // Empty dict completes immediately.
             let empty = Tcl_NewDictObj();
             assert_eq!(
-                Tcl_DictObjFirst(
-                    interp,
-                    empty,
-                    &mut search,
-                    &mut key,
-                    &mut value,
-                    &mut done
-                ),
+                Tcl_DictObjFirst(interp, empty, &mut search, &mut key, &mut value, &mut done),
                 TCL_OK
             );
             assert_eq!(done, 1);
@@ -546,14 +518,7 @@ mod tests {
             let bad = new_obj_from_str("a b c");
             Tcl_IncrRefCount(bad);
             assert_eq!(
-                Tcl_DictObjFirst(
-                    interp,
-                    bad,
-                    &mut search,
-                    &mut key,
-                    &mut value,
-                    &mut done
-                ),
+                Tcl_DictObjFirst(interp, bad, &mut search, &mut key, &mut value, &mut done),
                 TCL_ERROR
             );
             Tcl_DecrRefCount(bad);
@@ -587,10 +552,7 @@ mod tests {
             let nested = dict_get(interp, dict, "a").expect("nested dict");
             let nested_obj = new_obj_from_str(&nested);
             Tcl_IncrRefCount(nested_obj);
-            assert_eq!(
-                dict_get(interp, nested_obj, "b").as_deref(),
-                Some("42")
-            );
+            assert_eq!(dict_get(interp, nested_obj, "b").as_deref(), Some("42"));
 
             // Deep path creates missing intermediate dicts.
             let kx = new_obj_from_str("x");
@@ -654,12 +616,7 @@ mod tests {
             );
             // Missing intermediate path and scalar intermediate are errors.
             assert_eq!(
-                Tcl_DictObjRemoveKeyList(
-                    interp,
-                    dict,
-                    2,
-                    [missing, k2].as_ptr()
-                ),
+                Tcl_DictObjRemoveKeyList(interp, dict, 2, [missing, k2].as_ptr()),
                 TCL_ERROR
             );
             assert_eq!(
@@ -713,14 +670,7 @@ mod tests {
             let mut value: *mut TclObj = ptr::null_mut();
             let mut done = -1;
             assert_eq!(
-                Tcl_DictObjFirst(
-                    interp,
-                    single,
-                    &mut search,
-                    &mut key,
-                    &mut value,
-                    &mut done
-                ),
+                Tcl_DictObjFirst(interp, single, &mut search, &mut key, &mut value, &mut done),
                 TCL_OK
             );
             assert_eq!(done, 0);
@@ -746,14 +696,7 @@ mod tests {
                 key = 1usize as *mut TclObj;
                 value = 1usize as *mut TclObj;
                 assert_eq!(
-                    Tcl_DictObjFirst(
-                        interp,
-                        empty,
-                        &mut search,
-                        &mut key,
-                        &mut value,
-                        &mut done
-                    ),
+                    Tcl_DictObjFirst(interp, empty, &mut search, &mut key, &mut value, &mut done),
                     TCL_OK
                 );
                 assert_eq!(done, 1);
@@ -764,9 +707,7 @@ mod tests {
             }
 
             // Braced/quoted keys, empty key/value, and mixed ordering.
-            let complex = new_obj_from_str(
-                "{a b} {x y} c {} {} {} {q\\k} v\\ w",
-            );
+            let complex = new_obj_from_str("{a b} {x y} c {} {} {} {q\\k} v\\ w");
             Tcl_IncrRefCount(complex);
             assert_eq!(
                 Tcl_DictObjFirst(
@@ -868,12 +809,7 @@ mod tests {
                 ptr::null_mut(),
                 ptr::null_mut(),
             );
-            Tcl_DictObjNext(
-                &mut search,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                &mut done,
-            );
+            Tcl_DictObjNext(&mut search, ptr::null_mut(), ptr::null_mut(), &mut done);
             assert_eq!(done, 1);
             Tcl_DictObjNext(
                 ptr::null_mut(),
@@ -893,14 +829,7 @@ mod tests {
             };
             done = 0;
             assert_eq!(
-                Tcl_DictObjFirst(
-                    interp,
-                    bad,
-                    &mut dirty,
-                    &mut key,
-                    &mut value,
-                    &mut done
-                ),
+                Tcl_DictObjFirst(interp, bad, &mut dirty, &mut key, &mut value, &mut done),
                 TCL_ERROR
             );
             assert!(dirty.next.is_null());
@@ -978,10 +907,7 @@ mod tests {
             let dict = new_obj_from_str("a 1 b 2 a 3");
             Tcl_IncrRefCount(dict);
             let mut size: TclSize = -1;
-            assert_eq!(
-                crate::Tcl_DictObjSize(interp, dict, &mut size),
-                TCL_OK
-            );
+            assert_eq!(crate::Tcl_DictObjSize(interp, dict, &mut size), TCL_OK);
             assert_eq!(size, 2);
             assert_eq!(dict_get(interp, dict, "a").as_deref(), Some("3"));
             assert_eq!(dict_get(interp, dict, "b").as_deref(), Some("2"));
@@ -992,14 +918,7 @@ mod tests {
             let mut value: *mut TclObj = ptr::null_mut();
             let mut done = 0;
             assert_eq!(
-                Tcl_DictObjFirst(
-                    interp,
-                    dict,
-                    &mut search,
-                    &mut key,
-                    &mut value,
-                    &mut done
-                ),
+                Tcl_DictObjFirst(interp, dict, &mut search, &mut key, &mut value, &mut done),
                 TCL_OK
             );
             let mut order = Vec::new();
@@ -1022,10 +941,7 @@ mod tests {
             let val_4 = new_obj_from_str("4");
             Tcl_IncrRefCount(key_c);
             Tcl_IncrRefCount(val_4);
-            assert_eq!(
-                crate::Tcl_DictObjPut(interp, dict, key_c, val_4),
-                TCL_OK
-            );
+            assert_eq!(crate::Tcl_DictObjPut(interp, dict, key_c, val_4), TCL_OK);
             assert_eq!(obj_string(dict), "a 3 b 2 c 4");
             Tcl_DecrRefCount(val_4);
             Tcl_DecrRefCount(key_c);
@@ -1035,10 +951,7 @@ mod tests {
             let val_9 = new_obj_from_str("9");
             Tcl_IncrRefCount(key_b);
             Tcl_IncrRefCount(val_9);
-            assert_eq!(
-                crate::Tcl_DictObjPut(interp, dict, key_b, val_9),
-                TCL_OK
-            );
+            assert_eq!(crate::Tcl_DictObjPut(interp, dict, key_b, val_9), TCL_OK);
             assert_eq!(obj_string(dict), "a 3 b 9 c 4");
             Tcl_DecrRefCount(val_9);
             Tcl_DecrRefCount(key_b);
@@ -1050,10 +963,7 @@ mod tests {
             Tcl_IncrRefCount(dup);
             let missing = new_obj_from_str("z");
             Tcl_IncrRefCount(missing);
-            assert_eq!(
-                crate::Tcl_DictObjRemove(interp, dup, missing),
-                TCL_OK
-            );
+            assert_eq!(crate::Tcl_DictObjRemove(interp, dup, missing), TCL_OK);
             assert_eq!(obj_string(dup), "a 1 a 2");
             assert_eq!(dict_get(interp, dup, "a").as_deref(), Some("2"));
             let path_missing = [missing];
@@ -1066,22 +976,13 @@ mod tests {
             // Removing a duplicated key removes all occurrences.
             let val = new_obj_from_str("x");
             Tcl_IncrRefCount(val);
-            assert_eq!(
-                crate::Tcl_DictObjPut(interp, dup, missing, val),
-                TCL_OK
-            );
+            assert_eq!(crate::Tcl_DictObjPut(interp, dup, missing, val), TCL_OK);
             assert_eq!(obj_string(dup), "a 2 z x");
             let key_a = new_obj_from_str("a");
             Tcl_IncrRefCount(key_a);
-            assert_eq!(
-                crate::Tcl_DictObjRemove(interp, dup, key_a),
-                TCL_OK
-            );
+            assert_eq!(crate::Tcl_DictObjRemove(interp, dup, key_a), TCL_OK);
             assert_eq!(obj_string(dup), "z x");
-            assert_eq!(
-                crate::Tcl_DictObjSize(interp, dup, &mut size),
-                TCL_OK
-            );
+            assert_eq!(crate::Tcl_DictObjSize(interp, dup, &mut size), TCL_OK);
             assert_eq!(size, 1);
 
             // Nested duplicate keys canonicalize on path mutation too.
@@ -1099,10 +1000,7 @@ mod tests {
                 TCL_OK
             );
             assert_eq!(obj_string(nested), "x {k 9}");
-            assert_eq!(
-                dict_get(interp, nested, "x").as_deref(),
-                Some("k 9")
-            );
+            assert_eq!(dict_get(interp, nested, "x").as_deref(), Some("k 9"));
             Tcl_DecrRefCount(val_9);
             Tcl_DecrRefCount(path_k);
 
@@ -1114,10 +1012,7 @@ mod tests {
                 TCL_OK
             );
             assert_eq!(obj_string(nested2), "x {k 2}");
-            assert_eq!(
-                dict_get(interp, nested2, "x").as_deref(),
-                Some("k 2")
-            );
+            assert_eq!(dict_get(interp, nested2, "x").as_deref(), Some("k 2"));
 
             Tcl_DecrRefCount(nested2);
             Tcl_DecrRefCount(key_x);

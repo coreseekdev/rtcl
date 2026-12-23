@@ -92,9 +92,18 @@ fn diagnostic_events_cover_breakpoint_trace_error_disassemble() {
     assert_eq!(out.to_string(), "boom");
     let log = take_log();
     clear_diagnostic_breakpoints();
-    assert!(log.iter().any(|s| s.kind == "breakpoint"), "breakpoint event");
-    assert!(log.iter().any(|s| s.kind == "trace_enter"), "trace_enter event");
-    assert!(log.iter().any(|s| s.kind == "trace_leave"), "trace_leave event");
+    assert!(
+        log.iter().any(|s| s.kind == "breakpoint"),
+        "breakpoint event"
+    );
+    assert!(
+        log.iter().any(|s| s.kind == "trace_enter"),
+        "trace_enter event"
+    );
+    assert!(
+        log.iter().any(|s| s.kind == "trace_leave"),
+        "trace_leave event"
+    );
     assert!(log.iter().any(|s| s.kind == "error"), "error event");
     if let Some(te) = log.iter().find(|s| s.kind == "trace_enter") {
         assert!(log

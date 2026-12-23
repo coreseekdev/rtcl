@@ -245,10 +245,16 @@ mod tests {
                 );
             }
             if start > 0 {
-                assert_eq!(range_lookup(enc, start - 1, has_class), raw_range_values(raw, rec, start - 1));
+                assert_eq!(
+                    range_lookup(enc, start - 1, has_class),
+                    raw_range_values(raw, rec, start - 1)
+                );
             }
             if end < 0x11_0000 {
-                assert_eq!(range_lookup(enc, end + 1, has_class), raw_range_values(raw, rec, end + 1));
+                assert_eq!(
+                    range_lookup(enc, end + 1, has_class),
+                    raw_range_values(raw, rec, end + 1)
+                );
             }
         }
     }
@@ -259,7 +265,12 @@ mod tests {
             ($name:literal, $has_class:expr) => {{
                 let raw = include_bytes!(concat!("../data/", $name, ".bin"));
                 let enc = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".dv"));
-                check_ranges(raw.len() / if $has_class { 9 } else { 8 }, raw, enc, $has_class);
+                check_ranges(
+                    raw.len() / if $has_class { 9 } else { 8 },
+                    raw,
+                    enc,
+                    $has_class,
+                );
                 assert!(enc.len() < raw.len(), $name);
             }};
         }

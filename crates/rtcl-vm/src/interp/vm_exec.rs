@@ -137,8 +137,7 @@ expr_fns! {
         DIAG_ON.store(on, core::sync::atomic::Ordering::Relaxed);
 }
 
-static DIAG_ON: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
+static DIAG_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// 诊断/调试模式位（RTCL_DIAG / set_diagnostic_mode）：字节码 VM 的一种
 /// 运行方式——不缓存（parse_cache/bytecode_cache/body_memo/lambda_code_cache
@@ -150,9 +149,7 @@ pub fn diagnostic_mode() -> bool {
         return true;
     }
     static DIAG: OnceLock<bool> = OnceLock::new();
-    *DIAG.get_or_init(|| {
-        std::env::var_os("RTCL_DIAG").is_some_and(|v| !v.is_empty() && v != "0")
-    })
+    *DIAG.get_or_init(|| std::env::var_os("RTCL_DIAG").is_some_and(|v| !v.is_empty() && v != "0"))
 }
 
 /// 诊断/调试观察记录（BYTECODE-SPEC §3.4.3 v1；step/breakpoint/trace/
@@ -271,15 +268,14 @@ fn diag_loc_at(code: &ByteCode, op: &OpCode, pc: u32, cur_site: usize) -> DiagLo
         None
     };
     let line = code.line_at(pc as usize);
-    let (line_rel, line_delta, cmd_span) =
-        match site.and_then(|si| code.sites.get(si as usize)) {
-            Some(site_rec) => (
-                site_rec.line_rel,
-                site_rec.line_delta,
-                Some((site_rec.text.start, site_rec.text.end)),
-            ),
-            None => (line, 0, None),
-        };
+    let (line_rel, line_delta, cmd_span) = match site.and_then(|si| code.sites.get(si as usize)) {
+        Some(site_rec) => (
+            site_rec.line_rel,
+            site_rec.line_delta,
+            Some((site_rec.text.start, site_rec.text.end)),
+        ),
+        None => (line, 0, None),
+    };
     DiagLoc {
         opcode,
         site,
@@ -539,7 +535,13 @@ fn region_owns_tcl_level(interp: &Interp, region: Region) -> bool {
 
 #[inline]
 fn push_region(interp: &mut Interp, code: &ByteCode, st: &mut VmState, region: Region) {
-    let body = matches!(region, Region::Body(_) | Region::BodyFramed(_, _) | Region::SwitchArm(_, _, _) | Region::SwitchArmDyn(_, _, _));
+    let body = matches!(
+        region,
+        Region::Body(_)
+            | Region::BodyFramed(_, _)
+            | Region::SwitchArm(_, _, _)
+            | Region::SwitchArmDyn(_, _, _)
+    );
     // The region ops are pure and normally skip the lazy site sync; a
     // file-context body frame snapshots the construct command, so flush
     // the pending site first (only on the rare outermost-body edge).
@@ -936,7 +938,9 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
             Some(Region::SwitchArmDyn(_, idx, _)) => st.dyn_pats.get(idx as usize).cloned(),
             _ => None,
         };
-        let Some(region) = pop_region(interp, st) else { break };
+        let Some(region) = pop_region(interp, st) else {
+            break;
+        };
         let _ = &dyn_pat;
         let site_idx = region.site();
         let site = &code.sites[site_idx];
@@ -1182,8 +1186,7 @@ pub type ExtensionLoader =
 pub type ExtensionUnloader =
     fn(&mut Interp, path: &str, prefix: &str) -> crate::error::Result<bool>;
 
-static EXTENSION_LOADER: std::sync::OnceLock<Option<ExtensionLoader>> =
-    std::sync::OnceLock::new();
+static EXTENSION_LOADER: std::sync::OnceLock<Option<ExtensionLoader>> = std::sync::OnceLock::new();
 static EXTENSION_UNLOADER: std::sync::OnceLock<Option<ExtensionUnloader>> =
     std::sync::OnceLock::new();
 
@@ -1207,7 +1210,8 @@ pub fn extension_unloader() -> Option<ExtensionUnloader> {
     EXTENSION_UNLOADER.get().copied().flatten()
 }
 
-pub fn run_interp_teardown_hook(interp: *mut Interp) {    drop(INTERP_TEARDOWN_HOOKS.get().map(|hooks| {
+pub fn run_interp_teardown_hook(interp: *mut Interp) {
+    drop(INTERP_TEARDOWN_HOOKS.get().map(|hooks| {
         hooks
             .lock()
             .map(|hooks| hooks.iter().for_each(|f| f(interp)))
@@ -1794,10 +1798,16 @@ fn op_expr_match_vars(
         .map_err(Error::Msg)?;
         let matched = engine.is_match(l);
         if matched {
-            let mv = (kind & 2 != 0)
-                .then(|| code.get_const(u32::from(matchvar)).unwrap_or("").to_string());
-            let iv = (kind & 4 != 0)
-                .then(|| code.get_const(u32::from(indexvar)).unwrap_or("").to_string());
+            let mv = (kind & 2 != 0).then(|| {
+                code.get_const(u32::from(matchvar))
+                    .unwrap_or("")
+                    .to_string()
+            });
+            let iv = (kind & 4 != 0).then(|| {
+                code.get_const(u32::from(indexvar))
+                    .unwrap_or("")
+                    .to_string()
+            });
             crate::interp::commands::control::set_regexp_match_vars(interp, &mv, &iv, &engine, l)?;
         }
         push_ok(st, Value::from_bool(matched))
@@ -1981,9 +1991,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         if let (Some(hook), Some(loc)) = (diag_hook, diag_loc.as_ref()) {
             let stack_depth = st.stack.len() as u32;
             let frame_depth = interp.frames.len() as u32;
-            if !diag_breakpoints.is_empty()
-                && diag_breakpoint_hits(&diag_breakpoints, code, loc)
-            {
+            if !diag_breakpoints.is_empty() && diag_breakpoint_hits(&diag_breakpoints, code, loc) {
                 emit_diag_record(
                     hook,
                     "breakpoint",
@@ -2084,10 +2092,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         if let Err(e) = r {
             let was_expr_pure = st.expr_pure;
             st.expr_pure = false;
-            if was_expr_pure
-                && interp.err_is_error(&e)
-                && interp.error_state.info_is_none()
-            {
+            if was_expr_pure && interp.err_is_error(&e) && interp.error_state.info_is_none() {
                 interp.error_state.set_err_info(Some(e.message_text()));
                 interp.error_state.set_err_fresh(false);
                 interp.error_state.set_err_force_inner(true);
@@ -2170,7 +2175,11 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             // construct propagates frameless (tree-walk: the
             // construct's err_fresh suppression).  A `for` next script
             // is one of those bodies too.
-            if st.bodies.last().is_some_and(|e| e.region.site() == st.cur_site) {
+            if st
+                .bodies
+                .last()
+                .is_some_and(|e| e.region.site() == st.cur_site)
+            {
                 unwind_subs(interp, code, st, &e, false);
                 return Err(e);
             }
@@ -3596,7 +3605,12 @@ fn op_body_mark_framed(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
     // The compiler only emits this op for framed units, so `framed` is
     // known true here — the loop kind is the only per-iteration input.
     let kind = st.foreaches.last().map(|ff| ff.kind).unwrap_or(0);
-    push_region(interp, code, st, Region::BodyFramed(st.cur_site as u32, kind));
+    push_region(
+        interp,
+        code,
+        st,
+        Region::BodyFramed(st.cur_site as u32, kind),
+    );
 }
 
 #[inline]
@@ -3893,11 +3907,8 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             let text = expr.as_str().to_string();
             let msg = crate::types::expr::expr_parser_rewrite_error(&text)
                 .or_else(|| {
-                    crate::types::expr_check::check_expr_with_options(
-                        &text,
-                        interp.raw_strings(),
-                    )
-                    .err()
+                    crate::types::expr_check::check_expr_with_options(&text, interp.raw_strings())
+                        .err()
                 })
                 .unwrap_or_else(|| {
                     format!(

@@ -57,10 +57,7 @@ fn decode_entry(entry: &BuiltinEntry) -> RuntimeModuleBytecode {
         packages: Vec::new(),
         requires: Vec::new(),
         autoload: Vec::new(),
-        units: vec![
-            (init_name.clone(), init),
-            (unload_name.clone(), uninstall),
-        ],
+        units: vec![(init_name.clone(), init), (unload_name.clone(), uninstall)],
         init: vec![init_name],
         uninstall: vec![unload_name],
     }
@@ -71,7 +68,9 @@ fn deferred_install(interp: &mut Interp) -> std::result::Result<(), String> {
         return Err("bytecode module install outside module loading".to_string());
     };
     let Some(entry) = BUILTINS.iter().find(|e| e.name == module) else {
-        return Err(format!("runtime module \"{module}\" has no bytecode payload"));
+        return Err(format!(
+            "runtime module \"{module}\" has no bytecode payload"
+        ));
     };
     let payload = decode_entry(entry);
     interp.runtime_modules.register_bytecode_module(payload);
@@ -107,12 +106,13 @@ pub(crate) fn ensure_registered(interp: &mut Interp, name: &str) -> bool {
         return true;
     }
     if let Some(entry) = BUILTINS.iter().find(|e| e.name == name) {
-        interp.runtime_modules.register_bytecode_module(decode_entry(entry));
+        interp
+            .runtime_modules
+            .register_bytecode_module(decode_entry(entry));
         return true;
     }
     false
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -125,15 +125,33 @@ mod tests {
         for name in ["ui", "http", "log", "rules"] {
             let ns = format!("::{}::*", name);
             assert!(!interp.runtime_module_loaded(name));
-            assert!(interp.eval(&format!("info commands {ns}")).unwrap().as_str().is_empty());
+            assert!(interp
+                .eval(&format!("info commands {ns}"))
+                .unwrap()
+                .as_str()
+                .is_empty());
             interp.load_runtime_module(name).expect("load module");
             assert!(interp.runtime_module_loaded(name));
-            assert!(!interp.eval(&format!("info commands {ns}")).unwrap().as_str().is_empty());
-            assert!(interp.module_bytecode_unit(&format!("{name}.init")).is_some());
+            assert!(!interp
+                .eval(&format!("info commands {ns}"))
+                .unwrap()
+                .as_str()
+                .is_empty());
+            assert!(interp
+                .module_bytecode_unit(&format!("{name}.init"))
+                .is_some());
             assert!(interp.unload_runtime_module(name).expect("unload module"));
             assert!(!interp.runtime_module_loaded(name));
-            assert_eq!(interp.eval(&format!("namespace exists ::{name}")).unwrap().as_str(), "0");
-            assert!(interp.module_bytecode_unit(&format!("{name}.init")).is_none());
+            assert_eq!(
+                interp
+                    .eval(&format!("namespace exists ::{name}"))
+                    .unwrap()
+                    .as_str(),
+                "0"
+            );
+            assert!(interp
+                .module_bytecode_unit(&format!("{name}.init"))
+                .is_none());
         }
     }
 }

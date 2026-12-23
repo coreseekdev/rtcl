@@ -9,9 +9,7 @@
 //!   foreach infos | cl_locs offsets | const_cls groups |
 //!   sites | instructions | line_map
 
-use super::{
-    next_serial, ByteCode, CmdSite, ForeachInfo, FxMap, SrcSpan, UnitKind, VarTarget,
-};
+use super::{next_serial, ByteCode, CmdSite, ForeachInfo, FxMap, SrcSpan, UnitKind, VarTarget};
 use crate::opspec::{compose, decompose, Opnd, OPS};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -77,7 +75,12 @@ struct R<'a> {
 impl<'a> R<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         if n > self.b.len().saturating_sub(self.p) {
-            return Err(format!("truncated at offset {} (need {}, have {})", self.p, n, self.b.len().saturating_sub(self.p)));
+            return Err(format!(
+                "truncated at offset {} (need {}, have {})",
+                self.p,
+                n,
+                self.b.len().saturating_sub(self.p)
+            ));
         }
         let s = &self.b[self.p..self.p + n];
         self.p += n;
@@ -96,12 +99,15 @@ impl<'a> R<'a> {
     }
     fn u64(&mut self) -> Result<u64, String> {
         let b = self.take(8)?;
-        Ok(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+        Ok(u64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
     }
     fn string(&mut self) -> Result<String, String> {
         let n = self.u32()? as usize;
         let b = self.take(n)?;
-        String::from_utf8(b.to_vec()).map_err(|_| format!("invalid UTF-8 string at offset {}", self.p - n))
+        String::from_utf8(b.to_vec())
+            .map_err(|_| format!("invalid UTF-8 string at offset {}", self.p - n))
     }
 }
 
@@ -132,7 +138,10 @@ pub fn validate_unit(bc: &ByteCode) -> Result<(), String> {
         let mut first = true;
         for &off in cl.iter() {
             if off as usize >= source_len {
-                return Err(format!("cl_locs offset {} >= source_len {}", off, source_len));
+                return Err(format!(
+                    "cl_locs offset {} >= source_len {}",
+                    off, source_len
+                ));
             }
             if !first && off < prev {
                 return Err("cl_locs offsets not sorted".to_string());
@@ -259,7 +268,9 @@ pub fn validate_unit(bc: &ByteCode) -> Result<(), String> {
                     if v >= bc.constants.len() as u64 {
                         return Err(format!(
                             "op#{} const operand {} >= constant_count {}",
-                            i, v, bc.constants.len()
+                            i,
+                            v,
+                            bc.constants.len()
                         ));
                     }
                 }
@@ -267,7 +278,9 @@ pub fn validate_unit(bc: &ByteCode) -> Result<(), String> {
                     if v >= bc.locals.len() as u64 {
                         return Err(format!(
                             "op#{} slot operand {} >= local_count {}",
-                            i, v, bc.locals.len()
+                            i,
+                            v,
+                            bc.locals.len()
                         ));
                     }
                 }
@@ -275,7 +288,9 @@ pub fn validate_unit(bc: &ByteCode) -> Result<(), String> {
                     if v >= bc.sites.len() as u64 {
                         return Err(format!(
                             "op#{} site operand {} >= site_count {}",
-                            i, v, bc.sites.len()
+                            i,
+                            v,
+                            bc.sites.len()
                         ));
                     }
                 }
@@ -283,7 +298,9 @@ pub fn validate_unit(bc: &ByteCode) -> Result<(), String> {
                     if v >= bc.foreach_infos.len() as u64 {
                         return Err(format!(
                             "op#{} foreach info operand {} >= foreach_count {}",
-                            i, v, bc.foreach_infos.len()
+                            i,
+                            v,
+                            bc.foreach_infos.len()
                         ));
                     }
                 }
@@ -510,8 +527,7 @@ fn decode_unit_inner(bytes: &[u8], external_source: Option<&str>) -> Result<Byte
         return Err(format!("unknown header flags 0x{:04x}", flags));
     }
     let kind_b = r.u8()?;
-    let kind = UnitKind::from_u8(kind_b)
-        .ok_or_else(|| format!("invalid unit kind {}", kind_b))?;
+    let kind = UnitKind::from_u8(kind_b).ok_or_else(|| format!("invalid unit kind {}", kind_b))?;
     let reserved = r.u8()?;
     if reserved != 0 {
         return Err("reserved header byte must be zero".to_string());
@@ -655,10 +671,7 @@ fn decode_unit_inner(bytes: &[u8], external_source: Option<&str>) -> Result<Byte
             v => return Err(format!("invalid count_cmd flag {}", v)),
         };
         sites.push(CmdSite {
-            text: SrcSpan {
-                start: ts,
-                end: te,
-            },
+            text: SrcSpan { start: ts, end: te },
             line,
             line_rel,
             line_delta,
@@ -677,8 +690,8 @@ fn decode_unit_inner(bytes: &[u8], external_source: Option<&str>) -> Result<Byte
         for (k, arg) in args.iter().enumerate() {
             fields[k] = read_field(&mut r, arg.kind)?;
         }
-        let op = compose(idx, &fields)
-            .ok_or_else(|| format!("cannot compose opcode id {}", idx))?;
+        let op =
+            compose(idx, &fields).ok_or_else(|| format!("cannot compose opcode id {}", idx))?;
         ops.push(op);
     }
     let mut line_map: Vec<u32> = Vec::new();
@@ -693,15 +706,11 @@ fn decode_unit_inner(bytes: &[u8], external_source: Option<&str>) -> Result<Byte
     }
     let mut const_index: FxMap<Box<str>, u32> = FxMap::default();
     for (i, c) in constants.iter().enumerate() {
-        const_index
-            .entry(Box::from(c.as_str()))
-            .or_insert(i as u32);
+        const_index.entry(Box::from(c.as_str())).or_insert(i as u32);
     }
     let mut local_index: FxMap<Box<str>, u32> = FxMap::default();
     for (i, l) in locals.iter().enumerate() {
-        local_index
-            .entry(Box::from(l.as_str()))
-            .or_insert(i as u32);
+        local_index.entry(Box::from(l.as_str())).or_insert(i as u32);
     }
     let bc = ByteCode {
         constants,
@@ -844,7 +853,10 @@ mod tests {
         bc.cl_locs = Some(Rc::from(vec![10u32]));
         bc.const_cls.push((c_meta, Rc::from(vec![5u32])));
         bc.add_foreach_info(ForeachInfo {
-            groups: vec![vec![VarTarget { slot: Some(0), name_idx: c_n }]],
+            groups: vec![vec![VarTarget {
+                slot: Some(0),
+                name_idx: c_n,
+            }]],
             lmap: false,
             framed: true,
         });
@@ -915,7 +927,10 @@ mod tests {
         let bc = sample_unit();
         let full = encode_unit(&bc).unwrap();
         let ext = encode_unit_external_source(&bc).expect("encode external");
-        assert!(ext.len() < full.len(), "external source must shrink the unit");
+        assert!(
+            ext.len() < full.len(),
+            "external source must shrink the unit"
+        );
         assert!(decode_unit(&ext).is_err(), "external unit requires source");
         let d = decode_unit_with_source(&ext, bc.source.as_ref()).expect("decode external");
         assert_eq!(d.source, bc.source);

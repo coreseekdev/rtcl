@@ -189,10 +189,7 @@ pub unsafe extern "C" fn Tcl_Access(path: *const c_char, mode: c_int) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn Tcl_Concat(
-    argc: TclSize,
-    argv: *const *const c_char,
-) -> *mut c_char {
+pub unsafe extern "C" fn Tcl_Concat(argc: TclSize, argv: *const *const c_char) -> *mut c_char {
     let mut parts: Vec<Vec<u8>> = Vec::new();
     if argc > 0 && !argv.is_null() {
         for i in 0..argc as usize {
@@ -252,10 +249,7 @@ pub unsafe extern "C" fn Tcl_AppendElement(interp: *mut TclInterp, element: *con
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn Tcl_NewByteArrayObj(
-    bytes: *const u8,
-    num_bytes: TclSize,
-) -> *mut TclObj {
+pub unsafe extern "C" fn Tcl_NewByteArrayObj(bytes: *const u8, num_bytes: TclSize) -> *mut TclObj {
     let slice = if bytes.is_null() || num_bytes <= 0 {
         &[][..]
     } else {
@@ -308,10 +302,7 @@ pub unsafe extern "C" fn Tcl_SetByteArrayObj(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn Tcl_SetByteArrayLength(
-    obj: *mut TclObj,
-    num_bytes: TclSize,
-) -> *mut u8 {
+pub unsafe extern "C" fn Tcl_SetByteArrayLength(obj: *mut TclObj, num_bytes: TclSize) -> *mut u8 {
     if obj.is_null() {
         return ptr::null_mut();
     }
@@ -426,10 +417,7 @@ unsafe fn decode_one_char(src: *const c_char) -> (u32, usize) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn TclUtfAtIndex(
-    src: *const c_char,
-    index: TclSize,
-) -> *const c_char {
+pub unsafe extern "C" fn TclUtfAtIndex(src: *const c_char, index: TclSize) -> *const c_char {
     if src.is_null() {
         return ptr::null();
     }
@@ -473,26 +461,17 @@ pub unsafe extern "C" fn Tcl_UtfNext(src: *const c_char) -> *const c_char {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn TclUtfPrev(
-    src: *const c_char,
-    start: *const c_char,
-) -> *const c_char {
+pub unsafe extern "C" fn TclUtfPrev(src: *const c_char, start: *const c_char) -> *const c_char {
     utf_prev_ptr(src, start)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn Tcl_UtfPrev(
-    src: *const c_char,
-    start: *const c_char,
-) -> *const c_char {
+pub unsafe extern "C" fn Tcl_UtfPrev(src: *const c_char, start: *const c_char) -> *const c_char {
     utf_prev_ptr(src, start)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn Tcl_UniCharAtIndex(
-    src: *const c_char,
-    index: TclSize,
-) -> c_int {
+pub unsafe extern "C" fn Tcl_UniCharAtIndex(src: *const c_char, index: TclSize) -> c_int {
     if src.is_null() || index < 0 {
         return -1;
     }
@@ -688,10 +667,7 @@ pub unsafe extern "C" fn Tcl_UtfBackslash(
             b'0'..=b'7' => {
                 let mut val = (c - b'0') as u32;
                 let mut n = 1;
-                while consumed < bytes.len()
-                    && n < 3
-                    && (b'0'..=b'7').contains(&bytes[consumed])
-                {
+                while consumed < bytes.len() && n < 3 && (b'0'..=b'7').contains(&bytes[consumed]) {
                     val = val * 8 + (bytes[consumed] - b'0') as u32;
                     consumed += 1;
                     n += 1;
@@ -887,13 +863,15 @@ pub unsafe extern "C" fn Tcl_UtfToTitle(src: *mut c_char) -> TclSize {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn Tcl_UtfNcmp(
-    s1: *const c_char,
-    s2: *const c_char,
-    n: usize,
-) -> c_int {
+pub unsafe extern "C" fn Tcl_UtfNcmp(s1: *const c_char, s2: *const c_char, n: usize) -> c_int {
     if s1.is_null() || s2.is_null() {
-        return if s1 == s2 { 0 } else if s1.is_null() { -1 } else { 1 };
+        return if s1 == s2 {
+            0
+        } else if s1.is_null() {
+            -1
+        } else {
+            1
+        };
     }
     let mut p1 = s1;
     let mut p2 = s2;
@@ -910,13 +888,15 @@ pub unsafe extern "C" fn Tcl_UtfNcmp(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn Tcl_UtfNcasecmp(
-    s1: *const c_char,
-    s2: *const c_char,
-    n: usize,
-) -> c_int {
+pub unsafe extern "C" fn Tcl_UtfNcasecmp(s1: *const c_char, s2: *const c_char, n: usize) -> c_int {
     if s1.is_null() || s2.is_null() {
-        return if s1 == s2 { 0 } else if s1.is_null() { -1 } else { 1 };
+        return if s1 == s2 {
+            0
+        } else if s1.is_null() {
+            -1
+        } else {
+            1
+        };
     }
     let mut p1 = s1;
     let mut p2 = s2;
@@ -937,20 +917,12 @@ pub unsafe extern "C" fn Tcl_UtfNcasecmp(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn TclUtfNcmp(
-    s1: *const c_char,
-    s2: *const c_char,
-    n: usize,
-) -> c_int {
+pub unsafe extern "C" fn TclUtfNcmp(s1: *const c_char, s2: *const c_char, n: usize) -> c_int {
     Tcl_UtfNcmp(s1, s2, n)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn TclUtfNcasecmp(
-    s1: *const c_char,
-    s2: *const c_char,
-    n: usize,
-) -> c_int {
+pub unsafe extern "C" fn TclUtfNcasecmp(s1: *const c_char, s2: *const c_char, n: usize) -> c_int {
     Tcl_UtfNcasecmp(s1, s2, n)
 }
 
@@ -1000,9 +972,7 @@ pub unsafe extern "C" fn Tcl_UniCharIsControl(ch: c_int) -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_UniCharIsGraph(ch: c_int) -> c_int {
-    c_int::from(uni_char(ch).map_or(false, |c| {
-        !c.is_control() && !c.is_whitespace()
-    }))
+    c_int::from(uni_char(ch).map_or(false, |c| !c.is_control() && !c.is_whitespace()))
 }
 
 #[no_mangle]
@@ -1013,8 +983,7 @@ pub unsafe extern "C" fn Tcl_UniCharIsPrint(ch: c_int) -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_UniCharIsPunct(ch: c_int) -> c_int {
     c_int::from(uni_char(ch).map_or(false, |c| {
-        c.is_ascii_punctuation()
-            || (!c.is_alphanumeric() && !c.is_whitespace() && !c.is_control())
+        c.is_ascii_punctuation() || (!c.is_alphanumeric() && !c.is_whitespace() && !c.is_control())
     }))
 }
 
@@ -1119,7 +1088,8 @@ mod tests {
             assert_eq!(Tcl_PutEnv(bad_assign.as_ptr()), -1);
             std::env::remove_var("RTCL_CAPI_EXTRA_ENV");
 
-            let exe = CString::new(std::env::current_exe().unwrap().to_string_lossy().as_ref()).unwrap();
+            let exe =
+                CString::new(std::env::current_exe().unwrap().to_string_lossy().as_ref()).unwrap();
             assert_eq!(Tcl_Access(exe.as_ptr(), 0), 0);
             let missing = CString::new("/definitely/not/here_rtcl").unwrap();
             assert_eq!(Tcl_Access(missing.as_ptr(), 0), -1);
@@ -1152,7 +1122,10 @@ mod tests {
             Tcl_ResetResult(interp);
             Tcl_AppendElement(interp, b"hello world\0".as_ptr() as *const c_char);
             Tcl_AppendElement(interp, b"tail\0".as_ptr() as *const c_char);
-            assert_eq!(crate::obj_string(Tcl_GetObjResult(interp)), "{hello world} tail");
+            assert_eq!(
+                crate::obj_string(Tcl_GetObjResult(interp)),
+                "{hello world} tail"
+            );
 
             // DString sublist / ToObj.
             let mut ds: TclDString = std::mem::zeroed();
@@ -1185,19 +1158,19 @@ mod tests {
 
             // UTF / UniChar APIs.
             let uni = "αβγ\0".as_bytes();
-            assert_eq!(Tcl_UniCharAtIndex(uni.as_ptr() as *const c_char, 1), 'β' as c_int);
+            assert_eq!(
+                Tcl_UniCharAtIndex(uni.as_ptr() as *const c_char, 1),
+                'β' as c_int
+            );
             let beta_ptr = TclUtfAtIndex(uni.as_ptr() as *const c_char, 1);
             assert_eq!(CStr::from_ptr(beta_ptr).to_str().unwrap(), "βγ");
             let nxt = TclUtfNext(uni.as_ptr() as *const c_char);
-            assert_eq!(Tcl_UtfPrev(TclUtfNext(nxt), uni.as_ptr() as *const c_char), nxt);
             assert_eq!(
-                TclUtfCharComplete(uni.as_ptr() as *const c_char, 1),
-                0
+                Tcl_UtfPrev(TclUtfNext(nxt), uni.as_ptr() as *const c_char),
+                nxt
             );
-            assert_eq!(
-                TclUtfCharComplete(uni.as_ptr() as *const c_char, 2),
-                1
-            );
+            assert_eq!(TclUtfCharComplete(uni.as_ptr() as *const c_char, 1), 0);
+            assert_eq!(TclUtfCharComplete(uni.as_ptr() as *const c_char, 2), 1);
             assert_eq!(Tcl_UniCharToLower('A' as c_int), 'a' as c_int);
             assert_eq!(Tcl_UniCharToUpper('a' as c_int), 'A' as c_int);
             assert_eq!(Tcl_UniCharToTitle('a' as c_int), 'A' as c_int);
@@ -1209,7 +1182,8 @@ mod tests {
             assert_eq!(CStr::from_ptr(up).to_str().unwrap(), "αβ");
             Tcl_DStringFree(&mut ds);
             Tcl_DStringInit(&mut ds);
-            let back = Tcl_UtfToUniCharDString("αβγ\0".as_bytes().as_ptr() as *const c_char, -1, &mut ds);
+            let back =
+                Tcl_UtfToUniCharDString("αβγ\0".as_bytes().as_ptr() as *const c_char, -1, &mut ds);
             assert!(!back.is_null());
             assert_eq!(*back.add(0), 0x3b1 as c_int);
             assert_eq!(*back.add(2), 0x3b3 as c_int);
@@ -1226,13 +1200,28 @@ mod tests {
             let mut ubuf = *b"aBc\0\0\0\0\0\0\0\0\0";
             let ulen = Tcl_UtfToUpper(ubuf.as_mut_ptr() as *mut c_char);
             assert_eq!(ulen, 3);
-            assert_eq!(unsafe { CStr::from_ptr(ubuf.as_ptr() as *const c_char) }.to_str().unwrap(), "ABC");
+            assert_eq!(
+                unsafe { CStr::from_ptr(ubuf.as_ptr() as *const c_char) }
+                    .to_str()
+                    .unwrap(),
+                "ABC"
+            );
             let mut lbuf = *b"aBc\0\0\0\0\0\0\0\0\0";
             Tcl_UtfToLower(lbuf.as_mut_ptr() as *mut c_char);
-            assert_eq!(unsafe { CStr::from_ptr(lbuf.as_ptr() as *const c_char) }.to_str().unwrap(), "abc");
+            assert_eq!(
+                unsafe { CStr::from_ptr(lbuf.as_ptr() as *const c_char) }
+                    .to_str()
+                    .unwrap(),
+                "abc"
+            );
             let mut tbuf = *b"aBc\0\0\0\0\0\0\0\0\0";
             Tcl_UtfToTitle(tbuf.as_mut_ptr() as *mut c_char);
-            assert_eq!(unsafe { CStr::from_ptr(tbuf.as_ptr() as *const c_char) }.to_str().unwrap(), "Abc");
+            assert_eq!(
+                unsafe { CStr::from_ptr(tbuf.as_ptr() as *const c_char) }
+                    .to_str()
+                    .unwrap(),
+                "Abc"
+            );
 
             assert_eq!(
                 Tcl_UtfNcmp(
@@ -1260,7 +1249,11 @@ mod tests {
 
             let mut read: c_int = 0;
             let mut out = [0i8; 8];
-            let n = Tcl_UtfBackslash(b"\\nX\0".as_ptr() as *const c_char, &mut read, out.as_mut_ptr());
+            let n = Tcl_UtfBackslash(
+                b"\\nX\0".as_ptr() as *const c_char,
+                &mut read,
+                out.as_mut_ptr(),
+            );
             assert_eq!(n, 1);
             assert_eq!(read, 2);
             assert_eq!(out[0] as u8, b'\n');

@@ -3083,10 +3083,18 @@ pub fn cmd_disassemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .map_err(|e| Error::syntax(e.to_string(), 0, 0))?;
     // BYTECODE-SPEC P1: disassemble consumes the canonical unit encoding
     // (encode -> validate/decode), the same v1 format as caches/AOT/JIT.
-    let bytes = rtcl_ir::encode_unit(&code)
-        .map_err(|e| Error::runtime(format!("bytecode encode failed: {e}"), crate::error::ErrorCode::Generic))?;
-    let code = rtcl_ir::decode_unit(&bytes)
-        .map_err(|e| Error::runtime(format!("bytecode decode failed: {e}"), crate::error::ErrorCode::Generic))?;
+    let bytes = rtcl_ir::encode_unit(&code).map_err(|e| {
+        Error::runtime(
+            format!("bytecode encode failed: {e}"),
+            crate::error::ErrorCode::Generic,
+        )
+    })?;
+    let code = rtcl_ir::decode_unit(&bytes).map_err(|e| {
+        Error::runtime(
+            format!("bytecode decode failed: {e}"),
+            crate::error::ErrorCode::Generic,
+        )
+    })?;
     #[cfg(feature = "diagnostic-hooks")]
     super::super::vm_exec::emit_disassemble_records(&code);
     Ok(Value::from_str(&code.to_string()))
@@ -3203,8 +3211,8 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ));
                 }
                 // push stores the literal word's VALUE (no substitutions).
-                let v = assemble_word_value(&cmd.words[1])
-                    .ok_or_else(|| assemble_nosubst(interp))?;
+                let v =
+                    assemble_word_value(&cmd.words[1]).ok_or_else(|| assemble_nosubst(interp))?;
                 raw.push(RawAsmIns::Push(v));
             }
             "pop" => raw.push(RawAsmIns::Pop),
@@ -3462,19 +3470,23 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             AsmIns::Jump(t) => rtcl_parser::OpCode::Jump(*t as u32),
             AsmIns::BeginCatch(t) => rtcl_parser::OpCode::CatchStart(*t as u32),
             AsmIns::EndCatch => rtcl_parser::OpCode::CatchEnd,
-            AsmIns::Invoke(n) => rtcl_parser::OpCode::DynCall {
-                argc: *n as u32,
-            },
+            AsmIns::Invoke(n) => rtcl_parser::OpCode::DynCall { argc: *n as u32 },
         };
         bc.emit(op, 1);
     }
     bc.emit(rtcl_parser::OpCode::CheckStack, 1);
-    let bytes = rtcl_ir::encode_unit(&bc)
-        .map_err(|e| Error::runtime(format!("bytecode encode failed: {e}"), crate::error::ErrorCode::Generic))?;
-    let unit = std::rc::Rc::new(
-        rtcl_ir::decode_unit(&bytes)
-            .map_err(|e| Error::runtime(format!("bytecode decode failed: {e}"), crate::error::ErrorCode::Generic))?,
-    );
+    let bytes = rtcl_ir::encode_unit(&bc).map_err(|e| {
+        Error::runtime(
+            format!("bytecode encode failed: {e}"),
+            crate::error::ErrorCode::Generic,
+        )
+    })?;
+    let unit = std::rc::Rc::new(rtcl_ir::decode_unit(&bytes).map_err(|e| {
+        Error::runtime(
+            format!("bytecode decode failed: {e}"),
+            crate::error::ErrorCode::Generic,
+        )
+    })?);
     match crate::interp::vm_exec::exec_bytecode(interp, &unit) {
         Ok(v) => Ok(v),
         Err(e) => {

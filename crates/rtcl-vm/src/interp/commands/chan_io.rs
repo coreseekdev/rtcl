@@ -149,10 +149,7 @@ pub fn not_opened(interp: &mut Interp, id: &str, reading: bool) -> Error {
 /// Resolve an option/method/subcommand name against `table` using Tcl's
 /// unique-prefix matching (exact matches win). `Err(())` = unknown or
 /// ambiguous.
-pub fn resolve_prefix(
-    table: &[&'static str],
-    s: &str,
-) -> std::result::Result<&'static str, ()> {
+pub fn resolve_prefix(table: &[&'static str], s: &str) -> std::result::Result<&'static str, ()> {
     for t in table {
         if *t == s {
             return Ok(t);
@@ -3018,12 +3015,7 @@ fn reflected_watch_invoke(interp: &mut Interp, prefix: &[String], handle: &str, 
 /// →非空 = 同向替换（保位、无 watch）。掩码变化即回灌 `watch`。
 /// `old_mask` = 变更前快照（[`reflected_interest_mask`]）。
 #[cfg(feature = "io")]
-pub fn reflected_event_registered(
-    interp: &mut Interp,
-    chan_id: &str,
-    direction: u8,
-    old_mask: u8,
-) {
+pub fn reflected_event_registered(interp: &mut Interp, chan_id: &str, direction: u8, old_mask: u8) {
     if !interp.reflected.contains_key(chan_id) {
         return;
     }
@@ -4964,10 +4956,7 @@ pub fn copy_busy_error(interp: &mut Interp, id: &str, reading: bool) -> Error {
 /// 处理器）即静默跳过；入队→分派间隙的关闭由分派单点复核（在席
 /// 检查）。
 #[cfg(feature = "net")]
-pub fn pump_channel_events(
-    interp: &mut Interp,
-    mut errors: Option<&mut Vec<String>>,
-) -> usize {
+pub fn pump_channel_events(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> usize {
     let mut fired = fire_own_channel_events(interp, errors.as_deref_mut());
     // X13：子树（tcl notifier 进程级——update/vwait 泵全树；in-flight
     // 子 interp 的槽位为 None，flatten 自然跳过）。
@@ -5971,11 +5960,7 @@ fn transform_flush_pending_write(interp: &mut Interp, chan_id: &str) -> Result<(
 /// Buffer output for a transform channel (`puts`).  Mirrors the top
 /// channel's output buffer; flushing happens on buffer-full / explicit
 /// flush / close / seek.  Returns false when there is no transform.
-pub fn transform_buffer_write(
-    interp: &mut Interp,
-    chan_id: &str,
-    text: &str,
-) -> Result<bool> {
+pub fn transform_buffer_write(interp: &mut Interp, chan_id: &str, text: &str) -> Result<bool> {
     let Some(t) = interp.transforms.get(chan_id).cloned() else {
         return Ok(false);
     };
@@ -6542,11 +6527,7 @@ pub fn reflected_write(
 
 /// Write through a channel transform's `write` handler, if it has one.
 #[allow(dead_code)]
-pub fn transform_write(
-    interp: &mut Interp,
-    chan_id: &str,
-    data: &str,
-) -> Result<Option<String>> {
+pub fn transform_write(interp: &mut Interp, chan_id: &str, data: &str) -> Result<Option<String>> {
     let Some(t) = interp.transforms.get(chan_id).cloned() else {
         return Ok(None);
     };

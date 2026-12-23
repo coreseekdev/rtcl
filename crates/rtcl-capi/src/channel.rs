@@ -5,9 +5,7 @@
 //! 状态仍归解释器的通道表。自定义 `Tcl_ChannelType` 实装（CreateChannel /
 //! GetChannelType）不在本子集内，对应槽保持 null（不伪造）。
 
-use crate::{
-    inner_key, tcl_interp_from_ptr, TclDString, TclInterp, TclObj, TCL_ERROR, TCL_OK,
-};
+use crate::{inner_key, tcl_interp_from_ptr, TclDString, TclInterp, TclObj, TCL_ERROR, TCL_OK};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -70,12 +68,7 @@ unsafe fn eval_words(interp: *mut TclInterp, words: &[&[u8]]) -> (c_int, String)
         .iter()
         .map(|w| crate::Tcl_NewStringObj(w.as_ptr() as *const c_char, w.len() as crate::TclSize))
         .collect();
-    let rc = crate::Tcl_EvalObjv(
-        interp,
-        objs.len() as crate::TclSize,
-        objs.as_mut_ptr(),
-        0,
-    );
+    let rc = crate::Tcl_EvalObjv(interp, objs.len() as crate::TclSize, objs.as_mut_ptr(), 0);
     let out = result_obj_string(interp).unwrap_or_default();
     for o in objs {
         crate::Tcl_DecrRefCount(o);
@@ -212,7 +205,11 @@ pub unsafe extern "C" fn Tcl_GetChannel(
         return ptr::null_mut();
     }
     let mode = special_mode(raw);
-    let mode = if mode != 0 { mode } else { cached_mode(interp, raw) };
+    let mode = if mode != 0 {
+        mode
+    } else {
+        cached_mode(interp, raw)
+    };
     if !mode_ptr.is_null() {
         *mode_ptr = mode;
     }
@@ -273,7 +270,11 @@ pub unsafe extern "C" fn Tcl_CloseEx(
     run_close_handlers(chan);
     let key = inner_key(interp);
     let ns = String::from_utf8_lossy(name).into_owned();
-    let removed = CH_CACHE.with(|m| m.try_borrow_mut().ok().and_then(|mut m| m.remove(&(key, ns))));
+    let removed = CH_CACHE.with(|m| {
+        m.try_borrow_mut()
+            .ok()
+            .and_then(|mut m| m.remove(&(key, ns)))
+    });
     if let Some(p) = removed {
         if p == chan {
             drop(Box::from_raw(chan));
@@ -368,7 +369,11 @@ pub unsafe extern "C" fn Tcl_Gets(chan: *mut TclChannel, ds: *mut TclDString) ->
     if rc != TCL_OK || ds.is_null() {
         return -1;
     }
-    crate::Tcl_DStringAppend(ds, line.as_ptr() as *const c_char, line.len() as crate::TclSize);
+    crate::Tcl_DStringAppend(
+        ds,
+        line.as_ptr() as *const c_char,
+        line.len() as crate::TclSize,
+    );
     line.len() as crate::TclSize
 }
 
@@ -470,7 +475,6 @@ pub unsafe extern "C" fn Tcl_GetChannelOption(
     TCL_OK
 }
 
-
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_InputBuffered(chan: *mut TclChannel) -> c_int {
     let (Some(interp), Some(name)) = (chan_interp(chan), chan_name(chan)) else {
@@ -478,7 +482,12 @@ pub unsafe extern "C" fn Tcl_InputBuffered(chan: *mut TclChannel) -> c_int {
     };
     let (rc, v) = eval_words(
         interp,
-        &[b"chan".as_ref(), b"pending".as_ref(), b"input".as_ref(), name],
+        &[
+            b"chan".as_ref(),
+            b"pending".as_ref(),
+            b"input".as_ref(),
+            name,
+        ],
     );
     if rc != TCL_OK {
         return 0;
@@ -495,7 +504,11 @@ pub unsafe extern "C" fn Tcl_InputBlocked(chan: *mut TclChannel) -> c_int {
     if rc != TCL_OK {
         return 0;
     }
-    if v.trim() == "1" { 1 } else { 0 }
+    if v.trim() == "1" {
+        1
+    } else {
+        0
+    }
 }
 
 #[no_mangle]
@@ -554,7 +567,11 @@ pub unsafe extern "C" fn Tcl_UnregisterChannel(
     };
     let key = inner_key(interp);
     let ns = String::from_utf8_lossy(name).into_owned();
-    let removed = CH_CACHE.with(|m| m.try_borrow_mut().ok().and_then(|mut m| m.remove(&(key, ns))));
+    let removed = CH_CACHE.with(|m| {
+        m.try_borrow_mut()
+            .ok()
+            .and_then(|mut m| m.remove(&(key, ns)))
+    });
     match removed {
         Some(p) if p == chan => {
             let rc = eval_words_rc(interp, &[b"close".as_ref(), name]);
@@ -652,7 +669,10 @@ mod tests {
                 0o644,
             );
             assert!(!ch.is_null());
-            assert_eq!(Tcl_Write(ch, b"hello\nworld".as_ptr() as *const c_char, 11), 11);
+            assert_eq!(
+                Tcl_Write(ch, b"hello\nworld".as_ptr() as *const c_char, 11),
+                11
+            );
             assert_eq!(Tcl_Flush(ch), TCL_OK);
             assert_eq!(Tcl_Seek(ch, 0, 0), 0);
             let mut buf = [0u8; 8];
@@ -720,11 +740,7 @@ mod tests_extra {
             assert_eq!(Tcl_InputBlocked(ch), 0);
             Tcl_RegisterChannel(interp, ch);
             let mut mode = 0;
-            let got = Tcl_GetChannel(
-                interp,
-                Tcl_GetChannelName(ch) as *const c_char,
-                &mut mode,
-            );
+            let got = Tcl_GetChannel(interp, Tcl_GetChannelName(ch) as *const c_char, &mut mode);
             assert_eq!(got, ch, "register must preserve handle identity");
             assert_eq!(Tcl_UnregisterChannel(interp, ch), TCL_OK);
             let _ = std::fs::remove_file("/tmp/rtcl_capi_chan_extra.txt");
@@ -738,8 +754,7 @@ mod tests_extra {
 pub type TclCloseProc = Option<unsafe extern "C" fn(*mut c_void)>;
 
 pub type DriverBlockMode = Option<unsafe extern "C" fn(*mut c_void, c_int) -> c_int>;
-pub type DriverClose2 =
-    Option<unsafe extern "C" fn(*mut c_void, *mut TclInterp, c_int) -> c_int>;
+pub type DriverClose2 = Option<unsafe extern "C" fn(*mut c_void, *mut TclInterp, c_int) -> c_int>;
 pub type DriverInput =
     Option<unsafe extern "C" fn(*mut c_void, *mut c_char, c_int, *mut c_int) -> c_int>;
 pub type DriverOutput =
@@ -751,11 +766,11 @@ pub type DriverGetOption = Option<
     unsafe extern "C" fn(*mut c_void, *mut TclInterp, *const c_char, *mut TclDString) -> c_int,
 >;
 pub type DriverWatch = Option<unsafe extern "C" fn(*mut c_void, c_int)>;
-pub type DriverGetHandle = Option<unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_void) -> c_int>;
+pub type DriverGetHandle =
+    Option<unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_void) -> c_int>;
 pub type DriverFlush = Option<unsafe extern "C" fn(*mut c_void) -> c_int>;
 pub type DriverHandler = Option<unsafe extern "C" fn(*mut c_void, c_int) -> c_int>;
-pub type DriverWideSeek =
-    Option<unsafe extern "C" fn(*mut c_void, i64, c_int, *mut c_int) -> i64>;
+pub type DriverWideSeek = Option<unsafe extern "C" fn(*mut c_void, i64, c_int, *mut c_int) -> i64>;
 pub type DriverThreadAction = Option<unsafe extern "C" fn(*mut c_void, c_int)>;
 pub type DriverTruncate = Option<unsafe extern "C" fn(*mut c_void, i64) -> c_int>;
 
@@ -802,7 +817,10 @@ impl CChannel {
 
     unsafe fn input(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let Some(f) = (*self.ty).input_proc else {
-            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no input"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "no input",
+            ));
         };
         let mut ec: c_int = 0;
         let n = f(
@@ -882,7 +900,10 @@ impl rtcl_core::rtcl_vm::channel::Channel for CChannel {
 
     fn write_bytes(&mut self, data: &[u8]) -> std::io::Result<usize> {
         let Some(f) = (unsafe { (*self.ty).output_proc }) else {
-            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no output"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "no output",
+            ));
         };
         let mut written = 0;
         while written < data.len() {
@@ -913,7 +934,10 @@ impl rtcl_core::rtcl_vm::channel::Channel for CChannel {
                 if rc == 0 {
                     Ok(())
                 } else {
-                    Err(std::io::Error::new(std::io::ErrorKind::Other, "flush failed"))
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        "flush failed",
+                    ))
                 }
             }
             None => Ok(()),
@@ -922,7 +946,10 @@ impl rtcl_core::rtcl_vm::channel::Channel for CChannel {
 
     fn seek(&mut self, whence: std::io::SeekFrom) -> std::io::Result<u64> {
         let Some(f) = (unsafe { (*self.ty).wide_seek_proc }) else {
-            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no seek"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "no seek",
+            ));
         };
         let (offset, mode) = match whence {
             std::io::SeekFrom::Start(o) => (o as i64, 0),
@@ -940,7 +967,10 @@ impl rtcl_core::rtcl_vm::channel::Channel for CChannel {
 
     fn tell(&mut self) -> std::io::Result<u64> {
         let Some(f) = (unsafe { (*self.ty).wide_seek_proc }) else {
-            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no tell"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "no tell",
+            ));
         };
         let mut ec: c_int = 0;
         let r = unsafe { f(self.instance, 0, 1, &mut ec) };
@@ -959,7 +989,10 @@ impl rtcl_core::rtcl_vm::channel::Channel for CChannel {
         if let Some(f) = unsafe { (*self.ty).close2_proc } {
             let rc = unsafe { f(self.instance, std::ptr::null_mut(), 0) };
             if rc != 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::Other, "close failed"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "close failed",
+                ));
             }
         }
         Ok(())
@@ -977,7 +1010,6 @@ impl rtcl_core::rtcl_vm::channel::Channel for CChannel {
         "tclchannel"
     }
 }
-
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_CreateCloseHandler(
@@ -1119,7 +1151,12 @@ mod tests_custom {
         closed: bool,
     }
 
-    unsafe extern "C" fn m_read(inst: *mut c_void, buf: *mut c_char, n: c_int, ec: *mut c_int) -> c_int {
+    unsafe extern "C" fn m_read(
+        inst: *mut c_void,
+        buf: *mut c_char,
+        n: c_int,
+        ec: *mut c_int,
+    ) -> c_int {
         let m = &mut *(inst as *mut Mem);
         if m.pos >= m.buf.len() {
             *ec = 0;
@@ -1130,7 +1167,12 @@ mod tests_custom {
         m.pos += k;
         k as c_int
     }
-    unsafe extern "C" fn m_write(inst: *mut c_void, buf: *const c_char, n: c_int, _ec: *mut c_int) -> c_int {
+    unsafe extern "C" fn m_write(
+        inst: *mut c_void,
+        buf: *const c_char,
+        n: c_int,
+        _ec: *mut c_int,
+    ) -> c_int {
         let m = &mut *(inst as *mut Mem);
         let s = std::slice::from_raw_parts(buf as *const u8, n.max(0) as usize);
         m.buf.extend_from_slice(s);
@@ -1186,7 +1228,11 @@ mod tests_custom {
             thread_action_proc: None,
             truncate_proc: None,
         };
-        let mut mem = Mem { buf: Vec::new(), pos: 0, closed: false };
+        let mut mem = Mem {
+            buf: Vec::new(),
+            pos: 0,
+            closed: false,
+        };
         unsafe {
             let interp = crate::Tcl_CreateInterp();
             let ch = Tcl_CreateChannel(
@@ -1197,8 +1243,14 @@ mod tests_custom {
             );
             assert!(!ch.is_null());
             assert!(std::ptr::eq(Tcl_GetChannelType(ch), &mut ty));
-            assert!(std::ptr::eq(Tcl_GetChannelInstanceData(ch), &mut mem as *mut Mem as *mut c_void));
-            assert_eq!(CStr::from_ptr(Tcl_ChannelName(&mut ty)).to_bytes(), b"memchan");
+            assert!(std::ptr::eq(
+                Tcl_GetChannelInstanceData(ch),
+                &mut mem as *mut Mem as *mut c_void
+            ));
+            assert_eq!(
+                CStr::from_ptr(Tcl_ChannelName(&mut ty)).to_bytes(),
+                b"memchan"
+            );
             assert_eq!(Tcl_Write(ch, b"abc".as_ptr() as *const c_char, 3), 3);
             assert_eq!(Tcl_Seek(ch, 0, 0), 0);
             let mut b = [0u8; 4];
@@ -1207,7 +1259,10 @@ mod tests_custom {
             Tcl_CreateCloseHandler(ch, Some(on_close), std::ptr::null_mut());
             assert_eq!(Tcl_CloseEx(interp, ch, 0), TCL_OK);
             assert!(mem.closed);
-            assert_eq!(CLOSE_HANDLER_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(
+                CLOSE_HANDLER_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+                1
+            );
             crate::Tcl_DeleteInterp(interp);
         }
     }

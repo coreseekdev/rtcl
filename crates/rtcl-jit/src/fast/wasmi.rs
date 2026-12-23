@@ -152,7 +152,9 @@ fn setup_fast_slot_store<C: wasmi::AsContextMut<Data = FastHost>>(
     }
     let engine0 = store.as_context().data().engine.clone();
     let wmodule = FAST_MODULES.with(|m| {
-        let Ok(mut m) = m.try_borrow_mut() else { return None };
+        let Ok(mut m) = m.try_borrow_mut() else {
+            return None;
+        };
         if let Some(w) = m.get(&pool_key) {
             return Some(w.clone());
         }

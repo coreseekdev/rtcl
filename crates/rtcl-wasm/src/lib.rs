@@ -37,9 +37,9 @@ rtcl_jit::export_wasm_abi!();
 #[cfg(not(target_os = "wasi"))]
 mod clock;
 #[cfg(not(target_os = "wasi"))]
-mod fs_bridge;
-#[cfg(not(target_os = "wasi"))]
 pub mod dynmod_abi;
+#[cfg(not(target_os = "wasi"))]
+mod fs_bridge;
 #[cfg(not(target_os = "wasi"))]
 pub mod jit_abi;
 #[cfg(not(target_os = "wasi"))]
@@ -142,11 +142,7 @@ mod rtcl_handle {
             interp.hide_command(&internal);
             commands.push((
                 full_name,
-                vec![
-                    "_js_dispatch".to_string(),
-                    interp_id.to_string(),
-                    internal,
-                ],
+                vec!["_js_dispatch".to_string(), interp_id.to_string(), internal],
             ));
         }
         interp.register_runtime_module(RuntimeModuleCommands {
@@ -310,9 +306,7 @@ mod rtcl_handle {
         #[wasm_bindgen(js_name = unregisterRuntimeModule)]
         pub fn unregister_runtime_module(&mut self, name: &str) -> Result<bool, JsValue> {
             reject_reentrant("unregistration")?;
-            let bare = name
-                .trim_start_matches("::")
-                .trim_end_matches(".wasm");
+            let bare = name.trim_start_matches("::").trim_end_matches(".wasm");
             // Free ALL internal JS callbacks the declaration carries —
             // registration creates them eagerly, so a never-loaded (or
             // already-unloaded) declaration holds its closures in the
@@ -453,7 +447,11 @@ mod rtcl_handle {
             let pages = rtcl_memory_pages();
             let bytes = f64::from(pages) * 65536.0;
             let obj = js_sys::Object::new();
-            set_js_field(&obj, "abiVersion", JsValue::from_f64(f64::from(RTCL_ABI_VERSION)))?;
+            set_js_field(
+                &obj,
+                "abiVersion",
+                JsValue::from_f64(f64::from(RTCL_ABI_VERSION)),
+            )?;
             set_js_field(&obj, "cmdCount", JsValue::from_f64(regs.cmd_count as f64))?;
             set_js_field(&obj, "stepBudget", opt_u64_js(regs.step_budget))?;
             set_js_field(&obj, "stepsUsed", JsValue::from_f64(regs.steps_used as f64))?;
@@ -489,16 +487,8 @@ mod rtcl_handle {
                 "tclLimitExceeded",
                 JsValue::from_f64(f64::from(regs.tcl_limit_exceeded)),
             )?;
-            set_js_field(
-                &obj,
-                "tclCommandLimit",
-                opt_u64_js(regs.tcl_command_limit),
-            )?;
-            set_js_field(
-                &obj,
-                "tclTimeLimitMs",
-                opt_u64_js(regs.tcl_time_limit_ms),
-            )?;
+            set_js_field(&obj, "tclCommandLimit", opt_u64_js(regs.tcl_command_limit))?;
+            set_js_field(&obj, "tclTimeLimitMs", opt_u64_js(regs.tcl_time_limit_ms))?;
             set_js_field(&obj, "memoryPages", JsValue::from_f64(f64::from(pages)))?;
             set_js_field(&obj, "memoryBytes", JsValue::from_f64(bytes))?;
             set_js_field(
@@ -737,8 +727,8 @@ mod rtcl_handle {
         // 默认 on 的开关即此注册。
         js_string::ensure_backing().map_err(|e| JsValue::from_str(&e))?;
         let _ = load_layers;
-        let mut interp = Interp::new_with_options(options)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let mut interp =
+            Interp::new_with_options(options).map_err(|e| JsValue::from_str(&e.to_string()))?;
         // Embedded Tcl command layers are ByteCodeUnit runtime modules:
         // definitions registered here, loaded dynamically by host/Tcl.
         interp.register_builtin_bytecode_modules();
@@ -782,10 +772,9 @@ mod rtcl_handle {
         #[cfg(feature = "std-track")]
         if load_layers {
             for module in ["ui", "http", "log", "rules"] {
-                handle
-                    .interp
-                    .load_runtime_module(module)
-                    .map_err(|e| JsValue::from_str(&format!("{module} module failed to load: {e}")))?;
+                handle.interp.load_runtime_module(module).map_err(|e| {
+                    JsValue::from_str(&format!("{module} module failed to load: {e}"))
+                })?;
             }
         }
         Ok(handle)
@@ -922,7 +911,10 @@ mod native_tests {
         let interp = handle.interp();
         assert!(!interp.runtime_module_loaded("oo"));
         assert_eq!(
-            interp.eval("namespace exists ::oo").expect("eval").to_string(),
+            interp
+                .eval("namespace exists ::oo")
+                .expect("eval")
+                .to_string(),
             "0"
         );
         assert!(interp.load_runtime_module("oo").expect("load oo"));
@@ -936,7 +928,10 @@ mod native_tests {
         );
         assert!(interp.unload_runtime_module("oo").expect("unload oo"));
         assert_eq!(
-            interp.eval("namespace exists ::oo").expect("eval").to_string(),
+            interp
+                .eval("namespace exists ::oo")
+                .expect("eval")
+                .to_string(),
             "0"
         );
         // First `oo::*` dispatch autoloads the registered module.
@@ -964,9 +959,7 @@ mod native_tests {
             handle.interp().eval(script).expect("eval").to_string(),
             "raw $x [bad] {"
         );
-        handle
-            .set_raw_strings(false)
-            .expect("disable raw strings");
+        handle.set_raw_strings(false).expect("disable raw strings");
         assert!(handle.interp().eval(script).is_err());
     }
 }

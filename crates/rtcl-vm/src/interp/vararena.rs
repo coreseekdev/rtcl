@@ -75,9 +75,7 @@ pub fn key_bytes(k: &SlotKey) -> &str {
     match k {
         // `Small` 只在 `key_from*` 里由 `&str`/`String` 的字节复制而来，
         // 始终是合法 UTF-8；安全校验替代 unchecked。
-        SlotKey::Small { len, buf } => {
-            core::str::from_utf8(&buf[..*len as usize]).unwrap_or("")
-        }
+        SlotKey::Small { len, buf } => core::str::from_utf8(&buf[..*len as usize]).unwrap_or(""),
         SlotKey::Boxed(v) => v.as_materialized_str(),
     }
 }
@@ -534,11 +532,7 @@ impl VarTable {
     /// 站点级写提示（同 [`Self::host_for_read_site`] 的复核，经槽下标取
     /// 可变引用）。
     #[inline]
-    pub fn host_for_write_site(
-        &mut self,
-        key: &str,
-        cell: &Cell<(u32, u32)>,
-    ) -> Option<&mut Var> {
+    pub fn host_for_write_site(&mut self, key: &str, cell: &Cell<(u32, u32)>) -> Option<&mut Var> {
         if let Some(slot) = self.hint_hit(key, cell.get()) {
             return self.slots[slot as usize].var.as_mut();
         }

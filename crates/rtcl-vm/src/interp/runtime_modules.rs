@@ -1168,6 +1168,55 @@ impl Interp {
         Some(crate::interp::vm_exec::exec_bytecode(self, &unit))
     }
 
+    /// Execute a module bytecode unit with input registers: the current
+    /// command arguments and namespace.  Modules read them through the
+    /// reserved globals `::rtcl_module_args` / `::rtcl_module_ns`; the
+    /// previous values are restored on success and on error.
+    pub fn eval_module_bytecode_unit_with_args(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        namespace: &str,
+    ) -> Option<Result<Value>> {
+        let unit = self.runtime_modules.bytecode_unit(name)?;
+        const ARGS_REG: &str = "::rtcl_module_args";
+        const NS_REG: &str = "::rtcl_module_ns";
+        let previous_args = self.get_var(ARGS_REG).ok().cloned();
+        let previous_ns = self.get_var(NS_REG).ok().cloned();
+        if let Err(e) = self.set_var(ARGS_REG, Value::from_list(args)) {
+            return Some(Err(e));
+        }
+        if let Err(e) = self.set_var(NS_REG, Value::from_str(namespace)) {
+            match previous_args {
+                Some(v) => {
+                    let _ = self.set_var(ARGS_REG, v);
+                }
+                None => {
+                    let _ = self.unset_var(ARGS_REG);
+                }
+            }
+            return Some(Err(e));
+        }
+        let out = crate::interp::vm_exec::exec_bytecode(self, &unit);
+        match previous_args {
+            Some(v) => {
+                let _ = self.set_var(ARGS_REG, v);
+            }
+            None => {
+                let _ = self.unset_var(ARGS_REG);
+            }
+        }
+        match previous_ns {
+            Some(v) => {
+                let _ = self.set_var(NS_REG, v);
+            }
+            None => {
+                let _ = self.unset_var(NS_REG);
+            }
+        }
+        Some(out)
+    }
+
     /// Register a module-owned read-only lookup table (owner = loading module).
     pub fn register_module_table(
         &mut self,

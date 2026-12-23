@@ -190,8 +190,12 @@ pub fn family_target_override(fam: &str, sub: &str) -> Option<String> {
     None
 }
 pub fn family_target_override_interp(interp: &mut Interp, fam: &str, sub: &str) -> Option<String> {
-    if let Some(target) = interp.module_table_value(SVC_FAMILY_TARGET_OVERRIDE, fam, sub) {
-        return Some(target);
+    if let Some(result) = interp.eval_module_bytecode_unit_with_args(
+        SVC_FAMILY_TARGET_OVERRIDE,
+        &[Value::from_str(fam), Value::from_str(sub)],
+        "::",
+    ) {
+        return tagged_string_result(result.ok()?);
     }
     if !interp.has_dynamic_service(SVC_FAMILY_TARGET_OVERRIDE) {
         return None;

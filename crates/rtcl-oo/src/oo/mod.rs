@@ -814,19 +814,16 @@ mod tests {
             .module_bytecode_unit("ext.info.subcommands")
             .is_some());
         assert!(!interp.has_dynamic_service("ext.info.subcommands"));
-        assert_eq!(
-            interp
-                .module_table_value("ext.ensemble.target_override", "info", "class")
-                .as_deref(),
-            Some("::oo::InfoClass")
-        );
+        assert!(interp
+            .module_bytecode_unit("ext.ensemble.target_override")
+            .is_some());
         assert!(interp.unload_runtime_module("oo").unwrap());
         assert!(interp.module_bytecode_unit("oo.bootstrap").is_none());
         assert!(interp
             .module_bytecode_unit("ext.info.subcommands")
             .is_none());
         assert!(interp
-            .module_table_value("ext.ensemble.target_override", "info", "class")
+            .module_bytecode_unit("ext.ensemble.target_override")
             .is_none());
         assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
@@ -1500,16 +1497,24 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             Ok(Value::from_list(&names))
         }),
     );
-    let mut family_targets = std::collections::BTreeMap::new();
-    family_targets.insert(
-        ("info".to_string(), "object".to_string()),
-        "::oo::InfoObject".to_string(),
+    let family_targets_source = r#"
+        set fam [lindex $::rtcl_module_args 0]
+        set sub [lindex $::rtcl_module_args 1]
+        if {$fam eq "info" && $sub eq "object"} {
+            list 1 ::oo::InfoObject
+        } elseif {$fam eq "info" && $sub eq "class"} {
+            list 1 ::oo::InfoClass
+        } else {
+            list 0
+        }
+    "#;
+    let mut family_targets =
+        rtcl_parser::Compiler::compile_script(family_targets_source).map_err(|e| e.to_string())?;
+    family_targets.source = std::rc::Rc::from(family_targets_source);
+    interp.register_module_bytecode_unit(
+        "ext.ensemble.target_override",
+        std::rc::Rc::new(family_targets),
     );
-    family_targets.insert(
-        ("info".to_string(), "class".to_string()),
-        "::oo::InfoClass".to_string(),
-    );
-    interp.register_module_table("ext.ensemble.target_override", family_targets);
     let info_subcommands_source = "list object class";
     let mut info_subcommands = rtcl_parser::Compiler::compile_script(info_subcommands_source)
         .map_err(|e| e.to_string())?;

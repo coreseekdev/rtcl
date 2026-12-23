@@ -489,6 +489,11 @@ pub fn cmd_info_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     crate::interp::commands::misc::cmd_info(interp, args)
 }
 pub fn info_subcommands(interp: &mut Interp) -> Option<Vec<String>> {
+    if let Some(result) = interp.eval_module_bytecode_unit(SVC_INFO_SUBCOMMANDS) {
+        let v = result.ok()?;
+        let elems = v.as_list()?;
+        return Some(elems.iter().map(|x| x.as_str().to_string()).collect());
+    }
     if !interp.has_dynamic_service(SVC_INFO_SUBCOMMANDS) {
         return None;
     }

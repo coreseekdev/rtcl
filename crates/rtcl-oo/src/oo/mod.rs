@@ -810,8 +810,15 @@ mod tests {
         assert!(interp.has_dynamic_query_service("ext.virtual.local"));
         assert!(interp.virtual_command("oo.my").is_some());
         assert!(interp.module_bytecode_unit("oo.bootstrap").is_some());
+        assert!(interp
+            .module_bytecode_unit("ext.info.subcommands")
+            .is_some());
+        assert!(!interp.has_dynamic_service("ext.info.subcommands"));
         assert!(interp.unload_runtime_module("oo").unwrap());
         assert!(interp.module_bytecode_unit("oo.bootstrap").is_none());
+        assert!(interp
+            .module_bytecode_unit("ext.info.subcommands")
+            .is_none());
         assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
         assert!(interp.virtual_command("oo.my").is_none());
@@ -1317,9 +1324,6 @@ fn h_bytecode_member_body(
 fn h_bytecode_ctor_dtor_body(interp: &Interp, key: &str, ctor: bool) -> Option<String> {
     bytecode_ctor_dtor_body(interp, key, ctor)
 }
-fn h_info_subcommands(_interp: &Interp) -> Vec<&'static str> {
-    vec!["object", "class"]
-}
 fn h_info_entry(interp: &mut Interp, args: &[Value]) -> Option<Result<Value>> {
     if args.len() >= 2 {
         match args[1].as_str() {
@@ -1510,20 +1514,12 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             Ok(Value::from_list(&out))
         }),
     );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.info.subcommands".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, _args| {
-            let words: Vec<Value> = h_info_subcommands(interp)
-                .into_iter()
-                .map(Value::from_str)
-                .collect();
-            Ok(Value::from_list(&words))
-        }),
-    );
+    let info_subcommands_source = "list object class";
+    let mut info_subcommands = rtcl_parser::Compiler::compile_script(info_subcommands_source)
+        .map_err(|e| e.to_string())?;
+    info_subcommands.source = std::rc::Rc::from(info_subcommands_source);
+    interp
+        .register_module_bytecode_unit("ext.info.subcommands", std::rc::Rc::new(info_subcommands));
     for (name, pred) in [
         (
             "ext.namespace.virtual",

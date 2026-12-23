@@ -11,6 +11,7 @@ use crate::interp::varmap::FxHashedMap;
 use crate::interp::Interp;
 use crate::value::Value;
 use rtcl_parser::CommandEmitter;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 pub type ServiceHandler = Rc<dyn Fn(&mut Interp, &[Value]) -> Result<Value>>;
@@ -138,6 +139,14 @@ struct BytecodeUnitEntry {
     unit: Rc<rtcl_parser::ByteCode>,
 }
 
+/// Module-owned read-only data table.  Core looks up a key and never
+/// executes module code, so pure mappings need no Rust callback/service.
+#[derive(Clone)]
+struct ModuleTableEntry {
+    owner: Option<String>,
+    values: Rc<BTreeMap<(String, String), String>>,
+}
+
 #[derive(Clone)]
 struct QueryServiceEntry {
     descriptor: ServiceDescriptor,
@@ -174,6 +183,8 @@ pub struct RuntimeModuleState {
     /// Module-owned bytecode units (unit name → Rc<ByteCode>; owner cleaned
     /// on unload).  Generic module bytecode-package payload table.
     bytecode_units: Rc<FxHashedMap<String, BytecodeUnitEntry>>,
+    /// Module-owned read-only lookup tables (pure data mappings).
+    module_tables: Rc<FxHashedMap<String, ModuleTableEntry>>,
     /// Module currently executing `install` (assigns hook/service ownership).
     loading: Option<String>,
     /// Module currently executing `uninstall` (host-module teardown).
@@ -203,6 +214,7 @@ impl RuntimeModuleState {
             query_services: Rc::clone(&self.query_services),
             virtual_commands: Rc::clone(&self.virtual_commands),
             bytecode_units: Rc::clone(&self.bytecode_units),
+            module_tables: Rc::clone(&self.module_tables),
             ext_registry: Rc::clone(&self.ext_registry),
             command_emitters: Rc::clone(&self.command_emitters),
             prefix_emitters: Rc::clone(&self.prefix_emitters),
@@ -348,6 +360,15 @@ impl RuntimeModuleState {
             .collect();
         for u in owned_units {
             Rc::make_mut(&mut self.bytecode_units).remove(&u);
+        }
+        let owned_tables: Vec<String> = self
+            .module_tables
+            .iter()
+            .filter(|(_, e)| e.owner.as_deref() == Some(name))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for table in owned_tables {
+            Rc::make_mut(&mut self.module_tables).remove(&table);
         }
         let owned_ext: Vec<u16> = self
             .ext_registry
@@ -500,6 +521,24 @@ impl RuntimeModuleState {
 
     pub fn bytecode_unit_names(&self) -> Vec<String> {
         self.bytecode_units.keys().cloned().collect()
+    }
+
+    pub fn register_table(&mut self, name: &str, values: BTreeMap<(String, String), String>) {
+        Rc::make_mut(&mut self.module_tables).insert(
+            name.to_string(),
+            ModuleTableEntry {
+                owner: self.loading.clone(),
+                values: Rc::new(values),
+            },
+        );
+    }
+
+    pub fn table_value(&self, name: &str, first: &str, second: &str) -> Option<String> {
+        self.module_tables
+            .get(name)?
+            .values
+            .get(&(first.to_string(), second.to_string()))
+            .cloned()
     }
 
     pub fn query_service_descriptors(&self) -> Vec<ServiceDescriptor> {
@@ -1127,6 +1166,20 @@ impl Interp {
     pub fn eval_module_bytecode_unit(&mut self, name: &str) -> Option<Result<Value>> {
         let unit = self.runtime_modules.bytecode_unit(name)?;
         Some(crate::interp::vm_exec::exec_bytecode(self, &unit))
+    }
+
+    /// Register a module-owned read-only lookup table (owner = loading module).
+    pub fn register_module_table(
+        &mut self,
+        name: &str,
+        values: std::collections::BTreeMap<(String, String), String>,
+    ) {
+        self.runtime_modules.register_table(name, values);
+    }
+
+    /// Look up a value in a module-owned read-only table.
+    pub fn module_table_value(&self, name: &str, first: &str, second: &str) -> Option<String> {
+        self.runtime_modules.table_value(name, first, second)
     }
 
     /// Register an opaque virtual-command token (no Tcl visible command).

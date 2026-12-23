@@ -814,10 +814,19 @@ mod tests {
             .module_bytecode_unit("ext.info.subcommands")
             .is_some());
         assert!(!interp.has_dynamic_service("ext.info.subcommands"));
+        assert_eq!(
+            interp
+                .module_table_value("ext.ensemble.target_override", "info", "class")
+                .as_deref(),
+            Some("::oo::InfoClass")
+        );
         assert!(interp.unload_runtime_module("oo").unwrap());
         assert!(interp.module_bytecode_unit("oo.bootstrap").is_none());
         assert!(interp
             .module_bytecode_unit("ext.info.subcommands")
+            .is_none());
+        assert!(interp
+            .module_table_value("ext.ensemble.target_override", "info", "class")
             .is_none());
         assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
@@ -1180,13 +1189,6 @@ fn h_command_name_augment(interp: &Interp, ns: &str) -> Vec<String> {
     }
     out
 }
-fn h_family_target_override(fam: &str, sub: &str) -> Option<String> {
-    match (fam, sub) {
-        ("info", "object") => Some("::oo::InfoObject".to_string()),
-        ("info", "class") => Some("::oo::InfoClass".to_string()),
-        _ => None,
-    }
-}
 fn h_rename_prepare(interp: &mut Interp, old_name: &str) {
     materialize_virtual_my(interp, old_name);
     materialize_virtual_myclass(interp, old_name);
@@ -1498,22 +1500,16 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             Ok(Value::from_list(&names))
         }),
     );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.ensemble.target_override".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|_interp, args| {
-            let fam = args.first().map(Value::as_str).unwrap_or("");
-            let sub = args.get(1).map(Value::as_str).unwrap_or("");
-            let out = match h_family_target_override(fam, sub) {
-                Some(target) => vec![Value::from_int(1), Value::from_str(&target)],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
+    let mut family_targets = std::collections::BTreeMap::new();
+    family_targets.insert(
+        ("info".to_string(), "object".to_string()),
+        "::oo::InfoObject".to_string(),
     );
+    family_targets.insert(
+        ("info".to_string(), "class".to_string()),
+        "::oo::InfoClass".to_string(),
+    );
+    interp.register_module_table("ext.ensemble.target_override", family_targets);
     let info_subcommands_source = "list object class";
     let mut info_subcommands = rtcl_parser::Compiler::compile_script(info_subcommands_source)
         .map_err(|e| e.to_string())?;

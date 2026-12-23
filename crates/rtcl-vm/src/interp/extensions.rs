@@ -185,6 +185,9 @@ fn tagged_string_result(v: Value) -> Option<String> {
 }
 
 pub fn command_type_fallback(interp: &mut Interp, name: &str) -> Option<String> {
+    if let Some(kind) = interp.module_table_value(SVC_COMMAND_TYPE_FALLBACK, name, "") {
+        return Some(kind);
+    }
     if !interp.has_dynamic_service(SVC_COMMAND_TYPE_FALLBACK) {
         return None;
     }
@@ -195,6 +198,9 @@ pub fn command_type_fallback(interp: &mut Interp, name: &str) -> Option<String> 
     tagged_string_result(v)
 }
 pub fn command_name_augment(interp: &mut Interp, ns: &str) -> Vec<String> {
+    if let Some(names) = interp.module_table_value(SVC_COMMAND_NAME_AUGMENT, ns, "") {
+        return names.split_whitespace().map(str::to_string).collect();
+    }
     if !interp.has_dynamic_service(SVC_COMMAND_NAME_AUGMENT) {
         return Vec::new();
     }

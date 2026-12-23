@@ -1105,6 +1105,8 @@ const TBL_NS_ALIAS_CHILD: &str = "ext.namespace.alias_child";
 const TBL_NS_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
 const TBL_VIRTUAL_LOCAL: &str = "ext.virtual.local";
 const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
+const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
+const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
 
 fn predicate_key(ns: &str) -> (String, String) {
     (ns.to_string(), String::new())
@@ -1187,6 +1189,25 @@ fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
             target,
         );
     }
+    set_virtual_entry(
+        interp,
+        TBL_CMD_TYPE_FALLBACK,
+        format!("{ns}::my"),
+        String::new(),
+        has_my.then_some("privateObject"),
+    );
+    let augment = if is_object_ns {
+        Some(if has_my { "my myclass" } else { "myclass" })
+    } else {
+        None
+    };
+    set_virtual_entry(
+        interp,
+        TBL_CMD_NAME_AUGMENT,
+        ns.to_string(),
+        String::new(),
+        augment,
+    );
 }
 
 fn refresh_virtual_commands(interp: &mut Interp) {
@@ -1206,6 +1227,8 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     };
     let mut local_table = std::collections::BTreeMap::new();
     let mut qualified_table = std::collections::BTreeMap::new();
+    let mut type_fallback_table = std::collections::BTreeMap::new();
+    let mut name_augment_table = std::collections::BTreeMap::new();
     for ns in namespaces {
         let (is_object_ns, has_my) = {
             let st = oo!(interp);
@@ -1236,9 +1259,18 @@ fn refresh_virtual_commands(interp: &mut Interp) {
                 target.to_string(),
             );
         }
+        if let Some(target) = has_my.then_some("privateObject") {
+            type_fallback_table.insert((format!("{ns}::my"), String::new()), target.to_string());
+        }
+        if is_object_ns {
+            let augment = if has_my { "my myclass" } else { "myclass" };
+            name_augment_table.insert((ns.clone(), String::new()), augment.to_string());
+        }
     }
     interp.register_module_table(TBL_VIRTUAL_LOCAL, local_table);
     interp.register_module_table(TBL_VIRTUAL_QUALIFIED, qualified_table);
+    interp.register_module_table(TBL_CMD_TYPE_FALLBACK, type_fallback_table);
+    interp.register_module_table(TBL_CMD_NAME_AUGMENT, name_augment_table);
 }
 
 fn refresh_namespace_predicates(interp: &mut Interp) {
@@ -1337,22 +1369,6 @@ fn h_helper_command_name(interp: &Interp, cur_ns: &str, name: &str) -> Option<St
     (interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper)).then_some(helper)
 }
 
-fn h_command_type_fallback(interp: &Interp, fq: &str) -> Option<&'static str> {
-    oo!(interp)
-        .resolve_virtual_my_owner(fq)
-        .is_some()
-        .then_some("privateObject")
-}
-fn h_command_name_augment(interp: &Interp, ns: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if oo!(interp).has_virtual_my(ns) {
-        out.push("my".to_string());
-    }
-    if oo!(interp).is_object_ns(ns) {
-        out.push("myclass".to_string());
-    }
-    out
-}
 fn h_rename_prepare(interp: &mut Interp, old_name: &str) {
     materialize_virtual_my(interp, old_name);
     materialize_virtual_myclass(interp, old_name);
@@ -1634,36 +1650,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             Ok(Value::from_list(&out))
         }),
     );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.command.type_fallback".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let fq = args.first().map(Value::as_str).unwrap_or("");
-            let out = match h_command_type_fallback(interp, fq) {
-                Some(kind) => vec![Value::from_int(1), Value::from_str(kind)],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.command.name_augment".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let ns = args.first().map(Value::as_str).unwrap_or("");
-            let names: Vec<Value> = h_command_name_augment(interp, ns)
-                .into_iter()
-                .map(|s| Value::from_str(&s))
-                .collect();
-            Ok(Value::from_list(&names))
-        }),
-    );
+
     let family_targets_source = r#"
         set fam [lindex $::rtcl_module_args 0]
         set sub [lindex $::rtcl_module_args 1]

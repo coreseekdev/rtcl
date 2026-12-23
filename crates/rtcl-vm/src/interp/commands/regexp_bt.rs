@@ -11,7 +11,6 @@
 use super::compat::{ret_if, when, ReOpts};
 use super::io::{break_if, check, ok_if};
 use crate::interp::unicode;
-use crate::types::plain_fns;
 
 /// Character-class predicate.
 #[derive(Clone, Copy)]
@@ -47,10 +46,12 @@ fn escape_pred(c: char) -> Option<Pred> {
     })
 }
 
-plain_fns! {
-    fn lower_eq(a: char, b: char) -> bool { a.to_lowercase().eq(b.to_lowercase()) }
-    /// Lowercased form of `c` if it has one, else `c` itself.
-    fn lower_var(c: char) -> char { c.to_lowercase().next().unwrap_or(c) }
+fn lower_eq(a: char, b: char) -> bool {
+    a.to_lowercase().eq(b.to_lowercase())
+}
+/// Lowercased form of `c` if it has one, else `c` itself.
+fn lower_var(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
 }
 
 fn join_nodes(mut items: Vec<Node>, empty: Node, f: fn(Vec<Node>) -> Node) -> Node {
@@ -561,8 +562,8 @@ enum ClassItem {
     Set(Vec<Pred>),
 }
 
-plain_fns! {
-    fn is_ws(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') }
+fn is_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
 }
 
 fn posix_pred(name: &str) -> Option<Pred> {
@@ -864,6 +865,6 @@ pub fn bt_caps_at(prog: &BtProg, slice: &str) -> Option<Caps> {
     None
 }
 
-plain_fns! {
-    pub fn bt_is_match(prog: &BtProg, s: &str) -> bool { bt_caps_at(prog, s).is_some() }
+pub fn bt_is_match(prog: &BtProg, s: &str) -> bool {
+    bt_caps_at(prog, s).is_some()
 }

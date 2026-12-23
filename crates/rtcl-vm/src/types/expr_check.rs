@@ -9,7 +9,7 @@
 
 use rtcl_parser::rd::scan;
 
-use crate::types::{fn_rows, plain_fns, ref_methods};
+use crate::types::{fn_rows, ref_methods};
 
 macro_rules! ensure {
     ($cond:expr, $err:expr) => {
@@ -152,13 +152,23 @@ impl<'a> Checker<'a> {
 
 // Classify a two-letter word operator, rejecting a longer alphabetic
 // bareword continuation at the third byte.
-plain_fns! {
-    /// Classify a two-letter word operator, rejecting a longer alphabetic
-    /// bareword continuation at the third byte.
-    fn word_op(rest: &[u8]) -> Option<Lx> {
-        if rest.len() < 2 || rest.get(2).is_some_and(|&ch| ch.is_ascii_alphabetic()) { return None; }
-        Some(match &rest[..2] { b"in" => Lx::In, b"eq" => Lx::Streq, b"ne" => Lx::Strneq, b"ni" => Lx::Ni, b"lt" => Lx::StrLt, b"le" => Lx::StrLe, b"gt" => Lx::StrGt, b"ge" => Lx::StrGe, _ => return None })
+/// Classify a two-letter word operator, rejecting a longer alphabetic
+/// bareword continuation at the third byte.
+fn word_op(rest: &[u8]) -> Option<Lx> {
+    if rest.len() < 2 || rest.get(2).is_some_and(|&ch| ch.is_ascii_alphabetic()) {
+        return None;
     }
+    Some(match &rest[..2] {
+        b"in" => Lx::In,
+        b"eq" => Lx::Streq,
+        b"ne" => Lx::Strneq,
+        b"ni" => Lx::Ni,
+        b"lt" => Lx::StrLt,
+        b"le" => Lx::StrLe,
+        b"gt" => Lx::StrGt,
+        b"ge" => Lx::StrGe,
+        _ => return None,
+    })
 }
 
 // Mutual scanner nesting guard for quoted strings / `[...]` scripts below.
@@ -176,15 +186,24 @@ const SCAN_NEST_LIMIT: u32 = 1000;
 // byte slice, so the depth is thread-local. Each level is native
 // recursion: `expr` with 16,000 nested `[` ran the stack out. Past the
 // limit the scan fails with tclsh's evaluation-nesting error.
-plain_fns! {
-    fn scan_nested(e: &[u8], open: usize, raw_strings: bool, f: fn(&[u8], usize, bool) -> Result<usize, ScanErr>) -> Result<usize, ScanErr> {
-        let depth = SCAN_DEPTH.with(|d| d.get());
-        if depth >= SCAN_NEST_LIMIT { return Err(("too many nested evaluations (infinite loop?)".to_string(), open, 1)); }
-        SCAN_DEPTH.with(|d| d.set(depth + 1));
-        let r = f(e, open, raw_strings);
-        SCAN_DEPTH.with(|d| d.set(d.get() - 1));
-        r
+fn scan_nested(
+    e: &[u8],
+    open: usize,
+    raw_strings: bool,
+    f: fn(&[u8], usize, bool) -> Result<usize, ScanErr>,
+) -> Result<usize, ScanErr> {
+    let depth = SCAN_DEPTH.with(|d| d.get());
+    if depth >= SCAN_NEST_LIMIT {
+        return Err((
+            "too many nested evaluations (infinite loop?)".to_string(),
+            open,
+            1,
+        ));
     }
+    SCAN_DEPTH.with(|d| d.set(depth + 1));
+    let r = f(e, open, raw_strings);
+    SCAN_DEPTH.with(|d| d.set(d.get() - 1));
+    r
 }
 
 // rd::scan 的 ScanFail → expr_check 的 (msg, blame_offset, caret_len)
@@ -192,46 +211,53 @@ plain_fns! {
 // 错误的 caret 覆盖到出事字节——trailing-garbage 的 end == offset
 // → caret 0（parseExpr-21.45 的省略窗口钉形），bad-index 覆盖到
 // 非法字符（21.44 钉形）。
-plain_fns! {
-    fn scan_fail_err(f: scan::ScanFail) -> ScanErr { (f.message.to_string(), f.offset, if f.incomplete { 1 } else { f.end - f.offset }) }
+fn scan_fail_err(f: scan::ScanFail) -> ScanErr {
+    (
+        f.message.to_string(),
+        f.offset,
+        if f.incomplete { 1 } else { f.end - f.offset },
+    )
 }
 
-plain_fns! {
-    fn scan_quoted(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> {
-        let mut i = open + 1;
-        while i < e.len() {
-            match e[i] {
-                b'\\' => i += 2,
-                b'"' => return Ok(i),
-                b'[' => i = skip_bracket(e, i, raw)?,
-                b'$' if is_var_start(e.get(i + 1).copied()) => { i = scan_nested(e, i, raw, scan_variable)?; }
-                _ => i += 1,
+fn scan_quoted(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> {
+    let mut i = open + 1;
+    while i < e.len() {
+        match e[i] {
+            b'\\' => i += 2,
+            b'"' => return Ok(i),
+            b'[' => i = skip_bracket(e, i, raw)?,
+            b'$' if is_var_start(e.get(i + 1).copied()) => {
+                i = scan_nested(e, i, raw, scan_variable)?;
             }
+            _ => i += 1,
         }
-        Err(("missing \"".to_string(), open, 1))
     }
+    Err(("missing \"".to_string(), open, 1))
 }
 
-plain_fns! {
-    fn is_var_start(c: Option<u8>) -> bool { c.is_some_and(|c| c == b'{' || c.is_ascii_alphanumeric() || c == b'_' || c == b':' || c >= 0x80) }
+fn is_var_start(c: Option<u8>) -> bool {
+    c.is_some_and(|c| c == b'{' || c.is_ascii_alphanumeric() || c == b'_' || c == b':' || c >= 0x80)
 }
 
-plain_fns! {
-    fn skip_bracket(e: &[u8], i: usize, raw: bool) -> Result<usize, ScanErr> { scan::skip_bracket_script_with_options(e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw).map_err(scan_fail_err) }
+fn skip_bracket(e: &[u8], i: usize, raw: bool) -> Result<usize, ScanErr> {
+    scan::skip_bracket_script_with_options(e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw)
+        .map_err(scan_fail_err)
 }
 
 // Scan a braced body from its opening `{`.  Returns the index of the
 // matching `}`.  配对律 = rd::scan::skip_braced（G1 1.4 单一规则源）.
-plain_fns! {
-    /// Scan a braced body from its opening `{`.  Returns the index of the
-    /// matching `}`.  配对律 = rd::scan::skip_braced（G1 1.4 单一规则源）.
-    fn scan_braced(e: &[u8], open: usize) -> Result<usize, ScanErr> { scan::skip_braced(e, open, "missing close-brace").map_err(scan_fail_err).map(|after| after - 1) }
+/// Scan a braced body from its opening `{`.  Returns the index of the
+/// matching `}`.  配对律 = rd::scan::skip_braced（G1 1.4 单一规则源）.
+fn scan_braced(e: &[u8], open: usize) -> Result<usize, ScanErr> {
+    scan::skip_braced(e, open, "missing close-brace")
+        .map_err(scan_fail_err)
+        .map(|after| after - 1)
 }
 
 // Is `b` a valid byte to follow a complete word inside a script?
-plain_fns! {
-    /// Is `b` a valid byte to follow a complete word inside a script?
-    fn word_boundary(b: u8) -> bool { is_tcl_ws(b) || b == b';' || b == b']' }
+/// Is `b` a valid byte to follow a complete word inside a script?
+fn word_boundary(b: u8) -> bool {
+    is_tcl_ws(b) || b == b';' || b == b']'
 }
 
 // 词闭合位之后的合法尾随字节：镜像 rd::scan::is_word_trailer（原语
@@ -243,14 +269,18 @@ plain_fns! {
 // SCAN_DIVERGE_SEED 钉形）。集合逐字节同原语：含 `\f`、**含 `\v`**
 // （tclCharTypeTable[0x0b]=TYPE_SPACE，g2 钉形 2026-12-14——原语与
 // 本镜像同改，保持互为镜像）。
-plain_fns! {
-    fn word_trailer(e: &[u8], i: usize) -> bool {
-        if i >= e.len() { return true; }
-        match e[i] {
-            b' ' | b'\t' | 0x0b | 0x0c | b'\r' | b'\n' | b';' | b']' => true,
-            b'\\' => i + 1 < e.len() && (e[i + 1] == b'\n' || (e[i + 1] == b'\r' && i + 2 < e.len() && e[i + 2] == b'\n')),
-            _ => false,
+fn word_trailer(e: &[u8], i: usize) -> bool {
+    if i >= e.len() {
+        return true;
+    }
+    match e[i] {
+        b' ' | b'\t' | 0x0b | 0x0c | b'\r' | b'\n' | b';' | b']' => true,
+        b'\\' => {
+            i + 1 < e.len()
+                && (e[i + 1] == b'\n'
+                    || (e[i + 1] == b'\r' && i + 2 < e.len() && e[i + 2] == b'\n'))
         }
+        _ => false,
     }
 }
 
@@ -277,34 +307,49 @@ fn_rows! {
 
 // TclParseNumber subset: recognize a numeric token at the start of
 // `s`.  Returns (length, is_double_like).
-plain_fns! {
-    /// TclParseNumber subset: recognize a numeric token at the start of
-    /// `s`.  Returns (length, is_double_like).
-    fn scan_number(s: &[u8]) -> Option<(usize, bool)> {
-        if s.is_empty() { return None; }
-        let mut low = [0u8; 8];
-        let take = s.len().min(8);
-        low[..take].copy_from_slice(&s[..take].to_ascii_lowercase());
-        for word in ["infinity", "inf", "nan"] { if low.starts_with(word.as_bytes()) { return Some((word.len(), true)); } }
-        let text = core::str::from_utf8(s).ok()?;
-        let scan = crate::types::bignum::scan_number(text, false)?;
-        Some((scan.stop, matches!(scan.payload, crate::types::bignum::NumPayload::Float { .. })))
+/// TclParseNumber subset: recognize a numeric token at the start of
+/// `s`.  Returns (length, is_double_like).
+fn scan_number(s: &[u8]) -> Option<(usize, bool)> {
+    if s.is_empty() {
+        return None;
     }
+    let mut low = [0u8; 8];
+    let take = s.len().min(8);
+    low[..take].copy_from_slice(&s[..take].to_ascii_lowercase());
+    for word in ["infinity", "inf", "nan"] {
+        if low.starts_with(word.as_bytes()) {
+            return Some((word.len(), true));
+        }
+    }
+    let text = core::str::from_utf8(s).ok()?;
+    let scan = crate::types::bignum::scan_number(text, false)?;
+    Some((
+        scan.stop,
+        matches!(scan.payload, crate::types::bignum::NumPayload::Float { .. }),
+    ))
 }
 
 // The `(parsing expression "...")` errorInfo frame body (limit 25).
-plain_fns! {
-    /// The `(parsing expression "...")` errorInfo frame body (limit 25).
-    pub fn parsing_frame(expr: &str) -> String {
-        let b = expr.as_bytes();
-        if b.len() < LIMIT { return format!("    (parsing expression \"{}\")", String::from_utf8_lossy(b)); }
-        // Do not cut a UTF-8 sequence in half: Tcl backs up to the
-        // previous character boundary (one extra replacement char
-        // otherwise appears in the excerpt).
-        let mut cut = HEAD.min(b.len());
-        while cut > 0 && !expr.is_char_boundary(cut) { cut -= 1; }
-        format!("    (parsing expression \"{}...\")", String::from_utf8_lossy(&b[..cut]))
+/// The `(parsing expression "...")` errorInfo frame body (limit 25).
+pub fn parsing_frame(expr: &str) -> String {
+    let b = expr.as_bytes();
+    if b.len() < LIMIT {
+        return format!(
+            "    (parsing expression \"{}\")",
+            String::from_utf8_lossy(b)
+        );
     }
+    // Do not cut a UTF-8 sequence in half: Tcl backs up to the
+    // previous character boundary (one extra replacement char
+    // otherwise appears in the excerpt).
+    let mut cut = HEAD.min(b.len());
+    while cut > 0 && !expr.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!(
+        "    (parsing expression \"{}...\")",
+        String::from_utf8_lossy(&b[..cut])
+    )
 }
 
 #[cfg(test)]
@@ -347,50 +392,63 @@ mod scan_consistency {
     // 不变量：expr 预检与共享原语在同一 `[...]` 上——(a) 双 Ok 端点
     // 相等；(b) 原语 Err ⟹ 预检 Err（expr 的词律是原语的超集，不
     // 可能更宽松）；(c) 双 Err 且消息相同 ⟹ 归因位相等。
-    crate::types::plain_fns! {
-        fn check_one(wrapped: &str, cases: &mut usize) -> () {
-            let e = wrapped.as_bytes();
-            let (via_expr, via_prim) = (scan_script(e, 0, false), scan::skip_bracket_script(e, 0, 0));
-            *cases += 1;
-            match (via_expr, via_prim) {
-                (Ok(a), Ok(b)) => assert_eq!(a, b - 1, "端点分歧: {wrapped:?}"),
-                (Err(ref m1), Ok(_)) => panic!("预检严于原语(合法仅 $ 校验类): {wrapped:?} expr={m1:?} prim=Ok"),
-                (Ok(_), Err(f)) => panic!("预检松于原语: {wrapped:?} expr=Ok prim={f:?}"),
-                (Err((m1, o1, _)), Err(f2)) if m1 == f2.message => assert_eq!(o1, f2.offset, "归因位分歧: {wrapped:?}"),
-                _ => {}
+    fn check_one(wrapped: &str, cases: &mut usize) -> () {
+        let e = wrapped.as_bytes();
+        let (via_expr, via_prim) = (scan_script(e, 0, false), scan::skip_bracket_script(e, 0, 0));
+        *cases += 1;
+        match (via_expr, via_prim) {
+            (Ok(a), Ok(b)) => assert_eq!(a, b - 1, "端点分歧: {wrapped:?}"),
+            (Err(ref m1), Ok(_)) => {
+                panic!("预检严于原语(合法仅 $ 校验类): {wrapped:?} expr={m1:?} prim=Ok")
             }
+            (Ok(_), Err(f)) => panic!("预检松于原语: {wrapped:?} expr=Ok prim={f:?}"),
+            (Err((m1, o1, _)), Err(f2)) if m1 == f2.message => {
+                assert_eq!(o1, f2.offset, "归因位分歧: {wrapped:?}")
+            }
+            _ => {}
         }
     }
 
-    crate::types::plain_fns! {
-        #[test]
-        fn scan_script_matches_shared_primitive() -> () {
-            let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
-            let mut cases = 0usize;
-            for seed in load_seeds() {
-                let mut script = seed.trim().to_string();
-                if script.is_empty() { continue; }
-                check_one(&format!("[{script}]"), &mut cases);
-                for _ in 0..8 { script = mutate(&script, &mut rng); if script.len() > 8_000 { break; } check_one(&format!("[{script}]"), &mut cases); }
-                if cases > 6_000 { break; }
+    #[test]
+    fn scan_script_matches_shared_primitive() -> () {
+        let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
+        let mut cases = 0usize;
+        for seed in load_seeds() {
+            let mut script = seed.trim().to_string();
+            if script.is_empty() {
+                continue;
             }
-            assert!(cases > 1_000, "变异空间过小: {cases}");
+            check_one(&format!("[{script}]"), &mut cases);
+            for _ in 0..8 {
+                script = mutate(&script, &mut rng);
+                if script.len() > 8_000 {
+                    break;
+                }
+                check_one(&format!("[{script}]"), &mut cases);
+            }
+            if cases > 6_000 {
+                break;
+            }
         }
+        assert!(cases > 1_000, "变异空间过小: {cases}");
     }
 
     // 归因分歧回归钉（SCAN_DIVERGE_SEED）：close-quote 后 `\`+换行续行
     // 之上，expr 预检与权威原语必须同消息同归因位。
-    crate::types::plain_fns! {
-        #[test]
-        fn scan_script_trailer_continuation_matches_primitive() -> () {
-            let wrapped = format!("[{}]", SCAN_DIVERGE_SEED.trim());
-            let e = wrapped.as_bytes();
-            let via_expr = scan_script(e, 0, false);
-            let via_prim = scan::skip_bracket_script(e, 0, 0);
-            let (Err((m1, o1, _)), Err(f2)) = (&via_expr, &via_prim) else { panic!("回归种子应双 Err: expr={via_expr:?} prim={via_prim:?}") };
-            assert_eq!(m1, f2.message);
-            assert_eq!(*o1, f2.offset);
-            assert_eq!((m1.as_str(), f2.offset, f2.incomplete), ("extra characters after close-quote", 308, false));
-        }
+    #[test]
+    fn scan_script_trailer_continuation_matches_primitive() -> () {
+        let wrapped = format!("[{}]", SCAN_DIVERGE_SEED.trim());
+        let e = wrapped.as_bytes();
+        let via_expr = scan_script(e, 0, false);
+        let via_prim = scan::skip_bracket_script(e, 0, 0);
+        let (Err((m1, o1, _)), Err(f2)) = (&via_expr, &via_prim) else {
+            panic!("回归种子应双 Err: expr={via_expr:?} prim={via_prim:?}")
+        };
+        assert_eq!(m1, f2.message);
+        assert_eq!(*o1, f2.offset);
+        assert_eq!(
+            (m1.as_str(), f2.offset, f2.incomplete),
+            ("extra characters after close-quote", 308, false)
+        );
     }
 }

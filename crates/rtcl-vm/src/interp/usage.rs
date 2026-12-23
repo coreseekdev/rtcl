@@ -5,11 +5,19 @@
 
 use crate::error::Error;
 
-use crate::types::plain_fns;
-
-plain_fns! {
-    pub fn wrong_args(command: &str, expected: usize, actual: usize) -> Error { Error::wrong_args_with_usage(command, expected, actual, usage_of(command)) }
-    fn usage_of(command: &str) -> &'static str { const USAGE: &str = include_str!("../../data/usage_strings.txt"); for line in USAGE.lines() { if let Some((k, v)) = line.split_once('\t') { if k == command { return v; } } } panic!("usage: unregistered command {command}") }
+pub fn wrong_args(command: &str, expected: usize, actual: usize) -> Error {
+    Error::wrong_args_with_usage(command, expected, actual, usage_of(command))
+}
+fn usage_of(command: &str) -> &'static str {
+    const USAGE: &str = include_str!("../../data/usage_strings.txt");
+    for line in USAGE.lines() {
+        if let Some((k, v)) = line.split_once('\t') {
+            if k == command {
+                return v;
+            }
+        }
+    }
+    panic!("usage: unregistered command {command}")
 }
 
 include!("../../data/usage_consts.inc");

@@ -44,7 +44,7 @@
 /// FFI 门控形节）。
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 pub(crate) mod sys {
-    use crate::types::{fn_rows, plain_fns};
+    use crate::types::fn_rows;
 
     /// 真实 libm 符号名集中在一个子模块里，避免与上面的安全包装同名
     /// （E0428）；`lgamma` 等 POSIX 符号在 glibc 里带版本别名，直接用
@@ -116,10 +116,20 @@ pub(crate) mod sys {
         /// 不进链接面。
          fn cbrt_via_dlopen(x: f64) -> Option<f64> { type CbrtFn = unsafe extern "C" fn(f64) -> f64; unsafe extern "C" { fn dlopen( filename: *const std::os::raw::c_char, flags: std::os::raw::c_int, ) -> *mut core::ffi::c_void; fn dlsym( handle: *mut core::ffi::c_void, symbol: *const std::os::raw::c_char, ) -> *mut core::ffi::c_void; } static CBRT: std::sync::OnceLock<usize> = std::sync::OnceLock::new(); let addr = *CBRT.get_or_init(|| unsafe { let handle = dlopen( b"libm.so.6\0".as_ptr() as *const std::os::raw::c_char, 1,   ); if handle.is_null() { return 0; } dlsym(handle, b"cbrt\0".as_ptr() as *const std::os::raw::c_char) as usize }); if addr != 0 { let f: CbrtFn = unsafe { std::mem::transmute(addr) }; return Some(unsafe { f(x) }); } None }
     }
-    plain_fns! {
-        pub(crate) fn frexp(x: f64) -> (f64, i32) { let mut e = 0i32; let f = unsafe { ffi::frexp(x, &mut e) }; (f, e) }
-        pub(crate) fn modf(x: f64) -> (f64, f64) { let mut i = 0.0f64; let f = unsafe { ffi::modf(x, &mut i) }; (i, f) }
-        pub(crate) fn remquo(x: f64, y: f64) -> (f64, i32) { let mut q = 0i32; let r = unsafe { ffi::remquo(x, y, &mut q) }; (r, q) }
+    pub(crate) fn frexp(x: f64) -> (f64, i32) {
+        let mut e = 0i32;
+        let f = unsafe { ffi::frexp(x, &mut e) };
+        (f, e)
+    }
+    pub(crate) fn modf(x: f64) -> (f64, f64) {
+        let mut i = 0.0f64;
+        let f = unsafe { ffi::modf(x, &mut i) };
+        (i, f)
+    }
+    pub(crate) fn remquo(x: f64, y: f64) -> (f64, i32) {
+        let mut q = 0i32;
+        let r = unsafe { ffi::remquo(x, y, &mut q) };
+        (r, q)
     }
 }
 
@@ -127,7 +137,6 @@ pub(crate) mod sys {
 /// 门形同 icu_ffi 门外侧（见模块头 FFI 门控形节）。
 #[cfg(any(not(unix), target_arch = "wasm32"))]
 pub(crate) mod sys {
-    use crate::types::plain_fns;
 
     macro_rules! std_unary {
         ($($name:ident, $method:ident);* $(;)?) => {
@@ -149,45 +158,153 @@ pub(crate) mod sys {
         log2, log2;
         trunc, trunc;
     );
-    plain_fns! {
-        pub(crate) fn fdim(x: f64, y: f64) -> f64 { (x - y).max(0.0) }
-        pub(crate) fn erf(x: f64) -> f64 { erfc(x) }
-        /// Abramowitz–Stegun 7.1.26 的互补误差函数近似（仅 wasm 编译面；
-        /// 非逐字节钉形目标）。
-        pub(crate) fn erfc(x: f64) -> f64 {
-            let (a1, a2, a3, a4, a5, p) = (0.254829592f64, -0.284496736, 1.421413741, -1.453152027, 1.061405429, 0.3275911);
-            let sign = if x < 0.0 { -1.0 } else { 1.0 };
-            let x = x.abs();
-            let t = 1.0 / (1.0 + p * x);
-            let y = 1.0 - ((((t * a5 + a4) * t + a3) * t + a2) * t + a1) * t * (-x * x).exp();
-            sign * y
+    pub(crate) fn fdim(x: f64, y: f64) -> f64 {
+        (x - y).max(0.0)
+    }
+    pub(crate) fn erf(x: f64) -> f64 {
+        erfc(x)
+    }
+    /// Abramowitz–Stegun 7.1.26 的互补误差函数近似（仅 wasm 编译面；
+    /// 非逐字节钉形目标）。
+    pub(crate) fn erfc(x: f64) -> f64 {
+        let (a1, a2, a3, a4, a5, p) = (
+            0.254829592f64,
+            -0.284496736,
+            1.421413741,
+            -1.453152027,
+            1.061405429,
+            0.3275911,
+        );
+        let sign = if x < 0.0 { -1.0 } else { 1.0 };
+        let x = x.abs();
+        let t = 1.0 / (1.0 + p * x);
+        let y = 1.0 - ((((t * a5 + a4) * t + a3) * t + a2) * t + a1) * t * (-x * x).exp();
+        sign * y
+    }
+    /// Lanczos 近似（g=7, n=9；仅 wasm 编译面）。极点（非正整数）给 NaN。
+    pub(crate) fn tgamma(x: f64) -> f64 {
+        if x < 0.5 {
+            let s = (core::f64::consts::PI * x).sin();
+            if s == 0.0 {
+                return f64::NAN;
+            }
+            return core::f64::consts::PI / (s * tgamma(1.0 - x));
+        }
+        const G: f64 = 7.0;
+        const C: [f64; 9] = [
+            0.99999999999980993,
+            676.5203681218851,
+            -1259.1392167224028,
+            771.32342877765313,
+            -176.61502916214059,
+            12.507343278686905,
+            -0.13857109526572012,
+            9.9843695780195716e-6,
+            1.5056327351493116e-7,
+        ];
+        let (z, t) = (x - 1.0, x - 1.0 + G - 0.5);
+        let mut a = C[0];
+        for (i, c) in C.iter().enumerate().skip(1) {
+            a += c / (z + i as f64);
+        }
+        let w = t / (2.0 * core::f64::consts::PI);
+        (0.5 * core::f64::consts::PI + w.sin()) * a * t.powf(z + 0.5) * (-t).exp()
+    }
+    pub(crate) fn lgamma(x: f64) -> f64 {
+        if x == 0.0 || x.is_infinite() || (x < 0.0 && x.fract() == 0.0) {
+            return f64::INFINITY;
+        }
+        tgamma(x).abs().ln()
+    }
+    pub(crate) fn logb(x: f64) -> f64 {
+        if x == 0.0 {
+            return f64::NEG_INFINITY;
+        }
+        let e = x.abs().log2().floor();
+        let m = x.abs() / 2f64.powf(e);
+        if (0.5..1.0).contains(&m) {
+            e - 1.0
+        } else {
+            e
         }
     }
-    plain_fns! {
-        /// Lanczos 近似（g=7, n=9；仅 wasm 编译面）。极点（非正整数）给 NaN。
-        pub(crate) fn tgamma(x: f64) -> f64 {
-            if x < 0.5 { let s = (core::f64::consts::PI * x).sin(); if s == 0.0 { return f64::NAN; } return core::f64::consts::PI / (s * tgamma(1.0 - x)); }
-            const G: f64 = 7.0;
-            const C: [f64; 9] = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
-            let (z, t) = (x - 1.0, x - 1.0 + G - 0.5);
-            let mut a = C[0];
-            for (i, c) in C.iter().enumerate().skip(1) { a += c / (z + i as f64); }
-            let w = t / (2.0 * core::f64::consts::PI);
-            (0.5 * core::f64::consts::PI + w.sin()) * a * t.powf(z + 0.5) * (-t).exp()
+    pub(crate) fn nextafter(x: f64, y: f64) -> f64 {
+        if x.is_nan() || y.is_nan() {
+            return f64::NAN;
+        }
+        if x == y {
+            return y;
+        }
+        if x == 0.0 {
+            return if y.is_sign_negative() {
+                -f64::from_bits(1)
+            } else {
+                f64::from_bits(1)
+            };
+        }
+        let mut bits = x.to_bits();
+        bits = if (y > x) == (x.is_sign_negative()) {
+            bits.wrapping_sub(1)
+        } else {
+            bits.wrapping_add(1)
+        };
+        f64::from_bits(bits)
+    }
+    pub(crate) fn remainder(x: f64, y: f64) -> f64 {
+        if y.is_infinite() && !x.is_infinite() {
+            return x;
+        }
+        if x.is_nan() || y.is_nan() || y == 0.0 || x.is_infinite() {
+            return f64::NAN;
+        }
+        let r = x - (x / y).round_ties_even() * y;
+        if r == 0.0 {
+            f64::copysign(0.0, x)
+        } else {
+            r
         }
     }
-    plain_fns! {
-        pub(crate) fn lgamma(x: f64) -> f64 { if x == 0.0 || x.is_infinite() || (x < 0.0 && x.fract() == 0.0) { return f64::INFINITY; } tgamma(x).abs().ln() }
-        pub(crate) fn logb(x: f64) -> f64 { if x == 0.0 { return f64::NEG_INFINITY; } let e = x.abs().log2().floor(); let m = x.abs() / 2f64.powf(e); if (0.5..1.0).contains(&m) { e - 1.0 } else { e } }
-        pub(crate) fn nextafter(x: f64, y: f64) -> f64 { if x.is_nan() || y.is_nan() { return f64::NAN; } if x == y { return y; } if x == 0.0 { return if y.is_sign_negative() { -f64::from_bits(1) } else { f64::from_bits(1) }; } let mut bits = x.to_bits(); bits = if (y > x) == (x.is_sign_negative()) { bits.wrapping_sub(1) } else { bits.wrapping_add(1) }; f64::from_bits(bits) }
-        pub(crate) fn remainder(x: f64, y: f64) -> f64 { if y.is_infinite() && !x.is_infinite() { return x; } if x.is_nan() || y.is_nan() || y == 0.0 || x.is_infinite() { return f64::NAN; } let r = x - (x / y).round_ties_even() * y; if r == 0.0 { f64::copysign(0.0, x) } else { r } }
-        pub(crate) fn copysign(x: f64, y: f64) -> f64 { x.copysign(y) }
-        pub(crate) fn fma(x: f64, y: f64, z: f64) -> f64 { x.mul_add(y, z) }
+    pub(crate) fn copysign(x: f64, y: f64) -> f64 {
+        x.copysign(y)
     }
-    plain_fns! {
-        pub(crate) fn frexp(x: f64) -> (f64, i32) { if x == 0.0 || !x.is_finite() { return (x, 0); } let lg = x.abs().log2(); let mut e = lg.floor() as i32 + 1; let mut f = x / 2f64.powi(e); if f.abs() >= 1.0 { e += 1; f /= 2.0; } else if f.abs() < 0.5 { e -= 1; f *= 2.0; } (f, e) }
-        pub(crate) fn ldexp(x: f64, exp: i32) -> f64 { if x == 0.0 || !x.is_finite() { return x; } let (big, small) = (exp / 2, exp - exp / 2); let s = 2f64.powi(big.clamp(-2200, 2200)) * 2f64.powi(small.clamp(-2200, 2200)); x * s }
-        pub(crate) fn modf(x: f64) -> (f64, f64) { let f = x.trunc(); let r = x - f; (f, if r == 0.0 { f64::copysign(0.0, x) } else { r }) }
-        pub(crate) fn remquo(x: f64, y: f64) -> (f64, i32) { let r = remainder(x, y); let mut q = ((x / y).round_ties_even() as i64 & 0x7) as i32; if (x < 0.0) != (y < 0.0) { q -= 8; } (r, q) }
+    pub(crate) fn fma(x: f64, y: f64, z: f64) -> f64 {
+        x.mul_add(y, z)
+    }
+    pub(crate) fn frexp(x: f64) -> (f64, i32) {
+        if x == 0.0 || !x.is_finite() {
+            return (x, 0);
+        }
+        let lg = x.abs().log2();
+        let mut e = lg.floor() as i32 + 1;
+        let mut f = x / 2f64.powi(e);
+        if f.abs() >= 1.0 {
+            e += 1;
+            f /= 2.0;
+        } else if f.abs() < 0.5 {
+            e -= 1;
+            f *= 2.0;
+        }
+        (f, e)
+    }
+    pub(crate) fn ldexp(x: f64, exp: i32) -> f64 {
+        if x == 0.0 || !x.is_finite() {
+            return x;
+        }
+        let (big, small) = (exp / 2, exp - exp / 2);
+        let s = 2f64.powi(big.clamp(-2200, 2200)) * 2f64.powi(small.clamp(-2200, 2200));
+        x * s
+    }
+    pub(crate) fn modf(x: f64) -> (f64, f64) {
+        let f = x.trunc();
+        let r = x - f;
+        (f, if r == 0.0 { f64::copysign(0.0, x) } else { r })
+    }
+    pub(crate) fn remquo(x: f64, y: f64) -> (f64, i32) {
+        let r = remainder(x, y);
+        let mut q = ((x / y).round_ties_even() as i64 & 0x7) as i32;
+        if (x < 0.0) != (y < 0.0) {
+            q -= 8;
+        }
+        (r, q)
     }
 }

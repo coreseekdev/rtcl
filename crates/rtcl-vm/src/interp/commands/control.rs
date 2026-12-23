@@ -5,7 +5,6 @@ use crate::error::{ControlFlow, Error, Result};
 use crate::interp::eval_site::EvalSite;
 use crate::interp::tip280::CmdFrameKind;
 use crate::interp::{Interp, ReturnOptions};
-use crate::types::plain_fns;
 use crate::value::Value;
 
 use super::compat::{
@@ -640,8 +639,8 @@ fn simple_completion_code(s: &str) -> Option<i32> {
     }
 }
 
-plain_fns! {
-    fn opts_text(v: Value) -> String { v.as_str().to_string() }
+fn opts_text(v: Value) -> String {
+    v.as_str().to_string()
 }
 
 fn completion_opts(

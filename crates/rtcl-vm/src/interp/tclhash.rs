@@ -17,17 +17,17 @@
 //! full insert/delete history through [`tcl_order_events`].  Storage maps
 //! stay unordered.
 
-use crate::types::{mut_methods, plain_fns, ref_methods};
+use crate::types::{mut_methods, ref_methods};
 
 // `TclHashStringKey` — multiply by 9, add byte, over UTF-8 bytes.
-plain_fns! {
-    /// `TclHashStringKey` — multiply by 9, add byte, over UTF-8 bytes.
-    pub fn tcl_hash(key: &str) -> u64 {
-        let bytes = key.as_bytes();
-        let mut result = 0u64;
-        for &b in bytes { result = result.wrapping_add(result.wrapping_shl(3).wrapping_add(b as u64)); }
-        result
+/// `TclHashStringKey` — multiply by 9, add byte, over UTF-8 bytes.
+pub fn tcl_hash(key: &str) -> u64 {
+    let bytes = key.as_bytes();
+    let mut result = 0u64;
+    for &b in bytes {
+        result = result.wrapping_add(result.wrapping_shl(3).wrapping_add(b as u64));
     }
+    result
 }
 
 /// One emulated Tcl string-key table.  The keys are borrowed: a listing
@@ -73,8 +73,14 @@ struct TclEntry<'a, K: Copy, S: AsRef<str> + PartialEq> {
 }
 
 impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
-    plain_fns! {
-        pub fn new() -> Self { Self { buckets: vec![0; 4], entries: Vec::new(), rebuild: 12, count: 0, free: Vec::new() } }
+    pub fn new() -> Self {
+        Self {
+            buckets: vec![0; 4],
+            entries: Vec::new(),
+            rebuild: 12,
+            count: 0,
+            free: Vec::new(),
+        }
     }
 
     /// Insert in insertion order.  A key the table already holds is one
@@ -243,8 +249,8 @@ pub fn tcl_order_payload<'a, K: Copy>(items: &[K], key_of: impl Fn(&K) -> &'a st
 /// distance)`.  The histogram counts buckets by chain length (10+ collapsed),
 /// as in tclsh's `Tcl_HashStats`.
 impl Default for TclTableOwned {
-    plain_fns! {
-        fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -260,15 +266,25 @@ impl std::fmt::Debug for TclTableOwned {
 /// ——内存以「峰值活键 + 槽位下标」为界（churn 面零增长）。
 pub type TclTableOwned = TclTable<'static, (), String>;
 
-plain_fns! {
-    pub fn tcl_table_stats(keys: &[String]) -> (u64, [u64; 11], f64) {
-        let mut table = TclTable::<'_, &str, &str>::new();
-        for key in keys { table.insert(key.as_str(), key.as_str()); }
-        let (mut hist, mut entries, mut distance) = ([0u64; 11], 0u64, 0u64);
-        for len in table.bucket_chains() { hist[len.min(10) as usize] += 1; for i in 1..=len { distance += i; } entries += len; }
-        let avg = if entries > 0 { distance as f64 / entries as f64 } else { 0.0 };
-        (table.buckets.len() as u64, hist, avg)
+pub fn tcl_table_stats(keys: &[String]) -> (u64, [u64; 11], f64) {
+    let mut table = TclTable::<'_, &str, &str>::new();
+    for key in keys {
+        table.insert(key.as_str(), key.as_str());
     }
+    let (mut hist, mut entries, mut distance) = ([0u64; 11], 0u64, 0u64);
+    for len in table.bucket_chains() {
+        hist[len.min(10) as usize] += 1;
+        for i in 1..=len {
+            distance += i;
+        }
+        entries += len;
+    }
+    let avg = if entries > 0 {
+        distance as f64 / entries as f64
+    } else {
+        0.0
+    };
+    (table.buckets.len() as u64, hist, avg)
 }
 
 #[cfg(test)]

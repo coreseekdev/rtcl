@@ -10,7 +10,7 @@
 //! must never be embedded in `Error`/`Value` (tests/arch_budgets.rs).
 
 use crate::error::Error;
-use crate::types::{fn_rows, plain_fns};
+use crate::types::fn_rows;
 use crate::value::{tcl_quote, Value};
 
 const KEYS_PLAIN: &str = "-code -level";
@@ -60,52 +60,104 @@ pub struct ReturnOptions {
 }
 
 impl ReturnOptions {
-    plain_fns! {
-        fn base(code: i64, level: i64, error_code: Option<String>, layout: OptionsLayout) -> Self {
-            Self { code, level, error_code, error_info: None, error_stack: None, error_line: 0, data: None, during: None, layout, extra: Vec::new() }
+    fn base(code: i64, level: i64, error_code: Option<String>, layout: OptionsLayout) -> Self {
+        Self {
+            code,
+            level,
+            error_code,
+            error_info: None,
+            error_stack: None,
+            error_line: 0,
+            data: None,
+            during: None,
+            layout,
+            extra: Vec::new(),
         }
     }
 
-    plain_fns! {
-        pub fn plain(code: i64, level: i64) -> Self { Self::base(code, level, None, OptionsLayout::Plain) }
+    pub fn plain(code: i64, level: i64) -> Self {
+        Self::base(code, level, None, OptionsLayout::Plain)
     }
 
     // Error completion options.  `payload` selects the raise-site key
     // order (an error whose object carries a return-style `-errorcode`),
     // `parse_arith` the parse/ARITH tail-stack order.
-    plain_fns! {
-        /// Error completion options.  `payload` selects the raise-site key
-        /// order (an error whose object carries a return-style `-errorcode`),
-        /// `parse_arith` the parse/ARITH tail-stack order.
-        pub fn error(code: i64, level: i64, error_code: String, error_info: String, error_stack: String, error_line: usize, payload: bool, parse_arith: bool) -> Self {
-            let layout = if payload { OptionsLayout::ErrorPayloadFirst } else if parse_arith { OptionsLayout::ErrorParseStackLast } else { OptionsLayout::ErrorRaise };
-            let mut o = Self::base(code, level, Some(error_code), layout);
-            o.error_info = Some(error_info); o.error_stack = Some(error_stack); o.error_line = error_line; o
-        }
+    /// Error completion options.  `payload` selects the raise-site key
+    /// order (an error whose object carries a return-style `-errorcode`),
+    /// `parse_arith` the parse/ARITH tail-stack order.
+    pub fn error(
+        code: i64,
+        level: i64,
+        error_code: String,
+        error_info: String,
+        error_stack: String,
+        error_line: usize,
+        payload: bool,
+        parse_arith: bool,
+    ) -> Self {
+        let layout = if payload {
+            OptionsLayout::ErrorPayloadFirst
+        } else if parse_arith {
+            OptionsLayout::ErrorParseStackLast
+        } else {
+            OptionsLayout::ErrorRaise
+        };
+        let mut o = Self::base(code, level, Some(error_code), layout);
+        o.error_info = Some(error_info);
+        o.error_stack = Some(error_stack);
+        o.error_line = error_line;
+        o
     }
 
     // Error completion: key-order policy (raise-site vs return-payload
     // vs parse/ARITH) is decided here, not by callers.
-    plain_fns! {
-        /// Error completion: key-order policy (raise-site vs return-payload
-        /// vs parse/ARITH) is decided here, not by callers.
-        pub fn from_error(err: &Error, code: i64, level: i64, error_info: String, error_stack: String, error_line: usize) -> Self {
-            let error_code = err.tcl_error_code();
-            let payload = matches!(err, Error::InvalidCommand { .. } | Error::ControlFlow { error_code: Some(_), .. });
-            let parse_arith = matches!(err, Error::Syntax { .. }) || error_code.starts_with("ARITH");
-            Self::error(code, level, error_code, error_info, error_stack, error_line, payload, parse_arith)
-        }
+    /// Error completion: key-order policy (raise-site vs return-payload
+    /// vs parse/ARITH) is decided here, not by callers.
+    pub fn from_error(
+        err: &Error,
+        code: i64,
+        level: i64,
+        error_info: String,
+        error_stack: String,
+        error_line: usize,
+    ) -> Self {
+        let error_code = err.tcl_error_code();
+        let payload = matches!(
+            err,
+            Error::InvalidCommand { .. }
+                | Error::ControlFlow {
+                    error_code: Some(_),
+                    ..
+                }
+        );
+        let parse_arith = matches!(err, Error::Syntax { .. }) || error_code.starts_with("ARITH");
+        Self::error(
+            code,
+            level,
+            error_code,
+            error_info,
+            error_stack,
+            error_line,
+            payload,
+            parse_arith,
+        )
     }
 
     // A `return`-style completion (`catch`'s option variable): the raw
     // pending level/ret_code as tclsh reports them.
-    plain_fns! {
-        /// A `return`-style completion (`catch`'s option variable): the raw
-        /// pending level/ret_code as tclsh reports them.
-        pub fn completion(code: i64, level: i64, error_code: Option<String>) -> Self {
-            let layout = if level == 0 { OptionsLayout::Plain } else if error_code.is_some() { OptionsLayout::ReturnWithEc } else if code == 1 { OptionsLayout::ReturnErrorNoEc } else { OptionsLayout::Plain };
-            Self::base(code, level, error_code, layout)
-        }
+    /// A `return`-style completion (`catch`'s option variable): the raw
+    /// pending level/ret_code as tclsh reports them.
+    pub fn completion(code: i64, level: i64, error_code: Option<String>) -> Self {
+        let layout = if level == 0 {
+            OptionsLayout::Plain
+        } else if error_code.is_some() {
+            OptionsLayout::ReturnWithEc
+        } else if code == 1 {
+            OptionsLayout::ReturnErrorNoEc
+        } else {
+            OptionsLayout::Plain
+        };
+        Self::base(code, level, error_code, layout)
     }
 
     /// `return` 的剩余选项（returnOpts）——渲染前置面。

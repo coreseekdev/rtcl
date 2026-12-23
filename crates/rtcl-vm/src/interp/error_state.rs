@@ -7,7 +7,7 @@
 //! **cold** (only touched on an error path); it must never be embedded in
 //! `Error`, `Value`, or `CallFrame` (see tests/arch_budgets.rs).
 
-use crate::types::{fn_rows, mut_methods, plain_fns, ref_methods};
+use crate::types::{fn_rows, mut_methods, ref_methods};
 use crate::value::Value;
 
 /// Saved log-event window (trace callback / eval isolation): the six
@@ -54,19 +54,17 @@ pub struct ErrorStack {
 // `incrScalar1Imm`→`incrScalarImm`、`invokeStk1`→`invokeStk`；8.6
 // 的词形随 8.6 编译器走）。只认已知的操作码词族——`syntax`/
 // `returnImm`/命令词列表原样返回。
-plain_fns! {
-    pub fn op_word_91(w: &str) -> String {
-        const FAMILIES: &str = "loadScalar loadArray storeScalar storeArray incrScalar incrArray lappendScalar lappendArray unsetScalar unsetArray invokeStk";
-        for f in FAMILIES.split(' ') {
-            match w.strip_prefix(f) {
-                Some("1" | "4") => return f.to_string(),
-                // perf-lint:expect(PERF012, reason = "flag-name construction in cold trace introspection")
-                Some("1Imm" | "4Imm") => return format!("{f}Imm"),
-                _ => {}
-            }
+pub fn op_word_91(w: &str) -> String {
+    const FAMILIES: &str = "loadScalar loadArray storeScalar storeArray incrScalar incrArray lappendScalar lappendArray unsetScalar unsetArray invokeStk";
+    for f in FAMILIES.split(' ') {
+        match w.strip_prefix(f) {
+            Some("1" | "4") => return f.to_string(),
+            // perf-lint:expect(PERF012, reason = "flag-name construction in cold trace introspection")
+            Some("1Imm" | "4Imm") => return format!("{f}Imm"),
+            _ => {}
         }
-        w.to_string()
     }
+    w.to_string()
 }
 
 impl ErrorStack {
@@ -179,8 +177,11 @@ pub struct ErrorState {
 }
 
 impl ErrorState {
-    plain_fns! {
-        pub fn new() -> Self { Self { err_line: 1, ..Self::default() } }
+    pub fn new() -> Self {
+        Self {
+            err_line: 1,
+            ..Self::default()
+        }
     }
 }
 

@@ -7,7 +7,6 @@ use crate::error::{Error, Result};
 use crate::interp::eval_site::EvalSite;
 use crate::interp::tip280::CmdFrameKind;
 use crate::interp::{Interp, InvalidationReason, ProcDef, UpvarLink};
-use crate::types::plain_fns;
 use crate::value::Value;
 
 use super::super::Rc;
@@ -17,9 +16,11 @@ use super::list::{set_error_code, strict_list, tcl_get_int};
 use crate::interp::error_code as ec;
 use crate::interp::varmap::FxHashedMap as HashMap;
 
-plain_fns! {
-    fn sym_text(interp: &Interp, id: perf_guard::SymId) -> String { interp.syms.borrow().get(id).to_string() }
-    fn intern_sym(interp: &mut Interp, s: &str) -> perf_guard::SymId { interp.syms.borrow_mut().intern(s) }
+fn sym_text(interp: &Interp, id: perf_guard::SymId) -> String {
+    interp.syms.borrow().get(id).to_string()
+}
+fn intern_sym(interp: &mut Interp, s: &str) -> perf_guard::SymId {
+    interp.syms.borrow_mut().intern(s)
 }
 fn coded_msg(interp: &mut Interp, code: &str, msg: impl Into<String>) -> Error {
     set_error_code(interp, code);
@@ -85,12 +86,14 @@ fn parse_param_specs(params: &[Value]) -> Result<Vec<(String, Option<String>)>> 
     Ok(specs)
 }
 
-plain_fns! {
-    /// X15/info-30：info body 的 cooked 渲染（body_braced 帧调用——
-    /// `\`+`\n`+随缘空白 → 单空格）。
-    pub fn cook_body_value(raw: &str) -> String { cook_braced_bsnl(raw) }
-    /// X15/info-frame（oracle info-30 律）：braced 词值 cooking。
-    fn cook_braced_bsnl(content: &str) -> String { rtcl_parser::cook_braced_bsnl(content) }
+/// X15/info-30：info body 的 cooked 渲染（body_braced 帧调用——
+/// `\`+`\n`+随缘空白 → 单空格）。
+pub fn cook_body_value(raw: &str) -> String {
+    cook_braced_bsnl(raw)
+}
+/// X15/info-frame（oracle info-30 律）：braced 词值 cooking。
+fn cook_braced_bsnl(content: &str) -> String {
+    rtcl_parser::cook_braced_bsnl(content)
 }
 
 /// TIP #280 provenance for `proc` / `apply` body arguments: resolves source

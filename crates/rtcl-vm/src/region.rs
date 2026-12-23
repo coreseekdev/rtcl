@@ -488,35 +488,66 @@ pub(crate) fn funnel_settle(
 }
 
 impl MemEpoch {
-    expr_fns! {
-        fn assert_owner(&self) { debug_assert_eq!( std::thread::current().id(), self.owner, "区栈跨线程使用（census I6）" ); }
-        /// 块下标是否有效（活块；含 refs=0 的驻留块）。
-        fn block_live(&self, b: usize) -> bool { b != usize::MAX && self.blocks.get(b).is_some_and(|blk| blk.is_some()) }
-        /// 当前游标块是否有效（活块；含 refs=0 的驻留块）。
-        fn cur_block_live(&self) -> bool { self.block_live(self.cur_block) }
-        /// 帧引用配平（弹帧共有）：末引用触发墓碑/驻留。
-        fn release_frame_ref(&mut self, block: usize) { if block == usize::MAX { return; } let n = self.block_refs[block] - 1; self.block_refs[block] = n; if n == 0 { self.tombstone_block(block); } }
-        /// 冻结栈顶真帧（Err 臂——census I4）。
-        fn freeze_frame_top(&mut self) { self.assert_owner(); if let Some(f) = self.frames.last_mut() { if !f.frozen { f.frozen = true; self.stat_freezes += 1; } } }
+    fn assert_owner(&self) {
+        debug_assert_eq!(
+            std::thread::current().id(),
+            self.owner,
+            "区栈跨线程使用（census I6）"
+        );
+    }
+    /// 块下标是否有效（活块；含 refs=0 的驻留块）。
+    fn block_live(&self, b: usize) -> bool {
+        b != usize::MAX && self.blocks.get(b).is_some_and(|blk| blk.is_some())
+    }
+    /// 当前游标块是否有效（活块；含 refs=0 的驻留块）。
+    fn cur_block_live(&self) -> bool {
+        self.block_live(self.cur_block)
+    }
+    /// 帧引用配平（弹帧共有）：末引用触发墓碑/驻留。
+    fn release_frame_ref(&mut self, block: usize) {
+        if block == usize::MAX {
+            return;
+        }
+        let n = self.block_refs[block] - 1;
+        self.block_refs[block] = n;
+        if n == 0 {
+            self.tombstone_block(block);
+        }
+    }
+    /// 冻结栈顶真帧（Err 臂——census I4）。
+    fn freeze_frame_top(&mut self) {
+        self.assert_owner();
+        if let Some(f) = self.frames.last_mut() {
+            if !f.frozen {
+                f.frozen = true;
+                self.stat_freezes += 1;
+            }
+        }
     }
 }
 
-expr_fns! {
-        /// 漏斗入（census §4.1 族 1——结果漏斗推点）：只记层数，真帧惰性
-        /// （命令体首次区分配时由 [`region_alloc_bytes`] 推入）。
-        #[inline]
-        pub(crate) fn region_frame_enter() { FRAME_OPEN.with(|c| c.set(c.get() + 1)); }
-        /// ownership 位的 debug 交叉验证（census §5.1 方案②）：指针（及长度）
-        /// 是否落在活帧窗口内。release 下恒真——调用面在 `debug_assert!` 内
-        /// （表达式仍需可编译，函数体恒真零成本）。
-        #[cfg(debug_assertions)]
-        pub(crate) fn region_ptr_live(p: *const u8, len: usize) -> bool { with_epoch(|m| m.ptr_in_live_frames(p, len)).unwrap_or(false) }
-        /// release 形（见上）。
-        #[cfg(not(debug_assertions))]
-        pub(crate) fn region_ptr_live(_p: *const u8, _len: usize) -> bool { true }
-        /// mem_epoch 区代（报告口径；与编译代 tier1_epoch 无关；区单测断言）。
-        #[allow(dead_code)]
-        pub(crate) fn region_epoch() -> u64 { with_epoch(|m| m.epoch).unwrap_or(0) }
+/// 漏斗入（census §4.1 族 1——结果漏斗推点）：只记层数，真帧惰性
+/// （命令体首次区分配时由 [`region_alloc_bytes`] 推入）。
+#[inline]
+pub(crate) fn region_frame_enter() {
+    FRAME_OPEN.with(|c| c.set(c.get() + 1));
+}
+/// ownership 位的 debug 交叉验证（census §5.1 方案②）：指针（及长度）
+/// 是否落在活帧窗口内。release 下恒真——调用面在 `debug_assert!` 内
+/// （表达式仍需可编译，函数体恒真零成本）。
+#[cfg(debug_assertions)]
+pub(crate) fn region_ptr_live(p: *const u8, len: usize) -> bool {
+    with_epoch(|m| m.ptr_in_live_frames(p, len)).unwrap_or(false)
+}
+/// release 形（见上）。
+#[cfg(not(debug_assertions))]
+pub(crate) fn region_ptr_live(_p: *const u8, _len: usize) -> bool {
+    true
+}
+/// mem_epoch 区代（报告口径；与编译代 tier1_epoch 无关；区单测断言）。
+#[allow(dead_code)]
+pub(crate) fn region_epoch() -> u64 {
+    with_epoch(|m| m.epoch).unwrap_or(0)
 }
 
 #[cfg(test)]

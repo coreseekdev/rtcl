@@ -23,7 +23,6 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::interp::error_code as ec;
 use crate::interp::eventloop;
 use crate::interp::Interp;
-use crate::types::plain_fns;
 use crate::value::Value;
 
 /// Current monotonic time in milliseconds, from the host clock.
@@ -71,8 +70,8 @@ fn epoch_microseconds(interp: &Interp) -> u64 {
     }
 }
 
-plain_fns! {
-    fn now_ms(interp: &Interp) -> u64 { interp.host.clock.now_ms() as u64 }
+fn now_ms(interp: &Interp) -> u64 {
+    interp.host.clock.now_ms() as u64
 }
 
 /// Propagate an `exit` completed inside an event handler.
@@ -290,8 +289,8 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn schedule_event(interp: &mut Interp, delay_ms: u64, script: String, is_idle: bool) -> u64 {
     schedule_event_info(interp, delay_ms, script, is_idle, 0, 0)
 }
-plain_fns! {
-    fn after_id_value(id: u64) -> Value { Value::from_str(&format!("after#{}", id)) }
+fn after_id_value(id: u64) -> Value {
+    Value::from_str(&format!("after#{}", id))
 }
 
 /// X13/timer-14.x：带信息域的排程（timer in = monotonic 绝对 µs、

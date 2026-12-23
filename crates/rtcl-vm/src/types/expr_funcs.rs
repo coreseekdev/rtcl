@@ -4,32 +4,92 @@ use core::cmp::Ordering;
 use num_traits::Signed;
 
 use crate::error::{Error, Result};
-use crate::types::{fn_rows, plain_fns};
+use crate::types::fn_rows;
 use crate::value::Value;
 
-plain_fns! {
-    fn nan_err() -> Error { Error::Msg("floating point value is Not a Number".to_string()) }
-    fn too_large_err() -> Error { Error::Msg("integer value too large to represent".to_string()) }
-    fn sqrt_negative_err() -> Error { Error::runtime("square root of negative argument", crate::error::ErrorCode::InvalidOp) }
-    fn value_arg_err(expected: &str, v: &Value) -> Error { Error::Msg(crate::value::expected_report(expected, v)) }
-    /// tclsh math-domain failure (`ARITH DOMAIN {...}`).
-    pub(crate) fn domain_error() -> Error { Error::runtime("domain error: argument not in valid range", crate::error::ErrorCode::Generic) }
-    /// A float `Value` carrying Tcl's canonical string form.
-    pub(crate) fn float_value(f: f64) -> Value { Value::from_float(f) }
-    fn float_result(t: f64) -> Result<Value> { trunc_to_value(t, true) }
+fn nan_err() -> Error {
+    Error::Msg("floating point value is Not a Number".to_string())
+}
+fn too_large_err() -> Error {
+    Error::Msg("integer value too large to represent".to_string())
+}
+fn sqrt_negative_err() -> Error {
+    Error::runtime(
+        "square root of negative argument",
+        crate::error::ErrorCode::InvalidOp,
+    )
+}
+fn value_arg_err(expected: &str, v: &Value) -> Error {
+    Error::Msg(crate::value::expected_report(expected, v))
+}
+/// tclsh math-domain failure (`ARITH DOMAIN {...}`).
+pub(crate) fn domain_error() -> Error {
+    Error::runtime(
+        "domain error: argument not in valid range",
+        crate::error::ErrorCode::Generic,
+    )
+}
+/// A float `Value` carrying Tcl's canonical string form.
+pub(crate) fn float_value(f: f64) -> Value {
+    Value::from_float(f)
+}
+fn float_result(t: f64) -> Result<Value> {
+    trunc_to_value(t, true)
 }
 
-plain_fns! {
-    #[inline]
-    fn numeric_bool(v: &Value, nan_err: impl FnOnce() -> Error) -> Option<Result<bool>> { v.as_int().map(|i| Ok(i != 0)).or_else(|| v.as_float().map(|f| if f.is_nan() { Err(nan_err()) } else { Ok(f != 0.0) })) }
-    #[inline]
-    fn trunc_to_value(t: f64, keep_big: bool) -> Result<Value> { use super::bignum::{big_from_f64, to_i64_wrap, to_value, IntRep}; if t >= -(2f64.powi(63)) && t < 2f64.powi(63) { return Ok(Value::from_int(t as i64)); } let b = big_from_f64(t).ok_or_else(|| too_large_err())?; Ok(if keep_big { to_value(IntRep::Big(b)) } else { Value::from_int(to_i64_wrap(&b)) }) }
-    fn fix_rand_seed(seed: i64) -> i64 { let seed = seed & 0x7FFF_FFFF; if seed == 0 || seed == 0x7FFF_FFFF { seed ^ 1_2345_9876 } else { seed } }
-    fn rand_cell(rand_seed: usize) -> &'static std::cell::Cell<Option<i64>> { unsafe { &(*(rand_seed as *const crate::interp::Interp)).rand_seed } }
-    #[inline]
-    fn binary_float(name: &str, args: &[Value], f: impl FnOnce(f64, f64) -> Result<f64>) -> Result<Value> { require_args(name, 2, args.len())?; match (args[0].as_float(), args[1].as_float()) { (Some(a), Some(b)) => Ok(float_value(f(a, b)?)), (None, _) => Err(value_arg_err("floating-point number", &args[0])), (_, None) => Err(value_arg_err("floating-point number", &args[1])) } }
-    #[inline]
-    fn unary_class(name: &str, args: &[Value], f: impl FnOnce(FpClass) -> bool) -> Result<Value> { require_args(name, 1, args.len())?; Ok(Value::from_int(f(fp_class(&args[0])?) as i64)) }
+#[inline]
+fn numeric_bool(v: &Value, nan_err: impl FnOnce() -> Error) -> Option<Result<bool>> {
+    v.as_int().map(|i| Ok(i != 0)).or_else(|| {
+        v.as_float().map(|f| {
+            if f.is_nan() {
+                Err(nan_err())
+            } else {
+                Ok(f != 0.0)
+            }
+        })
+    })
+}
+#[inline]
+fn trunc_to_value(t: f64, keep_big: bool) -> Result<Value> {
+    use super::bignum::{big_from_f64, to_i64_wrap, to_value, IntRep};
+    if t >= -(2f64.powi(63)) && t < 2f64.powi(63) {
+        return Ok(Value::from_int(t as i64));
+    }
+    let b = big_from_f64(t).ok_or_else(|| too_large_err())?;
+    Ok(if keep_big {
+        to_value(IntRep::Big(b))
+    } else {
+        Value::from_int(to_i64_wrap(&b))
+    })
+}
+fn fix_rand_seed(seed: i64) -> i64 {
+    let seed = seed & 0x7FFF_FFFF;
+    if seed == 0 || seed == 0x7FFF_FFFF {
+        seed ^ 1_2345_9876
+    } else {
+        seed
+    }
+}
+fn rand_cell(rand_seed: usize) -> &'static std::cell::Cell<Option<i64>> {
+    unsafe { &(*(rand_seed as *const crate::interp::Interp)).rand_seed }
+}
+#[inline]
+fn binary_float(
+    name: &str,
+    args: &[Value],
+    f: impl FnOnce(f64, f64) -> Result<f64>,
+) -> Result<Value> {
+    require_args(name, 2, args.len())?;
+    match (args[0].as_float(), args[1].as_float()) {
+        (Some(a), Some(b)) => Ok(float_value(f(a, b)?)),
+        (None, _) => Err(value_arg_err("floating-point number", &args[0])),
+        (_, None) => Err(value_arg_err("floating-point number", &args[1])),
+    }
+}
+#[inline]
+fn unary_class(name: &str, args: &[Value], f: impl FnOnce(FpClass) -> bool) -> Result<Value> {
+    require_args(name, 1, args.len())?;
+    Ok(Value::from_int(f(fp_class(&args[0])?) as i64))
 }
 
 // Tcl boolean word parsing: case-insensitive, any unique-prefix
@@ -37,13 +97,58 @@ plain_fns! {
 // ("o" — on/off) or unrecognized strings.  9.1 起不再 trim：带首尾空白
 // 的串不是布尔（`expr {" true " && 1}` → expected boolean value but
 // got " true "；裸词 ` true ` 由词法空白跳过处理，不受影响）。
-plain_fns! {
-    pub(crate) fn bool_from_string(s: &str) -> Option<bool> { let lower = s.to_ascii_lowercase(); if lower.is_empty() { return None; } let mut candidates = ["true", "false", "yes", "no", "on", "off"].iter().filter(|word| word.starts_with(lower.as_str())); let first = *candidates.next()?; if candidates.next().is_some() { return None; } Some(matches!(first, "true" | "yes" | "on")) }
-    #[inline]
-    pub fn strict_bool(v: &Value) -> Result<bool> { if let Some(r) = numeric_bool(v, nan_err) { return r; } bool_from_string(v.as_str()).map_or_else(|| Err(Error::Msg(crate::value::expected_report("boolean value", v))), Ok) }
-    pub(crate) fn not_operand(v: &Value) -> Result<bool> { let err = || super::expr_ops::operand_class_error(v, "!", super::expr_ops::Side::Unary); if let Some(r) = numeric_bool(v, err) { return r; } bool_from_string(v.as_str()).map_or_else(|| Err(err()), Ok) }
-    pub(crate) fn nan_pair(a: &Value, b: &Value) -> bool { let numeric = |v: &Value| v.as_int().is_some() || v.as_float().is_some(); let nan = |v: &Value| v.as_float().map(|f| f.is_nan()).unwrap_or(false); numeric(a) && numeric(b) && (nan(a) || nan(b)) }
-    pub(crate) fn numeric_cmp(a: &Value, b: &Value) -> Option<Ordering> { use super::bignum::{cmp_rep_float, int_rep, IntRep}; match (int_rep(a), int_rep(b)) { (Some(IntRep::I64(x)), Some(IntRep::I64(y))) => Some(x.cmp(&y)), (Some(x), Some(y)) => Some(x.to_big().cmp(&y.to_big())), (Some(x), None) => b.as_float().and_then(|y| cmp_rep_float(&x, y)), (None, Some(y)) => a.as_float().and_then(|x| cmp_rep_float(&y, x).map(Ordering::reverse)), (None, None) => a.as_float()?.partial_cmp(&b.as_float()?) } }
+pub(crate) fn bool_from_string(s: &str) -> Option<bool> {
+    let lower = s.to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let mut candidates = ["true", "false", "yes", "no", "on", "off"]
+        .iter()
+        .filter(|word| word.starts_with(lower.as_str()));
+    let first = *candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    Some(matches!(first, "true" | "yes" | "on"))
+}
+#[inline]
+pub fn strict_bool(v: &Value) -> Result<bool> {
+    if let Some(r) = numeric_bool(v, nan_err) {
+        return r;
+    }
+    bool_from_string(v.as_str()).map_or_else(
+        || {
+            Err(Error::Msg(crate::value::expected_report(
+                "boolean value",
+                v,
+            )))
+        },
+        Ok,
+    )
+}
+pub(crate) fn not_operand(v: &Value) -> Result<bool> {
+    let err = || super::expr_ops::operand_class_error(v, "!", super::expr_ops::Side::Unary);
+    if let Some(r) = numeric_bool(v, err) {
+        return r;
+    }
+    bool_from_string(v.as_str()).map_or_else(|| Err(err()), Ok)
+}
+pub(crate) fn nan_pair(a: &Value, b: &Value) -> bool {
+    let numeric = |v: &Value| v.as_int().is_some() || v.as_float().is_some();
+    let nan = |v: &Value| v.as_float().map(|f| f.is_nan()).unwrap_or(false);
+    numeric(a) && numeric(b) && (nan(a) || nan(b))
+}
+pub(crate) fn numeric_cmp(a: &Value, b: &Value) -> Option<Ordering> {
+    use super::bignum::{cmp_rep_float, int_rep, IntRep};
+    match (int_rep(a), int_rep(b)) {
+        (Some(IntRep::I64(x)), Some(IntRep::I64(y))) => Some(x.cmp(&y)),
+        (Some(x), Some(y)) => Some(x.to_big().cmp(&y.to_big())),
+        (Some(x), None) => b.as_float().and_then(|y| cmp_rep_float(&x, y)),
+        (None, Some(y)) => a
+            .as_float()
+            .and_then(|x| cmp_rep_float(&y, x).map(Ordering::reverse)),
+        (None, None) => a.as_float()?.partial_cmp(&b.as_float()?),
+    }
 }
 
 fn_rows! {
@@ -59,18 +164,82 @@ fn_rows! {
 // Not a Number"); doubles truncate toward zero exactly; `wrap` takes the
 // low 64 bits of the exact integer (9.1's `wide()` alone), otherwise
 // bignums survive (`int()`/`entier()` in 9.1).
-plain_fns! {
-    fn int_or_entier(v: &Value, keep_big: bool) -> Result<Value> {
-        use super::bignum::{to_i64_wrap, to_value, IntRep};
-        if let Some(rep) = super::bignum::int_rep(v) { return Ok(match rep { IntRep::I64(i) => Value::from_int(i), big if keep_big => to_value(big), big => Value::from_int(to_i64_wrap(&big.to_big())) }); }
-        match v.as_float() { Some(n) if n.is_nan() => Err(nan_err()), Some(n) if n.is_infinite() => Err(too_large_err()), Some(n) => trunc_to_value(n.trunc(), keep_big), None => Err(value_arg_err("number", v)) }
+fn int_or_entier(v: &Value, keep_big: bool) -> Result<Value> {
+    use super::bignum::{to_i64_wrap, to_value, IntRep};
+    if let Some(rep) = super::bignum::int_rep(v) {
+        return Ok(match rep {
+            IntRep::I64(i) => Value::from_int(i),
+            big if keep_big => to_value(big),
+            big => Value::from_int(to_i64_wrap(&big.to_big())),
+        });
     }
-    fn require_args(name: &str, expected: usize, actual: usize) -> Result<()> { if actual == expected { return Ok(()); } let kind = if actual < expected { "not enough" } else { "too many" }; Err(Error::Msg(format!("{kind} arguments for math function \"{name}\""))) }
-    pub(crate) fn f64_arg(v: &Value) -> Result<f64> { if let Some(rep) = super::bignum::int_rep(v) { return Ok(match rep { super::bignum::IntRep::I64(i) => i as f64, super::bignum::IntRep::Big(b) => super::bignum::to_f64(&b) }); } match v.as_float() { Some(f) if !f.is_nan() => Ok(f), Some(_) => Err(nan_err()), None => Err(value_arg_err("floating-point number", v)) } }
-    pub(crate) fn fp_classify_word(v: &Value) -> Result<&'static str> { Ok(match fp_class(v)? { FpClass::Zero => "zero", FpClass::Subnormal => "subnormal", FpClass::Normal => "normal", FpClass::Infinite => "infinite", FpClass::Nan => "nan" }) }
-    fn check_double(r: f64, errno_err: bool) -> Result<Value> { if r.is_nan() { return Err(domain_error()); } if errno_err && r.is_subnormal() { return Err(Error::Msg("floating-point value too large to represent".to_string())); } Ok(float_value(r)) }
-    fn c99_unary(name: &str, args: &[Value], errno_err: bool, f: impl Fn(f64) -> f64) -> Result<Value> { require_args(name, 1, args.len())?; let x = f64_arg(&args[0])?; check_double(f(x), errno_err) }
-    fn c99_binary(name: &str, args: &[Value], errno_err: bool, f: impl Fn(f64, f64) -> f64) -> Result<Value> { require_args(name, 2, args.len())?; let (a, b) = (f64_arg(&args[0])?, f64_arg(&args[1])?); check_double(f(a, b), errno_err) }
+    match v.as_float() {
+        Some(n) if n.is_nan() => Err(nan_err()),
+        Some(n) if n.is_infinite() => Err(too_large_err()),
+        Some(n) => trunc_to_value(n.trunc(), keep_big),
+        None => Err(value_arg_err("number", v)),
+    }
+}
+fn require_args(name: &str, expected: usize, actual: usize) -> Result<()> {
+    if actual == expected {
+        return Ok(());
+    }
+    let kind = if actual < expected {
+        "not enough"
+    } else {
+        "too many"
+    };
+    Err(Error::Msg(format!(
+        "{kind} arguments for math function \"{name}\""
+    )))
+}
+pub(crate) fn f64_arg(v: &Value) -> Result<f64> {
+    if let Some(rep) = super::bignum::int_rep(v) {
+        return Ok(match rep {
+            super::bignum::IntRep::I64(i) => i as f64,
+            super::bignum::IntRep::Big(b) => super::bignum::to_f64(&b),
+        });
+    }
+    match v.as_float() {
+        Some(f) if !f.is_nan() => Ok(f),
+        Some(_) => Err(nan_err()),
+        None => Err(value_arg_err("floating-point number", v)),
+    }
+}
+pub(crate) fn fp_classify_word(v: &Value) -> Result<&'static str> {
+    Ok(match fp_class(v)? {
+        FpClass::Zero => "zero",
+        FpClass::Subnormal => "subnormal",
+        FpClass::Normal => "normal",
+        FpClass::Infinite => "infinite",
+        FpClass::Nan => "nan",
+    })
+}
+fn check_double(r: f64, errno_err: bool) -> Result<Value> {
+    if r.is_nan() {
+        return Err(domain_error());
+    }
+    if errno_err && r.is_subnormal() {
+        return Err(Error::Msg(
+            "floating-point value too large to represent".to_string(),
+        ));
+    }
+    Ok(float_value(r))
+}
+fn c99_unary(name: &str, args: &[Value], errno_err: bool, f: impl Fn(f64) -> f64) -> Result<Value> {
+    require_args(name, 1, args.len())?;
+    let x = f64_arg(&args[0])?;
+    check_double(f(x), errno_err)
+}
+fn c99_binary(
+    name: &str,
+    args: &[Value],
+    errno_err: bool,
+    f: impl Fn(f64, f64) -> f64,
+) -> Result<Value> {
+    require_args(name, 2, args.len())?;
+    let (a, b) = (f64_arg(&args[0])?, f64_arg(&args[1])?);
+    check_double(f(a, b), errno_err)
 }
 
 /// IEEE 浮点分类（fpclassify 的五类）。
@@ -83,10 +252,39 @@ enum FpClass {
     Nan,
 }
 
-plain_fns! {
-    fn classify(d: f64) -> FpClass { match d { x if x.is_nan() => FpClass::Nan, x if x.is_infinite() => FpClass::Infinite, 0.0 => FpClass::Zero, x if x.is_subnormal() => FpClass::Subnormal, _ => FpClass::Normal } }
-    fn fp_class(v: &Value) -> Result<FpClass> { use super::bignum::IntRep; if let Some(IntRep::I64(i)) = super::bignum::int_rep(v) { return Ok(if i == 0 { FpClass::Zero } else { FpClass::Normal }); } v.as_float().map(classify).ok_or_else(|| value_arg_err("number", v)) }
-    fn int_arg_32(v: &Value) -> Result<i32> { use super::bignum::IntRep; let l: i64 = match super::bignum::int_rep(v) { Some(IntRep::I64(i)) => i, Some(IntRep::Big(b)) => i64::try_from(b.clone()).map_err(|_| too_large_err())?, None => return Err(value_arg_err("integer", v)) }; if !(i32::MIN as i64..=u32::MAX as i64).contains(&l) { return Err(too_large_err()); } Ok(l as u32 as i32) }
+fn classify(d: f64) -> FpClass {
+    match d {
+        x if x.is_nan() => FpClass::Nan,
+        x if x.is_infinite() => FpClass::Infinite,
+        0.0 => FpClass::Zero,
+        x if x.is_subnormal() => FpClass::Subnormal,
+        _ => FpClass::Normal,
+    }
+}
+fn fp_class(v: &Value) -> Result<FpClass> {
+    use super::bignum::IntRep;
+    if let Some(IntRep::I64(i)) = super::bignum::int_rep(v) {
+        return Ok(if i == 0 {
+            FpClass::Zero
+        } else {
+            FpClass::Normal
+        });
+    }
+    v.as_float()
+        .map(classify)
+        .ok_or_else(|| value_arg_err("number", v))
+}
+fn int_arg_32(v: &Value) -> Result<i32> {
+    use super::bignum::IntRep;
+    let l: i64 = match super::bignum::int_rep(v) {
+        Some(IntRep::I64(i)) => i,
+        Some(IntRep::Big(b)) => i64::try_from(b.clone()).map_err(|_| too_large_err())?,
+        None => return Err(value_arg_err("integer", v)),
+    };
+    if !(i32::MIN as i64..=u32::MAX as i64).contains(&l) {
+        return Err(too_large_err());
+    }
+    Ok(l as u32 as i32)
 }
 
 fn_rows! {

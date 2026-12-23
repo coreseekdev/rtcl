@@ -72,7 +72,10 @@ pub struct FxHasher {
 }
 
 impl FxHasher {
-    expr_fns! { #[inline] fn add(&mut self, word: u64) { self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(FX_SEED); } }
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(FX_SEED);
+    }
 }
 
 // Only `write` + `write_u8` are exercised (`Hash for str` decomposes to
@@ -110,7 +113,10 @@ impl core::hash::Hasher for FxHasher {
         }
     }
 
-    expr_fns! { #[inline] fn write_u8(&mut self, i: u8) { self.add(i as u64); } }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add(i as u64);
+    }
 }
 
 type FastBuild = std::hash::BuildHasherDefault<FxHasher>;
@@ -134,12 +140,59 @@ pub struct SeriesRep {
 }
 
 impl SeriesRep {
-    expr_fns! {
-        fn int(start: i64, step: i64, len: i64) -> Self { SeriesRep { is_double: false, start, step, dstart: 0.0, dstep: 1.0, len, precision: 0 } }
-        fn float(dstart: f64, dstep: f64, len: i64, precision: u32) -> Self { SeriesRep { is_double: true, start: 0, step: 1, dstart, dstep, len, precision } }
-        pub fn element(&self, i: i64) -> Value { if self.is_double { Value::from_float(round_precision(if i == 0 { self.dstart } else { self.dstart + (i as f64) * self.dstep }, self.precision)) } else { Value::from_int(self.start.wrapping_add(i.wrapping_mul(self.step))) } }
-        /// Sub-series `first..=last` (already clamped by the caller).
-        pub fn slice(&self, first: i64, last: i64) -> SeriesRep { let len = (last - first + 1).max(0); if self.is_double { Self::float(self.dstart + (first as f64) * self.dstep, self.dstep, len, self.precision) } else { Self::int(self.start.wrapping_add(first.wrapping_mul(self.step)), self.step, len) } }
+    fn int(start: i64, step: i64, len: i64) -> Self {
+        SeriesRep {
+            is_double: false,
+            start,
+            step,
+            dstart: 0.0,
+            dstep: 1.0,
+            len,
+            precision: 0,
+        }
+    }
+    fn float(dstart: f64, dstep: f64, len: i64, precision: u32) -> Self {
+        SeriesRep {
+            is_double: true,
+            start: 0,
+            step: 1,
+            dstart,
+            dstep,
+            len,
+            precision,
+        }
+    }
+    pub fn element(&self, i: i64) -> Value {
+        if self.is_double {
+            Value::from_float(round_precision(
+                if i == 0 {
+                    self.dstart
+                } else {
+                    self.dstart + (i as f64) * self.dstep
+                },
+                self.precision,
+            ))
+        } else {
+            Value::from_int(self.start.wrapping_add(i.wrapping_mul(self.step)))
+        }
+    }
+    /// Sub-series `first..=last` (already clamped by the caller).
+    pub fn slice(&self, first: i64, last: i64) -> SeriesRep {
+        let len = (last - first + 1).max(0);
+        if self.is_double {
+            Self::float(
+                self.dstart + (first as f64) * self.dstep,
+                self.dstep,
+                len,
+                self.precision,
+            )
+        } else {
+            Self::int(
+                self.start.wrapping_add(first.wrapping_mul(self.step)),
+                self.step,
+                len,
+            )
+        }
     }
 
     /// Full reversed series (a negative-step series, no materialization).
@@ -179,10 +232,26 @@ pub enum ListSegment {
 }
 
 impl ListSegment {
-    expr_fns! {
-        fn len(&self) -> usize { match self { ListSegment::Series(s) => usize::try_from(s.len.max(0)).unwrap_or(usize::MAX), ListSegment::Values(v) => v.len() } }
-        fn get(&self, i: usize) -> Option<Value> { match self { ListSegment::Series(s) => { let i = i as i64; (i < s.len).then(|| s.element(i)) } ListSegment::Values(v) => v.get(i).cloned() } }
-        fn values(&self) -> Vec<Value> { match self { ListSegment::Series(s) => series_values(s), ListSegment::Values(v) => v.clone() } }
+    fn len(&self) -> usize {
+        match self {
+            ListSegment::Series(s) => usize::try_from(s.len.max(0)).unwrap_or(usize::MAX),
+            ListSegment::Values(v) => v.len(),
+        }
+    }
+    fn get(&self, i: usize) -> Option<Value> {
+        match self {
+            ListSegment::Series(s) => {
+                let i = i as i64;
+                (i < s.len).then(|| s.element(i))
+            }
+            ListSegment::Values(v) => v.get(i).cloned(),
+        }
+    }
+    fn values(&self) -> Vec<Value> {
+        match self {
+            ListSegment::Series(s) => series_values(s),
+            ListSegment::Values(v) => v.clone(),
+        }
     }
 }
 
@@ -195,9 +264,22 @@ pub struct ConcatRep {
 }
 
 impl ConcatRep {
-    expr_fns! {
-        pub fn get(&self, mut i: usize) -> Option<Value> { for seg in &self.segs { let n = seg.len(); if i < n { return seg.get(i); } i -= n; } None }
-        pub fn to_values(&self) -> Vec<Value> { let mut out = Vec::with_capacity(self.len); for seg in &self.segs { out.extend(seg.values()); } out }
+    pub fn get(&self, mut i: usize) -> Option<Value> {
+        for seg in &self.segs {
+            let n = seg.len();
+            if i < n {
+                return seg.get(i);
+            }
+            i -= n;
+        }
+        None
+    }
+    pub fn to_values(&self) -> Vec<Value> {
+        let mut out = Vec::with_capacity(self.len);
+        for seg in &self.segs {
+            out.extend(seg.values());
+        }
+        out
     }
 
     /// Slice `first..=last` (clamped) into a new ConcatRep.
@@ -361,28 +443,71 @@ impl DictMap {
         }
     }
 
-    expr_fns! {
-        pub fn ordered() -> Self { DictMap::Ordered(FastIndexMap::default()) }
-        pub fn unordered() -> Self { DictMap::Unordered(FastHashMap::default()) }
-        pub fn ordered_with_capacity(cap: usize) -> Self { DictMap::Ordered(FastIndexMap::with_capacity_and_hasher(cap, FastBuild::default())) }
-        pub fn unordered_with_capacity(cap: usize) -> Self { DictMap::Unordered(FastHashMap::with_capacity_and_hasher(cap, Default::default())) }
-        pub fn is_ordered(&self) -> bool { matches!(self, DictMap::Ordered(_)) }
-        /// Create an empty DictMap matching the ordering mode of `self`.
-        pub fn empty_like(&self, capacity: usize) -> Self { if self.is_ordered() { DictMap::ordered_with_capacity(capacity) } else { DictMap::unordered_with_capacity(capacity) } }
-        pub fn get(&self, key: &str) -> Option<&Value> { map_dispatch!(self, get, key) }
-        /// Mutable access to one entry — the nested `dict set` fast path's
-        /// in-place walk needs `&mut Value` handles held by the parent map
-        /// (child COW through `as_dict_mut` then lands in the same entry).
-        pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> { map_dispatch!(self, get_mut, key) }
-        pub fn insert(&mut self, key: String, value: Value) -> Option<Value> { map_dispatch!(self, insert, key, value) }
-        /// Remove a key (preserves order for ordered maps).
-        pub fn shift_remove(&mut self, key: &str) -> Option<Value> { match self { DictMap::Ordered(m) => m.shift_remove(key), DictMap::Unordered(m) => m.remove(key) } }
-        pub fn contains_key(&self, key: &str) -> bool { map_dispatch!(self, contains_key, key) }
-        pub fn len(&self) -> usize { map_dispatch!(self, len) }
-        pub fn is_empty(&self) -> bool { map_dispatch!(self, is_empty) }
-        pub fn keys(&self) -> DictKeys<'_> { dict_iter_method!(self, keys, DictKeys) }
-        pub fn values(&self) -> DictValues<'_> { dict_iter_method!(self, values, DictValues) }
-        pub fn iter(&self) -> DictIter<'_> { dict_iter_method!(self, iter, DictIter) }
+    pub fn ordered() -> Self {
+        DictMap::Ordered(FastIndexMap::default())
+    }
+    pub fn unordered() -> Self {
+        DictMap::Unordered(FastHashMap::default())
+    }
+    pub fn ordered_with_capacity(cap: usize) -> Self {
+        DictMap::Ordered(FastIndexMap::with_capacity_and_hasher(
+            cap,
+            FastBuild::default(),
+        ))
+    }
+    pub fn unordered_with_capacity(cap: usize) -> Self {
+        DictMap::Unordered(FastHashMap::with_capacity_and_hasher(
+            cap,
+            Default::default(),
+        ))
+    }
+    pub fn is_ordered(&self) -> bool {
+        matches!(self, DictMap::Ordered(_))
+    }
+    /// Create an empty DictMap matching the ordering mode of `self`.
+    pub fn empty_like(&self, capacity: usize) -> Self {
+        if self.is_ordered() {
+            DictMap::ordered_with_capacity(capacity)
+        } else {
+            DictMap::unordered_with_capacity(capacity)
+        }
+    }
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        map_dispatch!(self, get, key)
+    }
+    /// Mutable access to one entry — the nested `dict set` fast path's
+    /// in-place walk needs `&mut Value` handles held by the parent map
+    /// (child COW through `as_dict_mut` then lands in the same entry).
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        map_dispatch!(self, get_mut, key)
+    }
+    pub fn insert(&mut self, key: String, value: Value) -> Option<Value> {
+        map_dispatch!(self, insert, key, value)
+    }
+    /// Remove a key (preserves order for ordered maps).
+    pub fn shift_remove(&mut self, key: &str) -> Option<Value> {
+        match self {
+            DictMap::Ordered(m) => m.shift_remove(key),
+            DictMap::Unordered(m) => m.remove(key),
+        }
+    }
+    pub fn contains_key(&self, key: &str) -> bool {
+        map_dispatch!(self, contains_key, key)
+    }
+    pub fn len(&self) -> usize {
+        map_dispatch!(self, len)
+    }
+    pub fn is_empty(&self) -> bool {
+        map_dispatch!(self, is_empty)
+    }
+    pub fn keys(&self) -> DictKeys<'_> {
+        dict_iter_method!(self, keys, DictKeys)
+    }
+    pub fn values(&self) -> DictValues<'_> {
+        dict_iter_method!(self, values, DictValues)
+    }
+    pub fn iter(&self) -> DictIter<'_> {
+        dict_iter_method!(self, iter, DictIter)
     }
 }
 
@@ -573,10 +698,28 @@ thread_local! {
         std::cell::RefCell::new(FxHashedMap::default());
 }
 
-expr_fns! {
-    #[inline(never)] fn cl_map_insert(addr: usize, cl: Rc<[u32]>) { let _ = LINE_CL_MAP.try_with(|m| { if let Ok(mut m) = m.try_borrow_mut() { m.insert(addr, cl); } }); }
-    #[inline(never)] fn cl_map_get(addr: usize) -> Option<Rc<[u32]>> { LINE_CL_MAP.try_with(|m| m.try_borrow().ok().and_then(|m| m.get(&addr).cloned())).ok().flatten() }
-    #[inline(never)] fn cl_map_remove(addr: usize) { let _ = LINE_CL_MAP.try_with(|m| { if let Ok(mut m) = m.try_borrow_mut() { m.remove(&addr); } }); }
+#[inline(never)]
+fn cl_map_insert(addr: usize, cl: Rc<[u32]>) {
+    let _ = LINE_CL_MAP.try_with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.insert(addr, cl);
+        }
+    });
+}
+#[inline(never)]
+fn cl_map_get(addr: usize) -> Option<Rc<[u32]>> {
+    LINE_CL_MAP
+        .try_with(|m| m.try_borrow().ok().and_then(|m| m.get(&addr).cloned()))
+        .ok()
+        .flatten()
+}
+#[inline(never)]
+fn cl_map_remove(addr: usize) {
+    let _ = LINE_CL_MAP.try_with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.remove(&addr);
+        }
+    });
 }
 
 #[repr(u8)]
@@ -606,11 +749,36 @@ struct HeapStrBuf {
     char_len: Cell<usize>,
 }
 
-expr_fns! {
-    #[inline] fn heap_str_layout(cap: usize) -> std::alloc::Layout { let size = std::mem::size_of::<HeapStrBuf>().checked_add(cap).expect("HeapStrBuf size overflow"); std::alloc::Layout::from_size_align(size, std::mem::align_of::<HeapStrBuf>()).expect("HeapStrBuf layout") }
-    /// 分配并初始化堆串头（不拷字节）。
-    #[inline] fn heap_str_alloc_raw(cap: usize) -> *mut HeapStrBuf { let layout = heap_str_layout(cap); let raw = unsafe { std::alloc::alloc(layout) }; if raw.is_null() { std::alloc::handle_alloc_error(layout); } raw.cast::<HeapStrBuf>() }
-    #[inline] fn heap_str_init(h: *mut HeapStrBuf, len: usize, cap: usize, char_len: usize) { unsafe { std::ptr::write(h, HeapStrBuf { len, cap, char_len: Cell::new(char_len) }); } }
+#[inline]
+fn heap_str_layout(cap: usize) -> std::alloc::Layout {
+    let size = std::mem::size_of::<HeapStrBuf>()
+        .checked_add(cap)
+        .expect("HeapStrBuf size overflow");
+    std::alloc::Layout::from_size_align(size, std::mem::align_of::<HeapStrBuf>())
+        .expect("HeapStrBuf layout")
+}
+/// 分配并初始化堆串头（不拷字节）。
+#[inline]
+fn heap_str_alloc_raw(cap: usize) -> *mut HeapStrBuf {
+    let layout = heap_str_layout(cap);
+    let raw = unsafe { std::alloc::alloc(layout) };
+    if raw.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+    raw.cast::<HeapStrBuf>()
+}
+#[inline]
+fn heap_str_init(h: *mut HeapStrBuf, len: usize, cap: usize, char_len: usize) {
+    unsafe {
+        std::ptr::write(
+            h,
+            HeapStrBuf {
+                len,
+                cap,
+                char_len: Cell::new(char_len),
+            },
+        );
+    }
 }
 
 #[inline]
@@ -714,12 +882,17 @@ impl Drop for HeapStrGuard {
     }
 }
 
-unsafe_expr_fns! {
-    #[inline] unsafe fn heap_str_dealloc(h: *mut HeapStrBuf) { let cap = (*h).cap; std::alloc::dealloc(h.cast::<u8>(), heap_str_layout(cap)); }
+#[inline]
+unsafe fn heap_str_dealloc(h: *mut HeapStrBuf) {
+    let cap = (*h).cap;
+    std::alloc::dealloc(h.cast::<u8>(), heap_str_layout(cap));
 }
 
-unsafe_expr_fns! {
-    #[inline] unsafe fn heap_str_clone(h: *const HeapStrBuf) -> *mut HeapStrBuf { let cloned = heap_str_alloc(heap_str_as_bytes(h)); (*cloned).char_len.set((*h).char_len.get()); cloned }
+#[inline]
+unsafe fn heap_str_clone(h: *const HeapStrBuf) -> *mut HeapStrBuf {
+    let cloned = heap_str_alloc(heap_str_as_bytes(h));
+    (*cloned).char_len.set((*h).char_len.get());
+    cloned
 }
 
 unsafe fn heap_str_append(mut h: *mut HeapStrBuf, text: &str) -> *mut HeapStrBuf {
@@ -813,8 +986,13 @@ const _: () =
     assert!(std::mem::offset_of!(ViewStr, off) == std::mem::size_of::<*const FrozenStrBuf>());
 const _: () = assert!(std::mem::offset_of!(ViewStr, len) == std::mem::offset_of!(ViewStr, off) + 4);
 
-expr_fns! {
-    #[inline] fn frozen_layout(len: usize) -> std::alloc::Layout { let size = std::mem::size_of::<FrozenStrBuf>().checked_add(len).expect("FrozenStrBuf size overflow"); std::alloc::Layout::from_size_align(size, std::mem::align_of::<FrozenStrBuf>()).expect("FrozenStrBuf layout") }
+#[inline]
+fn frozen_layout(len: usize) -> std::alloc::Layout {
+    let size = std::mem::size_of::<FrozenStrBuf>()
+        .checked_add(len)
+        .expect("FrozenStrBuf size overflow");
+    std::alloc::Layout::from_size_align(size, std::mem::align_of::<FrozenStrBuf>())
+        .expect("FrozenStrBuf layout")
 }
 
 /// # Safety
@@ -845,16 +1023,29 @@ fn frozen_from_bytes_rc(len: usize) -> *mut FrozenStrBuf {
     }
 }
 
-unsafe_expr_fns! {
-    /// # Safety
-    /// `f` 必须指向活缓冲（调用方持有引用）。
-    #[inline] unsafe fn frozen_rc_inc(f: *const FrozenStrBuf) { let n = (*f).rc.get(); if n != RC_IMMORTAL { (*f).rc.set(n + 1); } }
+/// # Safety
+/// `f` 必须指向活缓冲（调用方持有引用）。
+#[inline]
+unsafe fn frozen_rc_inc(f: *const FrozenStrBuf) {
+    let n = (*f).rc.get();
+    if n != RC_IMMORTAL {
+        (*f).rc.set(n + 1);
+    }
 }
 
-unsafe_expr_fns! {
-    /// # Safety
-    /// `f` 必须指向活缓冲且调用方放弃一处引用；归零释放。
-    #[inline] unsafe fn frozen_rc_dec(f: *const FrozenStrBuf) { let n = (*f).rc.get(); if n == RC_IMMORTAL { return; } if n > 1 { (*f).rc.set(n - 1); return; } std::alloc::dealloc(f as *mut u8, frozen_layout((*f).len)); }
+/// # Safety
+/// `f` 必须指向活缓冲且调用方放弃一处引用；归零释放。
+#[inline]
+unsafe fn frozen_rc_dec(f: *const FrozenStrBuf) {
+    let n = (*f).rc.get();
+    if n == RC_IMMORTAL {
+        return;
+    }
+    if n > 1 {
+        (*f).rc.set(n - 1);
+        return;
+    }
+    std::alloc::dealloc(f as *mut u8, frozen_layout((*f).len));
 }
 
 /// 32-byte dual-representation ValueInner (Delta-32 layout):
@@ -1109,8 +1300,11 @@ impl ValueInner {
         }
     }
 
-    expr_fns! {
-        #[inline] fn drop_rep(&mut self) { unsafe { self.drop_rep_payload() }; self.rep_tag = RepTag::None; self.rep_payload = 0; }
+    #[inline]
+    fn drop_rep(&mut self) {
+        unsafe { self.drop_rep_payload() };
+        self.rep_tag = RepTag::None;
+        self.rep_payload = 0;
     }
 
     /// 区箱回收臂（`drop_last_owner` / `promote_region_box` 共用）：
@@ -1134,54 +1328,148 @@ impl ValueInner {
         self.tip280_flags.set(0);
     }
 
-    expr_fns! {
-        #[inline] fn set_rep(&mut self, tag: RepTag, payload: u64) { self.drop_rep(); self.rep_tag = tag; self.rep_payload = payload; }
+    #[inline]
+    fn set_rep(&mut self, tag: RepTag, payload: u64) {
+        self.drop_rep();
+        self.rep_tag = tag;
+        self.rep_payload = payload;
     }
 }
 
 impl ValueInner {
-    expr_fns! {
-        #[inline]
-        fn with_str_data(
-            rep_tag: RepTag, rep_payload: u64, str_data: MaybeUninit<[u8; INLINE_STR_MAX]>,
-            str_tag: u8, inline_cl: u8, flags: u8,
-        ) -> Self {
-            ValueInner {
-                rc: Cell::new(1), rep_tag, str_tag: Cell::new(str_tag), inline_cl: Cell::new(inline_cl),
-                tip280_flags: Cell::new(flags), rep_payload, str_data: UnsafeCell::new(str_data),
-            }
+    #[inline]
+    fn with_str_data(
+        rep_tag: RepTag,
+        rep_payload: u64,
+        str_data: MaybeUninit<[u8; INLINE_STR_MAX]>,
+        str_tag: u8,
+        inline_cl: u8,
+        flags: u8,
+    ) -> Self {
+        ValueInner {
+            rc: Cell::new(1),
+            rep_tag,
+            str_tag: Cell::new(str_tag),
+            inline_cl: Cell::new(inline_cl),
+            tip280_flags: Cell::new(flags),
+            rep_payload,
+            str_data: UnsafeCell::new(str_data),
         }
-        #[inline] fn tip_clear(&self, bit: u8) { let f = self.tip280_flags.get(); if f & bit != 0 { self.tip280_flags.set(f & !bit); } }
-        #[inline] fn tip_has(&self, bit: u8) -> bool { self.tip280_flags.get() & bit != 0 }
-        #[inline] fn tip_set(&self, bit: u8) { self.tip280_flags.set(self.tip280_flags.get() | bit) }
-        #[inline] fn new_lazy(rep_tag: RepTag, rep_payload: u64) -> Self { ValueInner::with_str_data(rep_tag, rep_payload, MaybeUninit::uninit(), STR_TAG_UNINIT, INLINE_CL_UNKNOWN, if rep_tag == RepTag::List { TIP280_CANONICAL_LIST } else { 0 }) }
-        #[inline] fn new_with_bytes(bytes: &[u8], rep_tag: RepTag, rep_payload: u64) -> Self { Self::new_with_bytes_impl(bytes, rep_tag, rep_payload, false) }
-        #[inline] fn new_with_str(s: &str, rep_tag: RepTag, rep_payload: u64) -> Self { Self::new_with_bytes(s.as_bytes(), rep_tag, rep_payload) }
-        #[inline] fn new_with_bytes_fresh(bytes: &[u8], rep_tag: RepTag, rep_payload: u64) -> Self { Self::new_with_bytes_impl(bytes, rep_tag, rep_payload, true) }
-        #[inline] fn has_str(&self) -> bool { self.str_tag.get() != STR_TAG_UNINIT }
+    }
+    #[inline]
+    fn tip_clear(&self, bit: u8) {
+        let f = self.tip280_flags.get();
+        if f & bit != 0 {
+            self.tip280_flags.set(f & !bit);
+        }
+    }
+    #[inline]
+    fn tip_has(&self, bit: u8) -> bool {
+        self.tip280_flags.get() & bit != 0
+    }
+    #[inline]
+    fn tip_set(&self, bit: u8) {
+        self.tip280_flags.set(self.tip280_flags.get() | bit)
+    }
+    #[inline]
+    fn new_lazy(rep_tag: RepTag, rep_payload: u64) -> Self {
+        ValueInner::with_str_data(
+            rep_tag,
+            rep_payload,
+            MaybeUninit::uninit(),
+            STR_TAG_UNINIT,
+            INLINE_CL_UNKNOWN,
+            if rep_tag == RepTag::List {
+                TIP280_CANONICAL_LIST
+            } else {
+                0
+            },
+        )
+    }
+    #[inline]
+    fn new_with_bytes(bytes: &[u8], rep_tag: RepTag, rep_payload: u64) -> Self {
+        Self::new_with_bytes_impl(bytes, rep_tag, rep_payload, false)
+    }
+    #[inline]
+    fn new_with_str(s: &str, rep_tag: RepTag, rep_payload: u64) -> Self {
+        Self::new_with_bytes(s.as_bytes(), rep_tag, rep_payload)
+    }
+    #[inline]
+    fn new_with_bytes_fresh(bytes: &[u8], rep_tag: RepTag, rep_payload: u64) -> Self {
+        Self::new_with_bytes_impl(bytes, rep_tag, rep_payload, true)
+    }
+    #[inline]
+    fn has_str(&self) -> bool {
+        self.str_tag.get() != STR_TAG_UNINIT
     }
 
-    unsafe_expr_fns! {
-        #[inline] unsafe fn init_list_str(&self, items: &[Value]) -> &str { materialize_below(items.iter()); self.init_str_bytes(serialize_list(items).as_bytes()) }
-        /// 视图三元组读（str_tag == [`STR_TAG_VIEW`] 前置）。
-        #[inline] unsafe fn view_triple(&self) -> (*const FrozenStrBuf, u32, u32) { let v = std::ptr::read_unaligned(self.str_data.get().cast::<ViewStr>()); (v.parent, v.off, v.len) }
-        #[inline] unsafe fn heap_str_ptr(&self) -> *mut HeapStrBuf { std::ptr::read_unaligned(self.str_data.get().cast::<*mut HeapStrBuf>()) }
-        #[inline] unsafe fn set_heap_str_ptr(&self, h: *mut HeapStrBuf) { std::ptr::write_unaligned(self.str_data.get().cast::<*mut HeapStrBuf>(), h) }
-        #[inline] unsafe fn set_view_triple(&self, parent: *const FrozenStrBuf, off: u32, len: u32) { std::ptr::write_unaligned(self.str_data.get().cast::<ViewStr>(), ViewStr { parent, off, len }) }
-        #[inline] unsafe fn list_ref(&self) -> &[Value] { &*(self.rep_payload as *const Vec<Value>) }
-        #[inline] unsafe fn list_mut(&mut self) -> &mut Vec<Value> { &mut *(self.rep_payload as *mut Vec<Value>) }
-        #[inline] unsafe fn dict_ref(&self) -> &DictMap { &*(self.rep_payload as *const DictMap) }
-        #[inline] unsafe fn dict_mut(&mut self) -> &mut DictMap { &mut *(self.rep_payload as *mut DictMap) }
-        #[inline] unsafe fn series_ref(&self) -> &SeriesRep { &*(self.rep_payload as *const SeriesRep) }
-        #[inline] unsafe fn big_ref(&self) -> &BigInt { &*(self.rep_payload as *const BigInt) }
-        #[inline] unsafe fn concat_ref(&self) -> &ConcatRep { &*(self.rep_payload as *const ConcatRep) }
-        #[inline] unsafe fn release_view_parent(&self) { frozen_rc_dec(self.view_triple().0) }
+    #[inline]
+    unsafe fn init_list_str(&self, items: &[Value]) -> &str {
+        materialize_below(items.iter());
+        self.init_str_bytes(serialize_list(items).as_bytes())
+    }
+    /// 视图三元组读（str_tag == [`STR_TAG_VIEW`] 前置）。
+    #[inline]
+    unsafe fn view_triple(&self) -> (*const FrozenStrBuf, u32, u32) {
+        let v = std::ptr::read_unaligned(self.str_data.get().cast::<ViewStr>());
+        (v.parent, v.off, v.len)
+    }
+    #[inline]
+    unsafe fn heap_str_ptr(&self) -> *mut HeapStrBuf {
+        std::ptr::read_unaligned(self.str_data.get().cast::<*mut HeapStrBuf>())
+    }
+    #[inline]
+    unsafe fn set_heap_str_ptr(&self, h: *mut HeapStrBuf) {
+        std::ptr::write_unaligned(self.str_data.get().cast::<*mut HeapStrBuf>(), h)
+    }
+    #[inline]
+    unsafe fn set_view_triple(&self, parent: *const FrozenStrBuf, off: u32, len: u32) {
+        std::ptr::write_unaligned(
+            self.str_data.get().cast::<ViewStr>(),
+            ViewStr { parent, off, len },
+        )
+    }
+    #[inline]
+    unsafe fn list_ref(&self) -> &[Value] {
+        &*(self.rep_payload as *const Vec<Value>)
+    }
+    #[inline]
+    unsafe fn list_mut(&mut self) -> &mut Vec<Value> {
+        &mut *(self.rep_payload as *mut Vec<Value>)
+    }
+    #[inline]
+    unsafe fn dict_ref(&self) -> &DictMap {
+        &*(self.rep_payload as *const DictMap)
+    }
+    #[inline]
+    unsafe fn dict_mut(&mut self) -> &mut DictMap {
+        &mut *(self.rep_payload as *mut DictMap)
+    }
+    #[inline]
+    unsafe fn series_ref(&self) -> &SeriesRep {
+        &*(self.rep_payload as *const SeriesRep)
+    }
+    #[inline]
+    unsafe fn big_ref(&self) -> &BigInt {
+        &*(self.rep_payload as *const BigInt)
+    }
+    #[inline]
+    unsafe fn concat_ref(&self) -> &ConcatRep {
+        &*(self.rep_payload as *const ConcatRep)
+    }
+    #[inline]
+    unsafe fn release_view_parent(&self) {
+        frozen_rc_dec(self.view_triple().0)
     }
 }
 
-unsafe_expr_fns! {
-    #[inline] unsafe fn heap_str_data_ptr(h: *mut HeapStrBuf) -> *mut u8 { h.add(1).cast::<u8>() }
-    #[inline] unsafe fn frozen_data_ptr(f: *mut FrozenStrBuf) -> *mut u8 { f.add(1).cast::<u8>() }
+#[inline]
+unsafe fn heap_str_data_ptr(h: *mut HeapStrBuf) -> *mut u8 {
+    h.add(1).cast::<u8>()
+}
+#[inline]
+unsafe fn frozen_data_ptr(f: *mut FrozenStrBuf) -> *mut u8 {
+    f.add(1).cast::<u8>()
 }
 
 /// 冻结父上的字节视图构造（start/end 相对父视图字节；短片段内联拷贝）。
@@ -1205,8 +1493,8 @@ fn frozen_view(
     Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
 }
 
-expr_fns! {
-    fn cached_empty_bits() -> u64 { CACHED_EMPTY.with(|c| c.0.as_ptr() as u64) }
+fn cached_empty_bits() -> u64 {
+    CACHED_EMPTY.with(|c| c.0.as_ptr() as u64)
 }
 
 impl Drop for ValueInner {
@@ -1487,12 +1775,36 @@ impl Value {
             None => fallback(self),
         }
     }
-    expr_fns! {
-        #[inline] fn with_bits(bits: u64) -> Value { Value { bits: Cell::new(bits), _not_send: PhantomData } }
-        #[inline] fn tip_flag(&self, flag: u8) -> bool { !self.is_imm() && !self.is_unset() && unsafe { self.heap_inner().tip_has(flag) } }
-        #[inline] fn set_tip_flag(&self, flag: u8) { if !self.is_imm() && !self.is_unset() { unsafe { self.heap_inner().tip_set(flag) }; } }
-        #[inline] fn clear_tip_flag(&self, flag: u8) { if !self.is_imm() && !self.is_unset() { unsafe { self.heap_inner().tip_clear(flag) }; } }
-        #[inline] fn rep_payload(&self, tag: RepTag) -> Option<u64> { if self.is_imm() || self.is_unset() { return None; } let inner = unsafe { self.heap_inner() }; (inner.rep_tag == tag).then_some(inner.rep_payload) }
+    #[inline]
+    fn with_bits(bits: u64) -> Value {
+        Value {
+            bits: Cell::new(bits),
+            _not_send: PhantomData,
+        }
+    }
+    #[inline]
+    fn tip_flag(&self, flag: u8) -> bool {
+        !self.is_imm() && !self.is_unset() && unsafe { self.heap_inner().tip_has(flag) }
+    }
+    #[inline]
+    fn set_tip_flag(&self, flag: u8) {
+        if !self.is_imm() && !self.is_unset() {
+            unsafe { self.heap_inner().tip_set(flag) };
+        }
+    }
+    #[inline]
+    fn clear_tip_flag(&self, flag: u8) {
+        if !self.is_imm() && !self.is_unset() {
+            unsafe { self.heap_inner().tip_clear(flag) };
+        }
+    }
+    #[inline]
+    fn rep_payload(&self, tag: RepTag) -> Option<u64> {
+        if self.is_imm() || self.is_unset() {
+            return None;
+        }
+        let inner = unsafe { self.heap_inner() };
+        (inner.rep_tag == tag).then_some(inner.rep_payload)
     }
 
     #[inline]
@@ -1555,12 +1867,27 @@ impl Value {
             }
         }
     }
-    expr_fns! {
-        fn from_str_data(str_data: MaybeUninit<[u8; INLINE_STR_MAX]>, str_tag: u8, flags: u8) -> Value { Value::from_vptr(VPtr::new(ValueInner::with_str_data(RepTag::None, 0, str_data, str_tag, INLINE_CL_UNKNOWN, flags))) }
-        /// Take ownership of a freshly built heap box as a heap `Value`.
-        #[inline] fn from_vptr(v: VPtr) -> Value { let v = core::mem::ManuallyDrop::new(v); Value::with_bits(v.0.as_ptr() as u64) }
-        /// A heap `Value` sharing `other`'s box (refcount bump).
-        #[inline] fn from_heap_clone(other: &VPtr) -> Value { unsafe { rc_inc(other.0.as_ptr()) }; Value::with_bits(other.0.as_ptr() as u64) }
+    fn from_str_data(str_data: MaybeUninit<[u8; INLINE_STR_MAX]>, str_tag: u8, flags: u8) -> Value {
+        Value::from_vptr(VPtr::new(ValueInner::with_str_data(
+            RepTag::None,
+            0,
+            str_data,
+            str_tag,
+            INLINE_CL_UNKNOWN,
+            flags,
+        )))
+    }
+    /// Take ownership of a freshly built heap box as a heap `Value`.
+    #[inline]
+    fn from_vptr(v: VPtr) -> Value {
+        let v = core::mem::ManuallyDrop::new(v);
+        Value::with_bits(v.0.as_ptr() as u64)
+    }
+    /// A heap `Value` sharing `other`'s box (refcount bump).
+    #[inline]
+    fn from_heap_clone(other: &VPtr) -> Value {
+        unsafe { rc_inc(other.0.as_ptr()) };
+        Value::with_bits(other.0.as_ptr() as u64)
     }
 }
 
@@ -2750,79 +3077,305 @@ impl Value {
 }
 
 impl Value {
-    expr_fns! {
-        #[allow(clippy::should_implement_trait)] pub fn from_str(s: &str) -> Self { Value::from_vptr(VPtr::new(ValueInner::new_with_str(s, RepTag::None, 0))) }
-        pub fn from_str_fresh(s: &str) -> Self { Value::from_vptr(VPtr::new(ValueInner::new_with_bytes_fresh(s.as_bytes(), RepTag::None, 0))) }
-        pub fn from_string_fresh(s: String) -> Self { Value::from_str_fresh(&s) }
-        #[allow(clippy::should_implement_trait)] pub fn from_string(s: String) -> Self { Value::from_str(&s) }
-        pub fn from_int(n: i64) -> Self { if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&n) { Value::from_imm(n) } else { Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Int, n as u64))) } }
-        pub fn from_float(n: f64) -> Self { Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Float, n.to_bits()))) }
-        pub fn from_bool(b: bool) -> Self { if b { CACHED_BOOL_TRUE.with(Value::from_heap_clone) } else { CACHED_BOOL_FALSE.with(Value::from_heap_clone) } }
-        pub fn from_list(items: &[Value]) -> Self { Self::from_list_cached(items.to_vec()) }
-        pub fn from_series(s: SeriesRep) -> Self { Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Series, Box::into_raw(Box::new(s)) as u64))) }
-        pub fn series(&self) -> Option<SeriesRep> { self.rep_ref(RepTag::Series, |i| unsafe { i.series_ref() }).copied() }
-        pub(crate) fn series_payload_bits(&self) -> u64 { self.rep_ref(RepTag::Series, |i| unsafe { i.series_ref() }).map_or(0, |s| s as *const SeriesRep as u64) }
-        pub fn concat_rep(&self) -> Option<&ConcatRep> { self.rep_ref(RepTag::Concat, |i| unsafe { i.concat_ref() }) }
-        pub fn lazy_len(&self) -> Option<usize> { self.series().map_or_else(|| self.concat_rep().map(|c| c.len), |s| Some(usize::try_from(s.len.max(0)).unwrap_or(usize::MAX))) }
-        pub fn lazy_get(&self, i: usize) -> Option<Value> { self.series().and_then(|s| ((i as i64) < s.len).then(|| s.element(i as i64))).or_else(|| self.concat_rep().and_then(|c| c.get(i))) }
-        pub fn lazy_reverse_segs(&self) -> Option<Vec<ListSegment>> { self.series().map(|s| vec![ListSegment::Series(s.reverse())]).or_else(|| self.concat_rep().map(|c| c.reverse().segs)) }
-        pub fn from_host_str(idx: u32) -> Self { Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::HostStr, idx as u64))) }
-        #[inline] pub fn host_str_handle(&self) -> Option<u32> { self.rep_payload(RepTag::HostStr).map(|p| p as u32) }
-        pub fn to_str(&self) -> std::borrow::Cow<'_, str> { std::borrow::Cow::Borrowed(self.as_str()) }
-        pub fn as_float_rep(&self) -> Option<f64> { self.rep_payload(RepTag::Float).map(f64::from_bits) }
-        pub fn as_list(&self) -> Option<Vec<Value>> { self.as_list_strict().ok() }
-        pub fn as_dict_ref(&self) -> Option<&DictMap> { self.rep_ref(RepTag::Dict, |i| unsafe { i.dict_ref() }) }
-        pub fn as_dict_mut(&mut self) -> Option<&mut DictMap> { self.rep_mut(RepTag::Dict, |i| unsafe { i.dict_mut() }) }
-        pub fn as_list_mut(&mut self) -> Option<&mut Vec<Value>> { self.rep_mut(RepTag::List, |i| unsafe { i.list_mut() }) }
-        pub fn same_allocation(&self, other: &Value) -> bool { self.bits.get() == other.bits.get() }
-        #[cfg(test)] pub fn into_key_rc(self) -> Rc<str> { Rc::from(self.as_str()) }
-        pub fn len(&self) -> usize { self.to_str().len() }
-        pub fn is_number(&self) -> bool { self.as_int().is_some() || self.as_float().is_some() }
-        pub fn compare(&self, other: &Value) -> core::cmp::Ordering { self.as_str().cmp(other.as_str()) }
-        pub fn compare_numeric(&self, other: &Value) -> Option<core::cmp::Ordering> { match (self.as_float(), other.as_float()) { (Some(a), Some(b)) => a.partial_cmp(&b), _ => None } }
-        pub fn is_true(&self) -> bool { self.as_bool().unwrap_or_else(|| !self.is_empty()) }
-        pub fn as_list_ref(&self) -> Option<&[Value]> { self.rep_ref(RepTag::List, |i| unsafe { i.list_ref() }) }
-        pub fn is_shared(&self) -> bool { !self.is_imm() && unsafe { self.heap_inner().rc.get() > 1 } }
-        #[inline] pub fn is_unset(&self) -> bool { self.bits.get() == 0 }
-        #[inline] pub fn has_path_rep(&self) -> bool { self.tip_flag(PATH_REP_FLAG) }
-        #[inline] pub fn path_norm(&self) -> Option<String> { self.rep_ref(RepTag::PathNorm, |i| unsafe { &*(i.rep_payload as *const String) }).cloned() }
-        pub fn obj_pointer_addr(&self) -> usize { if self.is_imm() || self.is_unset() { self as *const _ as usize } else { self.heap_ptr() as usize } }
-        #[inline] pub fn is_imm(&self) -> bool { self.bits.get() & 1 == 1 }
-        #[inline] pub fn imm(&self) -> i64 { (self.bits.get() as i64) >> 1 }
-        #[inline] pub fn from_imm(n: i64) -> Value { Value::with_bits(((n as u64) << 1) | 1) }
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Self {
+        Value::from_vptr(VPtr::new(ValueInner::new_with_str(s, RepTag::None, 0)))
+    }
+    pub fn from_str_fresh(s: &str) -> Self {
+        Value::from_vptr(VPtr::new(ValueInner::new_with_bytes_fresh(
+            s.as_bytes(),
+            RepTag::None,
+            0,
+        )))
+    }
+    pub fn from_string_fresh(s: String) -> Self {
+        Value::from_str_fresh(&s)
+    }
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_string(s: String) -> Self {
+        Value::from_str(&s)
+    }
+    pub fn from_int(n: i64) -> Self {
+        if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&n) {
+            Value::from_imm(n)
+        } else {
+            Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Int, n as u64)))
+        }
+    }
+    pub fn from_float(n: f64) -> Self {
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Float, n.to_bits())))
+    }
+    pub fn from_bool(b: bool) -> Self {
+        if b {
+            CACHED_BOOL_TRUE.with(Value::from_heap_clone)
+        } else {
+            CACHED_BOOL_FALSE.with(Value::from_heap_clone)
+        }
+    }
+    pub fn from_list(items: &[Value]) -> Self {
+        Self::from_list_cached(items.to_vec())
+    }
+    pub fn from_series(s: SeriesRep) -> Self {
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(
+            RepTag::Series,
+            Box::into_raw(Box::new(s)) as u64,
+        )))
+    }
+    pub fn series(&self) -> Option<SeriesRep> {
+        self.rep_ref(RepTag::Series, |i| unsafe { i.series_ref() })
+            .copied()
+    }
+    pub(crate) fn series_payload_bits(&self) -> u64 {
+        self.rep_ref(RepTag::Series, |i| unsafe { i.series_ref() })
+            .map_or(0, |s| s as *const SeriesRep as u64)
+    }
+    pub fn concat_rep(&self) -> Option<&ConcatRep> {
+        self.rep_ref(RepTag::Concat, |i| unsafe { i.concat_ref() })
+    }
+    pub fn lazy_len(&self) -> Option<usize> {
+        self.series().map_or_else(
+            || self.concat_rep().map(|c| c.len),
+            |s| Some(usize::try_from(s.len.max(0)).unwrap_or(usize::MAX)),
+        )
+    }
+    pub fn lazy_get(&self, i: usize) -> Option<Value> {
+        self.series()
+            .and_then(|s| ((i as i64) < s.len).then(|| s.element(i as i64)))
+            .or_else(|| self.concat_rep().and_then(|c| c.get(i)))
+    }
+    pub fn lazy_reverse_segs(&self) -> Option<Vec<ListSegment>> {
+        self.series()
+            .map(|s| vec![ListSegment::Series(s.reverse())])
+            .or_else(|| self.concat_rep().map(|c| c.reverse().segs))
+    }
+    pub fn from_host_str(idx: u32) -> Self {
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::HostStr, idx as u64)))
+    }
+    #[inline]
+    pub fn host_str_handle(&self) -> Option<u32> {
+        self.rep_payload(RepTag::HostStr).map(|p| p as u32)
+    }
+    pub fn to_str(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(self.as_str())
+    }
+    pub fn as_float_rep(&self) -> Option<f64> {
+        self.rep_payload(RepTag::Float).map(f64::from_bits)
+    }
+    pub fn as_list(&self) -> Option<Vec<Value>> {
+        self.as_list_strict().ok()
+    }
+    pub fn as_dict_ref(&self) -> Option<&DictMap> {
+        self.rep_ref(RepTag::Dict, |i| unsafe { i.dict_ref() })
+    }
+    pub fn as_dict_mut(&mut self) -> Option<&mut DictMap> {
+        self.rep_mut(RepTag::Dict, |i| unsafe { i.dict_mut() })
+    }
+    pub fn as_list_mut(&mut self) -> Option<&mut Vec<Value>> {
+        self.rep_mut(RepTag::List, |i| unsafe { i.list_mut() })
+    }
+    pub fn same_allocation(&self, other: &Value) -> bool {
+        self.bits.get() == other.bits.get()
+    }
+    #[cfg(test)]
+    pub fn into_key_rc(self) -> Rc<str> {
+        Rc::from(self.as_str())
+    }
+    pub fn len(&self) -> usize {
+        self.to_str().len()
+    }
+    pub fn is_number(&self) -> bool {
+        self.as_int().is_some() || self.as_float().is_some()
+    }
+    pub fn compare(&self, other: &Value) -> core::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+    pub fn compare_numeric(&self, other: &Value) -> Option<core::cmp::Ordering> {
+        match (self.as_float(), other.as_float()) {
+            (Some(a), Some(b)) => a.partial_cmp(&b),
+            _ => None,
+        }
+    }
+    pub fn is_true(&self) -> bool {
+        self.as_bool().unwrap_or_else(|| !self.is_empty())
+    }
+    pub fn as_list_ref(&self) -> Option<&[Value]> {
+        self.rep_ref(RepTag::List, |i| unsafe { i.list_ref() })
+    }
+    pub fn is_shared(&self) -> bool {
+        !self.is_imm() && unsafe { self.heap_inner().rc.get() > 1 }
+    }
+    #[inline]
+    pub fn is_unset(&self) -> bool {
+        self.bits.get() == 0
+    }
+    #[inline]
+    pub fn has_path_rep(&self) -> bool {
+        self.tip_flag(PATH_REP_FLAG)
+    }
+    #[inline]
+    pub fn path_norm(&self) -> Option<String> {
+        self.rep_ref(RepTag::PathNorm, |i| unsafe {
+            &*(i.rep_payload as *const String)
+        })
+        .cloned()
+    }
+    pub fn obj_pointer_addr(&self) -> usize {
+        if self.is_imm() || self.is_unset() {
+            self as *const _ as usize
+        } else {
+            self.heap_ptr() as usize
+        }
+    }
+    #[inline]
+    pub fn is_imm(&self) -> bool {
+        self.bits.get() & 1 == 1
+    }
+    #[inline]
+    pub fn imm(&self) -> i64 {
+        (self.bits.get() as i64) >> 1
+    }
+    #[inline]
+    pub fn from_imm(n: i64) -> Value {
+        Value::with_bits(((n as u64) << 1) | 1)
     }
 }
 
 impl Value {
-    expr_fns! {
-        #[inline] fn heap_ptr(&self) -> *mut ValueInner { self.bits.get() as *mut ValueInner }
-        #[inline] pub fn is_region_payload(&self) -> bool { self.tip_flag(REGION_PAYLOAD) }
-        #[inline] pub(crate) fn promote_if_region(&mut self) { if self.is_region_payload() { unsafe { self.promote_region_box() } } }
-        #[inline] pub(crate) fn has_str_rep(&self) -> bool { self.heap_opt().is_some_and(|i| i.has_str()) }
-        #[inline] pub fn is_string_typed(&self) -> bool { self.tip_flag(REP_FLAG_STRING_TYPE) }
-        #[inline] pub fn mark_string_type(&self) { self.set_tip_flag(REP_FLAG_STRING_TYPE) }
-        #[inline] pub fn lacks_str_rep(&self) -> bool { self.tip_flag(REP_FLAG_NO_STR_REP) }
-        #[inline] pub(crate) fn mark_no_str_rep(&self) { self.set_tip_flag(REP_FLAG_NO_STR_REP) }
-        #[inline] pub fn materialize_str_rep(&self) { self.clear_tip_flag(REP_FLAG_NO_STR_REP) }
-        #[inline] pub fn mark_path_rep(&self) { self.set_tip_flag(PATH_REP_FLAG) }
-        #[inline] pub(crate) fn set_imm(&self, n: i64) { self.bits.set(((n as u64) << 1) | 1) }
-        #[inline] pub(crate) fn has_la(&self) -> bool { self.tip_flag(TIP280_HAS_LA) }
-        #[inline] pub fn has_bytes_rep(&self) -> bool { self.str_bytes_for_rep(false).is_some() }
-        pub fn bytes_rep(&self) -> Option<&[u8]> { self.str_bytes_for_rep(false) }
-        pub(crate) fn raw_str_bytes(&self) -> Option<&[u8]> { self.str_bytes_for_rep(true) }
-        #[inline] pub fn as_big(&self) -> Option<&BigInt> { self.rep_ref(RepTag::Big, |i| unsafe { i.big_ref() }) }
-        pub(crate) fn is_unparsed_empty_str(&self) -> bool { self.heap_opt().is_some_and(|i| i.rep_tag == RepTag::None && i.tip280_flags.get() & REP_FLAG_NO_STR_REP == 0 && matches!(i.get_str_bytes(), Some(b) if b.is_empty())) }
-        pub(crate) fn is_canonical_list(&self) -> bool { self.heap_opt().is_some_and(|i| i.rep_tag == RepTag::List && (!i.has_str() || i.tip280_flags.get() & TIP280_CANONICAL_LIST != 0)) }
-        pub(crate) fn canonical_list_elems(&self) -> Option<Vec<Value>> { self.is_canonical_list().then(|| unsafe { (*self.heap_ptr()).list_ref().to_vec() }) }
-        pub fn as_int(&self) -> Option<i64> { if self.is_imm() { Some(self.imm()) } else { match unsafe { self.heap_inner() }.rep_tag { RepTag::Int => Some(unsafe { self.heap_inner() }.rep_payload as i64), RepTag::Big => None, RepTag::Bool => Some((unsafe { self.heap_inner() }.rep_payload != 0) as i64), _ => self.as_int_from_string() } } }
-        pub fn is_out_of_wide_integer(&self) -> bool { self.as_int().is_none() && matches!(crate::types::bignum::parse_int(self.to_str().trim()), Some(crate::types::bignum::IntRep::Big(_))) }
-        pub fn as_float(&self) -> Option<f64> { if self.is_imm() { Some(self.imm() as f64) } else { match unsafe { self.heap_inner() }.rep_tag { RepTag::Float => Some(f64::from_bits(unsafe { self.heap_inner() }.rep_payload)), RepTag::Int => Some((unsafe { self.heap_inner() }.rep_payload as i64) as f64), RepTag::Big => Some(crate::types::bignum::to_f64(self.as_big()?)), RepTag::Bool => Some(u8::from(unsafe { self.heap_inner() }.rep_payload != 0) as f64), _ => self.as_float_from_string() } } }
-        pub fn type_name(&self) -> &'static str { if self.is_imm() { "int" } else { match unsafe { self.heap_inner() }.rep_tag { RepTag::None | RepTag::HostStr | RepTag::RawStr | RepTag::PathNorm => "string", RepTag::Int | RepTag::Big => "int", RepTag::Float => "float", RepTag::Bool => "bool", RepTag::List | RepTag::Series | RepTag::Concat => "list", RepTag::Dict => "dict", RepTag::Bytes => "bytearray" } } }
+    #[inline]
+    fn heap_ptr(&self) -> *mut ValueInner {
+        self.bits.get() as *mut ValueInner
+    }
+    #[inline]
+    pub fn is_region_payload(&self) -> bool {
+        self.tip_flag(REGION_PAYLOAD)
+    }
+    #[inline]
+    pub(crate) fn promote_if_region(&mut self) {
+        if self.is_region_payload() {
+            unsafe { self.promote_region_box() }
+        }
+    }
+    #[inline]
+    pub(crate) fn has_str_rep(&self) -> bool {
+        self.heap_opt().is_some_and(|i| i.has_str())
+    }
+    #[inline]
+    pub fn is_string_typed(&self) -> bool {
+        self.tip_flag(REP_FLAG_STRING_TYPE)
+    }
+    #[inline]
+    pub fn mark_string_type(&self) {
+        self.set_tip_flag(REP_FLAG_STRING_TYPE)
+    }
+    #[inline]
+    pub fn lacks_str_rep(&self) -> bool {
+        self.tip_flag(REP_FLAG_NO_STR_REP)
+    }
+    #[inline]
+    pub(crate) fn mark_no_str_rep(&self) {
+        self.set_tip_flag(REP_FLAG_NO_STR_REP)
+    }
+    #[inline]
+    pub fn materialize_str_rep(&self) {
+        self.clear_tip_flag(REP_FLAG_NO_STR_REP)
+    }
+    #[inline]
+    pub fn mark_path_rep(&self) {
+        self.set_tip_flag(PATH_REP_FLAG)
+    }
+    #[inline]
+    pub(crate) fn set_imm(&self, n: i64) {
+        self.bits.set(((n as u64) << 1) | 1)
+    }
+    #[inline]
+    pub(crate) fn has_la(&self) -> bool {
+        self.tip_flag(TIP280_HAS_LA)
+    }
+    #[inline]
+    pub fn has_bytes_rep(&self) -> bool {
+        self.str_bytes_for_rep(false).is_some()
+    }
+    pub fn bytes_rep(&self) -> Option<&[u8]> {
+        self.str_bytes_for_rep(false)
+    }
+    pub(crate) fn raw_str_bytes(&self) -> Option<&[u8]> {
+        self.str_bytes_for_rep(true)
+    }
+    #[inline]
+    pub fn as_big(&self) -> Option<&BigInt> {
+        self.rep_ref(RepTag::Big, |i| unsafe { i.big_ref() })
+    }
+    pub(crate) fn is_unparsed_empty_str(&self) -> bool {
+        self.heap_opt().is_some_and(|i| {
+            i.rep_tag == RepTag::None
+                && i.tip280_flags.get() & REP_FLAG_NO_STR_REP == 0
+                && matches!(i.get_str_bytes(), Some(b) if b.is_empty())
+        })
+    }
+    pub(crate) fn is_canonical_list(&self) -> bool {
+        self.heap_opt().is_some_and(|i| {
+            i.rep_tag == RepTag::List
+                && (!i.has_str() || i.tip280_flags.get() & TIP280_CANONICAL_LIST != 0)
+        })
+    }
+    pub(crate) fn canonical_list_elems(&self) -> Option<Vec<Value>> {
+        self.is_canonical_list()
+            .then(|| unsafe { (*self.heap_ptr()).list_ref().to_vec() })
+    }
+    pub fn as_int(&self) -> Option<i64> {
+        if self.is_imm() {
+            Some(self.imm())
+        } else {
+            match unsafe { self.heap_inner() }.rep_tag {
+                RepTag::Int => Some(unsafe { self.heap_inner() }.rep_payload as i64),
+                RepTag::Big => None,
+                RepTag::Bool => Some((unsafe { self.heap_inner() }.rep_payload != 0) as i64),
+                _ => self.as_int_from_string(),
+            }
+        }
+    }
+    pub fn is_out_of_wide_integer(&self) -> bool {
+        self.as_int().is_none()
+            && matches!(
+                crate::types::bignum::parse_int(self.to_str().trim()),
+                Some(crate::types::bignum::IntRep::Big(_))
+            )
+    }
+    pub fn as_float(&self) -> Option<f64> {
+        if self.is_imm() {
+            Some(self.imm() as f64)
+        } else {
+            match unsafe { self.heap_inner() }.rep_tag {
+                RepTag::Float => Some(f64::from_bits(unsafe { self.heap_inner() }.rep_payload)),
+                RepTag::Int => Some((unsafe { self.heap_inner() }.rep_payload as i64) as f64),
+                RepTag::Big => Some(crate::types::bignum::to_f64(self.as_big()?)),
+                RepTag::Bool => {
+                    Some(u8::from(unsafe { self.heap_inner() }.rep_payload != 0) as f64)
+                }
+                _ => self.as_float_from_string(),
+            }
+        }
+    }
+    pub fn type_name(&self) -> &'static str {
+        if self.is_imm() {
+            "int"
+        } else {
+            match unsafe { self.heap_inner() }.rep_tag {
+                RepTag::None | RepTag::HostStr | RepTag::RawStr | RepTag::PathNorm => "string",
+                RepTag::Int | RepTag::Big => "int",
+                RepTag::Float => "float",
+                RepTag::Bool => "bool",
+                RepTag::List | RepTag::Series | RepTag::Concat => "list",
+                RepTag::Dict => "dict",
+                RepTag::Bytes => "bytearray",
+            }
+        }
     }
 }
 impl Value {
-    unsafe_expr_fns! {
-        #[inline] unsafe fn heap_inner(&self) -> &ValueInner { &*(self.bits.get() as *const ValueInner) }
+    #[inline]
+    unsafe fn heap_inner(&self) -> &ValueInner {
+        &*(self.bits.get() as *const ValueInner)
     }
 }
 
@@ -2929,15 +3482,31 @@ fn pending_frame(v: &Value) -> Option<Frame<'_>> {
     }
 }
 
-expr_fns! {
-    /// 偶数长度列表 → 有序 dict（as_dict/as_dict_cow 共用；奇数 → None）。
-    fn dict_from_items(items: &[Value]) -> Option<DictMap> { if items.len() % 2 != 0 { return None; } let mut map = DictMap::ordered_with_capacity(items.len() / 2); for c in items.chunks(2) { map.insert(c[0].as_str().to_string(), c[1].clone()); } Some(map) }
-    fn dict_to_list_items(map: &DictMap) -> Vec<Value> { map.iter().flat_map(|(k, v)| [Value::from_str(k), v.clone()]).collect() }
-    fn serialize_dict(map: &DictMap) -> String { serialize_list(&dict_to_list_items(map)) }
+/// 偶数长度列表 → 有序 dict（as_dict/as_dict_cow 共用；奇数 → None）。
+fn dict_from_items(items: &[Value]) -> Option<DictMap> {
+    if items.len() % 2 != 0 {
+        return None;
+    }
+    let mut map = DictMap::ordered_with_capacity(items.len() / 2);
+    for c in items.chunks(2) {
+        map.insert(c[0].as_str().to_string(), c[1].clone());
+    }
+    Some(map)
+}
+fn dict_to_list_items(map: &DictMap) -> Vec<Value> {
+    map.iter()
+        .flat_map(|(k, v)| [Value::from_str(k), v.clone()])
+        .collect()
+}
+fn serialize_dict(map: &DictMap) -> String {
+    serialize_list(&dict_to_list_items(map))
 }
 
-expr_fns! {
-    fn skip_space(b: &[u8], mut i: usize) -> usize { while i < b.len() && is_tcl_space(b[i]) { i += 1; } i }
+fn skip_space(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && is_tcl_space(b[i]) {
+        i += 1;
+    }
+    i
 }
 
 /// 字节串 → Tcl 字符串表示（`Tcl_UtfToUniChar` 的宽容律逐字节移植——
@@ -3502,133 +4071,389 @@ pub fn tcl_quote(s: &str) -> String {
 }
 
 impl Value {
-    expr_fns! {
-        /// Current reference count of the value's shared box (Tcl's
-        /// Tcl_Obj refCount view).  Immediate values are singletons.
-        pub fn ref_count(&self) -> i64 { if self.is_imm() || self.is_unset() { return 1; } unsafe { let n = (*self.heap_ptr()).rc.get(); if n == RC_IMMORTAL { 2 } else { n as i64 } } }
-        /// 键零拷贝快径（perf2 批）：立即数直读；堆箱 Int rep 同值（δ 单枚举
-        /// 布局下 rep_payload 即 i64）。
-        #[inline]
-        pub(crate) fn as_imm_i64(&self) -> Option<i64> { if self.is_imm() { return Some(self.imm()); } if !self.is_unset() { let inner = unsafe { self.heap_inner() }; if inner.rep_tag == RepTag::Int { return Some(inner.rep_payload as i64); } } None }
-        /// Create an empty value
-        pub fn empty() -> Self { CACHED_EMPTY.with(Value::from_heap_clone) }
-        fn from_encoded_bytes(bytes: Vec<u8>, s: String, tag: RepTag) -> Self { let mut v = Value::from_str(&s); let inner = v.heap_make_mut(); inner.set_rep(tag, Box::into_raw(Box::new(bytes)) as u64); v.mark_no_str_rep(); v }
-        /// 字节串构造（lenient 串表示版）：字节作为 **Tcl 字符串的原始
-        /// UTF-8 载荷**（testbytestring 同位——tclTest.c 造的是带非法
-        /// UTF-8 的字符串对象，读面走 Tcl_UtfToUniChar 宽容律：合法序列
-        /// 按码点、裸尾字节 0x80-0x9F = cp1252、非法/截断字节自表；
-        /// encoding-24.17 钉形 Z\xE0\x80 → Z à €）。字节级读
-        /// （[`Self::bytes_rep`]）仍取原始字节——两表示并存同 oracle 的
-        /// 双 rep 律。eq/utf 面同走此串形（utf.test 1.x/10.x 钉形与
-        /// encoding-24.17 的宽容律同表——N3 内联解码器的 latin1 尾字节
-        /// 律与此冲突，取 N2 的 cp1252 形为准）。
-        pub fn from_string_bytes(bytes: Vec<u8>) -> Self { let s = bytes_to_tcl_string(&bytes); Self::from_encoded_bytes(bytes, s, RepTag::RawStr) }
-        /// bytearray 内部表示双词（`::tcl::unsupported::representation`
-        /// 渲染用——oracle twoPtrValue 形 `internal representation
-        /// 0xP1:0xP2`：词 1 = 字节载荷盒指针，词 2 = 值箱指针；指针值
-        /// 非确定，套件/探针按子串或词形为门）。非 Bytes 值 → (0, 0)。
-        pub(crate) fn bytes_rep_words(&self) -> (u64, u64) { if self.is_imm() || self.is_unset() { return (0, 0); } let inner = unsafe { self.heap_inner() }; if matches!(inner.rep_tag, RepTag::Bytes | RepTag::RawStr) { (inner.rep_payload, self.bits.get()) } else { (0, 0) } }
-        /// Create a value from an arbitrary-precision integer (D5).
-        pub fn from_bigint(b: BigInt) -> Self { if let Some(n) = b.to_i64() { return Value::from_int(n); } let raw = Rc::into_raw(Rc::new(b)) as u64; Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Big, raw))) }
-        pub fn from_dict_pairs(pairs: &[(Value, Value)]) -> Self { let mut map = FastIndexMap::with_capacity_and_hasher(pairs.len(), FastBuild::default()); for (k, v) in pairs { map.insert(k.as_str().to_string(), v.clone()); } Self::from_dict_cached(DictMap::Ordered(map)) }
-        pub fn to_host_str(&mut self) -> Option<u32> { if let Some(idx) = self.host_str_handle() { return Some(idx); } let bytes = self.as_str(); let idx = crate::host_string::with_backing(|b| b.insert(bytes.as_bytes()))?; let inner = self.heap_make_mut(); inner.set_rep(RepTag::HostStr, idx as u64); Some(idx) }
-        /// TIP #280: stable heap-box identity (`ValueInner` address) matching
-        /// Tcl's `Tcl_Obj *` pointer identity; `None` for immediates/unset/immortal.
-        #[inline]
-        pub(crate) fn obj_id(&self) -> Option<usize> { if self.is_imm() || self.is_unset() { return None; } let p = self.heap_ptr(); unsafe { if (*p).rc.get() == RC_IMMORTAL { None } else { Some(p as usize) } } }
-        /// TIP #280: attach continuation-line byte offsets (`ContLineLoc`) to this
-        /// value. No-op for immediates, immortals, or empty slices.
-        #[inline]
-        pub(crate) fn set_cl(&self, cl: Rc<[u32]>) { if cl.is_empty() { return; } let Some(id) = self.obj_id() else { return; }; let p = id as *const ValueInner; unsafe { (&*p).tip_set(TIP280_HAS_CL) }; cl_map_insert(id, cl); }
-        /// TIP #280 (`TclContinuationsGet`): fetch continuation-line offsets for
-        /// this value. Fast path (99.99% of values): 1-byte flag check, no map lookup.
-        #[inline]
-        pub fn cl_locs(&self) -> Option<Rc<[u32]>> { if self.is_imm() || self.is_unset() { return None; } let p = self.heap_ptr(); unsafe { if ((*p).tip280_flags.get() & TIP280_HAS_CL) == 0 { return None; } } cl_map_get(p as usize) }
-        /// TIP #280: mark/query/clear literal-argument provenance flag (`lineLAPtr`).
-        #[inline]
-        pub(crate) fn mark_la(&self) { if let Some(id) = self.obj_id() { let p = id as *const ValueInner; unsafe { (&*p).tip_set(TIP280_HAS_LA) }; } }
-        /// 以「string 型 + 无字节表示」建值（oracle 里 regexp match 变量、
-        /// string map 结果的构造位：unicode 路径产出的新 obj，bytes 尚未
-        /// 生成）。数据仍存 `str_data`（rtcl 的唯一字符存储），本位只登记
-        /// oracle 的生命周期视图；字节级读经 [`Value::materialize_str_rep`]
-        /// 清位。
-        #[inline]
-        pub fn new_string_no_rep(s: &str) -> Self { let v = Value::from_str(s); v.mark_string_type(); v.mark_no_str_rep(); v }
-        /// Ensure the string representation is materialized.
-        /// With `OnceCell`, `as_str()` auto-materializes, so this is now a convenience.
-        pub fn ensure_string(&mut self) { let _ = self.as_str(); }
-        /// 从视图三元组直构新箱（rep None、tip280 标志不带、inline_cl 未知
-        /// ——子串 char_len 缓存按需建）。新箱持父缓冲**一处引用**（rc +1
-        /// ——构造即持有，与堆串箱持自身缓冲、HostStr 箱持池槽同律）。
-        #[inline]
-        fn from_view_triple(parent: *const FrozenStrBuf, off: u32, len: u32) -> Value { let inner = ValueInner::new_lazy(RepTag::None, 0); unsafe { frozen_rc_inc(parent); inner.set_view_triple(parent, off, len); } inner.str_tag.set(STR_TAG_VIEW); Value::from_vptr(VPtr::new(inner)) }
-        #[inline(never)]
-        fn as_int_from_string(&self) -> Option<i64> { let n = match crate::types::bignum::parse_int(self.to_str().trim())? { crate::types::bignum::IntRep::I64(i) => i, crate::types::bignum::IntRep::Big(_) => return None, }; self.cache_int_rep(n); Some(n) }
-        /// double 内部表示缓存（SetDoubleFromAny 对应物，同 cache_int_rep
-        /// 律：串表示保留）。
-        #[inline]
-        fn cache_float_rep(&self, f: f64) { if self.is_imm() || self.is_unset() { return; } let p = self.heap_ptr(); unsafe { if (*p).rep_tag != RepTag::None { return; } (&*p).tip_clear(REP_FLAG_NO_STR_REP); (*p).rep_tag = RepTag::Float; (*p).rep_payload = f.to_bits(); } }
-        pub fn set_int_rep(&mut self, n: i64) { if self.is_imm() { if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&n) { self.set_imm(n); return; } *self = Value::from_int(n); return; } let inner = self.heap_make_mut(); inner.set_rep(RepTag::Int, n as u64); inner.invalidate_str(); }
-        /// Heap box if the value is reference-counted (not imm / unset).
-        #[inline]
-        fn heap_opt(&self) -> Option<&ValueInner> { if self.is_imm() || self.is_unset() { None } else { Some(unsafe { self.heap_inner() }) } }
-        pub(crate) fn shared_heap_bits(&self) -> u64 { let b = self.bits.get(); if b != 0 && (b & 1) == 0 && unsafe { self.heap_inner().rc.get() > 1 } { b } else { 0 } }
+    /// Current reference count of the value's shared box (Tcl's
+    /// Tcl_Obj refCount view).  Immediate values are singletons.
+    pub fn ref_count(&self) -> i64 {
+        if self.is_imm() || self.is_unset() {
+            return 1;
+        }
+        unsafe {
+            let n = (*self.heap_ptr()).rc.get();
+            if n == RC_IMMORTAL {
+                2
+            } else {
+                n as i64
+            }
+        }
+    }
+    /// 键零拷贝快径（perf2 批）：立即数直读；堆箱 Int rep 同值（δ 单枚举
+    /// 布局下 rep_payload 即 i64）。
+    #[inline]
+    pub(crate) fn as_imm_i64(&self) -> Option<i64> {
+        if self.is_imm() {
+            return Some(self.imm());
+        }
+        if !self.is_unset() {
+            let inner = unsafe { self.heap_inner() };
+            if inner.rep_tag == RepTag::Int {
+                return Some(inner.rep_payload as i64);
+            }
+        }
+        None
+    }
+    /// Create an empty value
+    pub fn empty() -> Self {
+        CACHED_EMPTY.with(Value::from_heap_clone)
+    }
+    fn from_encoded_bytes(bytes: Vec<u8>, s: String, tag: RepTag) -> Self {
+        let mut v = Value::from_str(&s);
+        let inner = v.heap_make_mut();
+        inner.set_rep(tag, Box::into_raw(Box::new(bytes)) as u64);
+        v.mark_no_str_rep();
+        v
+    }
+    /// 字节串构造（lenient 串表示版）：字节作为 **Tcl 字符串的原始
+    /// UTF-8 载荷**（testbytestring 同位——tclTest.c 造的是带非法
+    /// UTF-8 的字符串对象，读面走 Tcl_UtfToUniChar 宽容律：合法序列
+    /// 按码点、裸尾字节 0x80-0x9F = cp1252、非法/截断字节自表；
+    /// encoding-24.17 钉形 Z\xE0\x80 → Z à €）。字节级读
+    /// （[`Self::bytes_rep`]）仍取原始字节——两表示并存同 oracle 的
+    /// 双 rep 律。eq/utf 面同走此串形（utf.test 1.x/10.x 钉形与
+    /// encoding-24.17 的宽容律同表——N3 内联解码器的 latin1 尾字节
+    /// 律与此冲突，取 N2 的 cp1252 形为准）。
+    pub fn from_string_bytes(bytes: Vec<u8>) -> Self {
+        let s = bytes_to_tcl_string(&bytes);
+        Self::from_encoded_bytes(bytes, s, RepTag::RawStr)
+    }
+    /// bytearray 内部表示双词（`::tcl::unsupported::representation`
+    /// 渲染用——oracle twoPtrValue 形 `internal representation
+    /// 0xP1:0xP2`：词 1 = 字节载荷盒指针，词 2 = 值箱指针；指针值
+    /// 非确定，套件/探针按子串或词形为门）。非 Bytes 值 → (0, 0)。
+    pub(crate) fn bytes_rep_words(&self) -> (u64, u64) {
+        if self.is_imm() || self.is_unset() {
+            return (0, 0);
+        }
+        let inner = unsafe { self.heap_inner() };
+        if matches!(inner.rep_tag, RepTag::Bytes | RepTag::RawStr) {
+            (inner.rep_payload, self.bits.get())
+        } else {
+            (0, 0)
+        }
+    }
+    /// Create a value from an arbitrary-precision integer (D5).
+    pub fn from_bigint(b: BigInt) -> Self {
+        if let Some(n) = b.to_i64() {
+            return Value::from_int(n);
+        }
+        let raw = Rc::into_raw(Rc::new(b)) as u64;
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Big, raw)))
+    }
+    pub fn from_dict_pairs(pairs: &[(Value, Value)]) -> Self {
+        let mut map = FastIndexMap::with_capacity_and_hasher(pairs.len(), FastBuild::default());
+        for (k, v) in pairs {
+            map.insert(k.as_str().to_string(), v.clone());
+        }
+        Self::from_dict_cached(DictMap::Ordered(map))
+    }
+    pub fn to_host_str(&mut self) -> Option<u32> {
+        if let Some(idx) = self.host_str_handle() {
+            return Some(idx);
+        }
+        let bytes = self.as_str();
+        let idx = crate::host_string::with_backing(|b| b.insert(bytes.as_bytes()))?;
+        let inner = self.heap_make_mut();
+        inner.set_rep(RepTag::HostStr, idx as u64);
+        Some(idx)
+    }
+    /// TIP #280: stable heap-box identity (`ValueInner` address) matching
+    /// Tcl's `Tcl_Obj *` pointer identity; `None` for immediates/unset/immortal.
+    #[inline]
+    pub(crate) fn obj_id(&self) -> Option<usize> {
+        if self.is_imm() || self.is_unset() {
+            return None;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            if (*p).rc.get() == RC_IMMORTAL {
+                None
+            } else {
+                Some(p as usize)
+            }
+        }
+    }
+    /// TIP #280: attach continuation-line byte offsets (`ContLineLoc`) to this
+    /// value. No-op for immediates, immortals, or empty slices.
+    #[inline]
+    pub(crate) fn set_cl(&self, cl: Rc<[u32]>) {
+        if cl.is_empty() {
+            return;
+        }
+        let Some(id) = self.obj_id() else {
+            return;
+        };
+        let p = id as *const ValueInner;
+        unsafe { (&*p).tip_set(TIP280_HAS_CL) };
+        cl_map_insert(id, cl);
+    }
+    /// TIP #280 (`TclContinuationsGet`): fetch continuation-line offsets for
+    /// this value. Fast path (99.99% of values): 1-byte flag check, no map lookup.
+    #[inline]
+    pub fn cl_locs(&self) -> Option<Rc<[u32]>> {
+        if self.is_imm() || self.is_unset() {
+            return None;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            if ((*p).tip280_flags.get() & TIP280_HAS_CL) == 0 {
+                return None;
+            }
+        }
+        cl_map_get(p as usize)
+    }
+    /// TIP #280: mark/query/clear literal-argument provenance flag (`lineLAPtr`).
+    #[inline]
+    pub(crate) fn mark_la(&self) {
+        if let Some(id) = self.obj_id() {
+            let p = id as *const ValueInner;
+            unsafe { (&*p).tip_set(TIP280_HAS_LA) };
+        }
+    }
+    /// 以「string 型 + 无字节表示」建值（oracle 里 regexp match 变量、
+    /// string map 结果的构造位：unicode 路径产出的新 obj，bytes 尚未
+    /// 生成）。数据仍存 `str_data`（rtcl 的唯一字符存储），本位只登记
+    /// oracle 的生命周期视图；字节级读经 [`Value::materialize_str_rep`]
+    /// 清位。
+    #[inline]
+    pub fn new_string_no_rep(s: &str) -> Self {
+        let v = Value::from_str(s);
+        v.mark_string_type();
+        v.mark_no_str_rep();
+        v
+    }
+    /// Ensure the string representation is materialized.
+    /// With `OnceCell`, `as_str()` auto-materializes, so this is now a convenience.
+    pub fn ensure_string(&mut self) {
+        let _ = self.as_str();
+    }
+    /// 从视图三元组直构新箱（rep None、tip280 标志不带、inline_cl 未知
+    /// ——子串 char_len 缓存按需建）。新箱持父缓冲**一处引用**（rc +1
+    /// ——构造即持有，与堆串箱持自身缓冲、HostStr 箱持池槽同律）。
+    #[inline]
+    fn from_view_triple(parent: *const FrozenStrBuf, off: u32, len: u32) -> Value {
+        let inner = ValueInner::new_lazy(RepTag::None, 0);
+        unsafe {
+            frozen_rc_inc(parent);
+            inner.set_view_triple(parent, off, len);
+        }
+        inner.str_tag.set(STR_TAG_VIEW);
+        Value::from_vptr(VPtr::new(inner))
+    }
+    #[inline(never)]
+    fn as_int_from_string(&self) -> Option<i64> {
+        let n = match crate::types::bignum::parse_int(self.to_str().trim())? {
+            crate::types::bignum::IntRep::I64(i) => i,
+            crate::types::bignum::IntRep::Big(_) => return None,
+        };
+        self.cache_int_rep(n);
+        Some(n)
+    }
+    /// double 内部表示缓存（SetDoubleFromAny 对应物，同 cache_int_rep
+    /// 律：串表示保留）。
+    #[inline]
+    fn cache_float_rep(&self, f: f64) {
+        if self.is_imm() || self.is_unset() {
+            return;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            if (*p).rep_tag != RepTag::None {
+                return;
+            }
+            (&*p).tip_clear(REP_FLAG_NO_STR_REP);
+            (*p).rep_tag = RepTag::Float;
+            (*p).rep_payload = f.to_bits();
+        }
+    }
+    pub fn set_int_rep(&mut self, n: i64) {
+        if self.is_imm() {
+            if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&n) {
+                self.set_imm(n);
+                return;
+            }
+            *self = Value::from_int(n);
+            return;
+        }
+        let inner = self.heap_make_mut();
+        inner.set_rep(RepTag::Int, n as u64);
+        inner.invalidate_str();
+    }
+    /// Heap box if the value is reference-counted (not imm / unset).
+    #[inline]
+    fn heap_opt(&self) -> Option<&ValueInner> {
+        if self.is_imm() || self.is_unset() {
+            None
+        } else {
+            Some(unsafe { self.heap_inner() })
+        }
+    }
+    pub(crate) fn shared_heap_bits(&self) -> u64 {
+        let b = self.bits.get();
+        if b != 0 && (b & 1) == 0 && unsafe { self.heap_inner().rc.get() > 1 } {
+            b
+        } else {
+            0
+        }
     }
 }
 
-expr_fns! {
-        fn round_precision(d: f64, precision: u32) -> f64 { if precision == 0 { d } else { let scale = 10f64.powi(precision as i32); (d * scale).round() / scale } }
-        fn series_values(s: &SeriesRep) -> Vec<Value> { let n = s.len.max(0) as usize; let mut out = Vec::with_capacity(n); for i in 0..n { out.push(s.element(i as i64)); } out }
-        #[inline]
-        pub(crate) fn char_len_of(s: &str) -> usize { if s.is_ascii() { s.len() } else { s.len() - count_continuations(s.as_bytes()) } }
-        #[inline]
-        fn d4_selfcheck(v: &Value, cached: usize) { if cfg!(debug_assertions) { let fresh = char_len_of(v.as_str()); assert_eq!( fresh, cached, "D4 char_len 缓存与重算不一致（缓存失效漏网）" ); } }
-        #[inline]
-        fn heap_str_alloc(bytes: &[u8]) -> *mut HeapStrBuf { let cap = bytes.len(); let h = heap_str_alloc_raw(cap); heap_str_init(h, cap, cap, CHAR_LEN_UNKNOWN); unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), heap_str_data_ptr(h), cap); } h }
-        /// 字节拼接的单段追加：byte-array 取原始字节，普通值取串表示字节
-        /// （整数先按十进制渲染——与 concat_values 的快路径同口径）。
-        fn push_value_raw_bytes(out: &mut Vec<u8>, v: &Value) { if v.is_imm() { let mut buf = [MaybeUninit::<u8>::uninit(); 20]; out.extend_from_slice(format_int_into(v.imm(), &mut buf)); } else if let Some(b) = v.bytes_rep() { out.extend_from_slice(b); } else { out.extend_from_slice(v.as_str().as_bytes()); } }
-        /// Serialize a slice of values into a Tcl list string.
-        ///
-        /// This is a faithful port of Tcl 8.6's `TclScanElement` /
-        /// `TclConvertElement` / `Tcl_Merge` (generic/tclUtil.c, COMPAT=1): each
-        /// element is emitted verbatim, brace-quoted, or backslash-escaped
-        /// according to its contents; elements are joined with single spaces; a
-        /// leading `#` is quoted only for the first element.
-        fn serialize_list(items: &[Value]) -> String { let mut out: Vec<u8> = Vec::new(); for (i, item) in items.iter().enumerate() { if i > 0 { out.push(b' '); } convert_element(&mut out, item.as_str().as_bytes(), i == 0); } String::from_utf8(out).unwrap_or_default() }
-        /// Tcl's list whitespace: the only bytes that separate list elements.
-        pub fn is_tcl_space(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') }
-        /// Parse a string as a Tcl list, reporting Tcl's error on malformed input.
-        ///
-        /// This is a port of Tcl 8.6's `FindElement` (generic/tclUtil.c): elements
-        /// are separated by ASCII whitespace; braced elements keep their contents
-        /// verbatim (backslashes only affect brace counting); quoted and bare
-        /// elements undergo backslash substitution (`TclCopyAndCollapse`).
-        pub fn parse_list_full(s: &str) -> std::result::Result<Vec<Value>, ListParseError> { parse_elements(s, false) }
-        /// TclParseNumber 的报错尾注（tclStrToD.c formaterr，9.1 钉形）：解析
-        /// 失败的值若「词元数上界估计 >1 且确为合法列表」→ `but got a list`
-        /// （`incr x {20 x}`、`format %d {1 2}`）；否则引原文——含尾部空白
-        /// 的单词串（`" x "` → `got " x "`）、含未闭合引号/括号的串
-        ///（`isqrt({1 2 "})` → `got "1 2 \""`）。移植 tclUtil.c
-        /// TclMaxListLength（词元上界：首非空白 +1、每个空白游程 +1、尾空白
-        /// -1）+ Tcl_SplitList 合法性双闸。
-        pub fn value_report(expected: &str, s: &str) -> String { if max_list_length(s) > 1 && parse_list_full(s).is_ok() { format!("expected {} but got a list", expected) } else { format!("expected {} but got \"{}\"", expected, s) } }
-        /// TclParseNumber/TclSetBooleanFromAny 的类型感知报错尾注（按 Value）：
-        /// `!bytes`（无串表示）→ `but got a list`；否则走 [`value_report`]
-        /// （TclStrToD.c formaterr 的 `!bytes || (MaxListLength>1 &&
-        /// SplitList==OK)` 双闸）。
-        pub(crate) fn expected_report(expected: &str, v: &Value) -> String { if v.lacks_str_rep() { format!("expected {} but got a list", expected) } else { value_report(expected, v.as_str()) } }
-        /// Parse a string as a Tcl dictionary's element sequence, reporting Tcl's
-        /// dict-specific error texts and errorCodes. `tclDictObj.c` shares the
-        /// list element scanner but says "dict element in braces followed by ..."
-        /// and raises TCL VALUE DICTIONARY JUNK/BRACE/QUOTE.
-        pub fn parse_dict_full(s: &str) -> std::result::Result<Vec<Value>, ListParseError> { parse_elements(s, true) }
-        fn parse_elements(s: &str, dict: bool) -> std::result::Result<Vec<Value>, ListParseError> { parse_elements_impl(s, dict, |elem| match elem { ListElem::Range(a, z) => Value::from_str(&s[a..z]), ListElem::Owned(v) => Value::from_str(&v), }) }
-        /// Length in bytes of the UTF-8 sequence starting with byte `b`.
-        fn utf8_len(b: u8) -> usize { if b < 0x80 { 1 } else if b >= 0xf0 { 4 } else if b >= 0xe0 { 3 } else { 2 } }
-        /// Append the `Tcl_Quote` form of `s` to `out`, avoiding the intermediate
-        /// Vec/String allocation when the element needs no quoting.
-        pub(crate) fn append_tcl_quoted(out: &mut String, s: &str) { if s.is_empty() { out.push_str("{}"); return; } if s.as_bytes()[0] != b'#' && matches!(scan_element(s.as_bytes()), ConvMode::None) { out.push_str(s); return; } out.push_str(&tcl_quote(s)); }
+fn round_precision(d: f64, precision: u32) -> f64 {
+    if precision == 0 {
+        d
+    } else {
+        let scale = 10f64.powi(precision as i32);
+        (d * scale).round() / scale
+    }
+}
+fn series_values(s: &SeriesRep) -> Vec<Value> {
+    let n = s.len.max(0) as usize;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        out.push(s.element(i as i64));
+    }
+    out
+}
+#[inline]
+pub(crate) fn char_len_of(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.len() - count_continuations(s.as_bytes())
+    }
+}
+#[inline]
+fn d4_selfcheck(v: &Value, cached: usize) {
+    if cfg!(debug_assertions) {
+        let fresh = char_len_of(v.as_str());
+        assert_eq!(
+            fresh, cached,
+            "D4 char_len 缓存与重算不一致（缓存失效漏网）"
+        );
+    }
+}
+#[inline]
+fn heap_str_alloc(bytes: &[u8]) -> *mut HeapStrBuf {
+    let cap = bytes.len();
+    let h = heap_str_alloc_raw(cap);
+    heap_str_init(h, cap, cap, CHAR_LEN_UNKNOWN);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), heap_str_data_ptr(h), cap);
+    }
+    h
+}
+/// 字节拼接的单段追加：byte-array 取原始字节，普通值取串表示字节
+/// （整数先按十进制渲染——与 concat_values 的快路径同口径）。
+fn push_value_raw_bytes(out: &mut Vec<u8>, v: &Value) {
+    if v.is_imm() {
+        let mut buf = [MaybeUninit::<u8>::uninit(); 20];
+        out.extend_from_slice(format_int_into(v.imm(), &mut buf));
+    } else if let Some(b) = v.bytes_rep() {
+        out.extend_from_slice(b);
+    } else {
+        out.extend_from_slice(v.as_str().as_bytes());
+    }
+}
+/// Serialize a slice of values into a Tcl list string.
+///
+/// This is a faithful port of Tcl 8.6's `TclScanElement` /
+/// `TclConvertElement` / `Tcl_Merge` (generic/tclUtil.c, COMPAT=1): each
+/// element is emitted verbatim, brace-quoted, or backslash-escaped
+/// according to its contents; elements are joined with single spaces; a
+/// leading `#` is quoted only for the first element.
+fn serialize_list(items: &[Value]) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(b' ');
+        }
+        convert_element(&mut out, item.as_str().as_bytes(), i == 0);
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+/// Tcl's list whitespace: the only bytes that separate list elements.
+pub fn is_tcl_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+/// Parse a string as a Tcl list, reporting Tcl's error on malformed input.
+///
+/// This is a port of Tcl 8.6's `FindElement` (generic/tclUtil.c): elements
+/// are separated by ASCII whitespace; braced elements keep their contents
+/// verbatim (backslashes only affect brace counting); quoted and bare
+/// elements undergo backslash substitution (`TclCopyAndCollapse`).
+pub fn parse_list_full(s: &str) -> std::result::Result<Vec<Value>, ListParseError> {
+    parse_elements(s, false)
+}
+/// TclParseNumber 的报错尾注（tclStrToD.c formaterr，9.1 钉形）：解析
+/// 失败的值若「词元数上界估计 >1 且确为合法列表」→ `but got a list`
+/// （`incr x {20 x}`、`format %d {1 2}`）；否则引原文——含尾部空白
+/// 的单词串（`" x "` → `got " x "`）、含未闭合引号/括号的串
+///（`isqrt({1 2 "})` → `got "1 2 \""`）。移植 tclUtil.c
+/// TclMaxListLength（词元上界：首非空白 +1、每个空白游程 +1、尾空白
+/// -1）+ Tcl_SplitList 合法性双闸。
+pub fn value_report(expected: &str, s: &str) -> String {
+    if max_list_length(s) > 1 && parse_list_full(s).is_ok() {
+        format!("expected {} but got a list", expected)
+    } else {
+        format!("expected {} but got \"{}\"", expected, s)
+    }
+}
+/// TclParseNumber/TclSetBooleanFromAny 的类型感知报错尾注（按 Value）：
+/// `!bytes`（无串表示）→ `but got a list`；否则走 [`value_report`]
+/// （TclStrToD.c formaterr 的 `!bytes || (MaxListLength>1 &&
+/// SplitList==OK)` 双闸）。
+pub(crate) fn expected_report(expected: &str, v: &Value) -> String {
+    if v.lacks_str_rep() {
+        format!("expected {} but got a list", expected)
+    } else {
+        value_report(expected, v.as_str())
+    }
+}
+/// Parse a string as a Tcl dictionary's element sequence, reporting Tcl's
+/// dict-specific error texts and errorCodes. `tclDictObj.c` shares the
+/// list element scanner but says "dict element in braces followed by ..."
+/// and raises TCL VALUE DICTIONARY JUNK/BRACE/QUOTE.
+pub fn parse_dict_full(s: &str) -> std::result::Result<Vec<Value>, ListParseError> {
+    parse_elements(s, true)
+}
+fn parse_elements(s: &str, dict: bool) -> std::result::Result<Vec<Value>, ListParseError> {
+    parse_elements_impl(s, dict, |elem| match elem {
+        ListElem::Range(a, z) => Value::from_str(&s[a..z]),
+        ListElem::Owned(v) => Value::from_str(&v),
+    })
+}
+/// Length in bytes of the UTF-8 sequence starting with byte `b`.
+fn utf8_len(b: u8) -> usize {
+    if b < 0x80 {
+        1
+    } else if b >= 0xf0 {
+        4
+    } else if b >= 0xe0 {
+        3
+    } else {
+        2
+    }
+}
+/// Append the `Tcl_Quote` form of `s` to `out`, avoiding the intermediate
+/// Vec/String allocation when the element needs no quoting.
+pub(crate) fn append_tcl_quoted(out: &mut String, s: &str) {
+    if s.is_empty() {
+        out.push_str("{}");
+        return;
+    }
+    if s.as_bytes()[0] != b'#' && matches!(scan_element(s.as_bytes()), ConvMode::None) {
+        out.push_str(s);
+        return;
+    }
+    out.push_str(&tcl_quote(s));
 }
 
 #[cfg(test)]

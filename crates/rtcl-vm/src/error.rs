@@ -4,7 +4,7 @@ use core::fmt;
 use core::result;
 
 use crate::interp::error_code as ec;
-use crate::types::{fn_rows, mut_methods, plain_fns, ref_methods};
+use crate::types::{fn_rows, mut_methods, ref_methods};
 use crate::value::Value;
 
 /// Ensemble rewrite 状态（tclEnsemble.c `ensembleRewrite` 的 rtcl 形，
@@ -151,33 +151,46 @@ pub enum ControlFlow {
 // `TCL LOOKUP VARNAME <base>` for a `can't read "NAME"…` / `can't set
 // "NAME"…` message: the name between the quotes, without an element
 // part (`can't read "a(9)": no such variable` blames `a`).
-plain_fns! {
-    fn lookup_varname(message: &str) -> String { let Some((_, rest)) = message.split_once('"') else { return "NONE".to_string(); }; let name = rest.split('"').next().unwrap_or(rest); ec::lookup_varname(name.split('(').next().unwrap_or(name)) }
+fn lookup_varname(message: &str) -> String {
+    let Some((_, rest)) = message.split_once('"') else {
+        return "NONE".to_string();
+    };
+    let name = rest.split('"').next().unwrap_or(rest);
+    ec::lookup_varname(name.split('(').next().unwrap_or(name))
 }
 
 const ERROR_CODE_MAP: &str = include_str!("../data/error_code_map.tsv");
 
-plain_fns! {
-    fn static_error_code(msg: &str, kind: u8) -> Option<&'static str> {
-        for line in ERROR_CODE_MAP.lines() {
-            if !line.starts_with(kind as char) || line.as_bytes().get(1) != Some(&b'\t') { continue; }
-            let (pat, code) = line[2..].split_once('\t')?;
-            if (kind == b'E' && msg == pat) || (kind != b'E' && msg.starts_with(pat)) { return Some(code); }
+fn static_error_code(msg: &str, kind: u8) -> Option<&'static str> {
+    for line in ERROR_CODE_MAP.lines() {
+        if !line.starts_with(kind as char) || line.as_bytes().get(1) != Some(&b'\t') {
+            continue;
         }
-        None
+        let (pat, code) = line[2..].split_once('\t')?;
+        if (kind == b'E' && msg == pat) || (kind != b'E' && msg.starts_with(pat)) {
+            return Some(code);
+        }
     }
+    None
 }
 
-plain_fns! {
-    fn msg_error_code(m: &str) -> Option<&'static str> { static_error_code(m, b'E').or_else(|| static_error_code(m, b'P')) }
+fn msg_error_code(m: &str) -> Option<&'static str> {
+    static_error_code(m, b'E').or_else(|| static_error_code(m, b'P'))
 }
 
-plain_fns! {
-    fn dynamic_msg_code(m: &str) -> String {
-        if let Some(rest) = m.strip_prefix("unknown or ambiguous subcommand \"") { return ec::lookup_subcommand(rest.split('"').next().unwrap_or("")); }
-        if m.starts_with("unable to convert date-time string") { return if m.contains("more than one") { "TCL VALUE DATE MULTIPLE" } else { "TCL VALUE DATE PARSE" }.to_string(); }
-        "NONE".to_string()
+fn dynamic_msg_code(m: &str) -> String {
+    if let Some(rest) = m.strip_prefix("unknown or ambiguous subcommand \"") {
+        return ec::lookup_subcommand(rest.split('"').next().unwrap_or(""));
     }
+    if m.starts_with("unable to convert date-time string") {
+        return if m.contains("more than one") {
+            "TCL VALUE DATE MULTIPLE"
+        } else {
+            "TCL VALUE DATE PARSE"
+        }
+        .to_string();
+    }
+    "NONE".to_string()
 }
 
 fn_rows! {
@@ -196,9 +209,21 @@ macro_rules! flow_ctors {
 }
 
 impl Error {
-    plain_fns! {
-        fn flow(kind: ControlFlow, value: Option<Value>, level: i32, ret_code: i32, error_info: Option<String>, error_code: Option<String>) -> Self {
-            Error::ControlFlow { kind, value, level, ret_code, error_info: error_info.map(Into::into), error_code: error_code.map(Into::into) }
+    fn flow(
+        kind: ControlFlow,
+        value: Option<Value>,
+        level: i32,
+        ret_code: i32,
+        error_info: Option<String>,
+        error_code: Option<String>,
+    ) -> Self {
+        Error::ControlFlow {
+            kind,
+            value,
+            level,
+            ret_code,
+            error_info: error_info.map(Into::into),
+            error_code: error_code.map(Into::into),
         }
     }
 
@@ -213,42 +238,103 @@ impl Error {
         pub(crate) fn promote_region_payloads(s) -> () { if let Error::ControlFlow { value, .. } = s { if let Some(v) = value { v.promote_if_region(); } } }
     }
 
-    plain_fns! {
-        /// Create a syntax error
-        pub fn syntax(msg: impl Into<String>, line: usize, col: usize) -> Self { Error::Syntax { message: msg.into(), line, column: col } }
-        /// Create a runtime error
-        pub fn runtime(msg: impl Into<String>, code: ErrorCode) -> Self { Error::Runtime { message: msg.into(), code } }
-        /// The interpreter's call-depth limit (`TCL LIMIT STACK`).
-        pub fn recursion_limit() -> Self { Error::runtime("too many nested evaluations (infinite loop?)", ErrorCode::StackOverflow) }
-        /// Create an invalid command error
-        pub fn invalid_command(name: impl Into<String>) -> Self { Error::InvalidCommand { name: name.into() } }
-        fn wrong_num_args(command: String, expected: usize, actual: usize, usage: Option<Box<str>>) -> Self { Error::WrongNumArgs { command, expected, actual, usage } }
-        /// Create a wrong number of arguments error
-        pub fn wrong_args(cmd: impl Into<String>, expected: usize, actual: usize) -> Self { Self::wrong_num_args(cmd.into(), expected, actual, None) }
-        /// Create a wrong number of arguments error with usage hint
-        pub fn wrong_args_with_usage(cmd: impl Into<String>, expected: usize, actual: usize, usage: impl Into<String>) -> Self { Self::wrong_num_args(cmd.into(), expected, actual, Some(usage.into().into())) }
-        /// Create a wrong-args error with a pre-formatted Tcl message
-        pub fn wrong_args_msg(msg: impl Into<String>) -> Self { Error::WrongArgsMsg(msg.into()) }
-        /// Create a variable not found error
-        pub fn var_not_found(name: impl Into<String>) -> Self { Error::VarNotFound { name: name.into() } }
-        /// See [`Error::VarUndefined`].
-        pub fn var_undefined(name: impl Into<String>) -> Self { Error::VarUndefined { name: name.into() } }
-        /// Create a type mismatch error
-        pub fn type_mismatch(expected: impl Into<String>, actual: impl Into<String>) -> Self { Error::TypeMismatch { expected: expected.into(), actual: actual.into() } }
-        pub(crate) fn wrong_args_plain(command: &str, expected: usize, usage: &Option<Box<str>>) -> Error { Error::WrongArgsMsg(Self::wrong_args_text(command, expected, usage)) }
+    /// Create a syntax error
+    pub fn syntax(msg: impl Into<String>, line: usize, col: usize) -> Self {
+        Error::Syntax {
+            message: msg.into(),
+            line,
+            column: col,
+        }
+    }
+    /// Create a runtime error
+    pub fn runtime(msg: impl Into<String>, code: ErrorCode) -> Self {
+        Error::Runtime {
+            message: msg.into(),
+            code,
+        }
+    }
+    /// The interpreter's call-depth limit (`TCL LIMIT STACK`).
+    pub fn recursion_limit() -> Self {
+        Error::runtime(
+            "too many nested evaluations (infinite loop?)",
+            ErrorCode::StackOverflow,
+        )
+    }
+    /// Create an invalid command error
+    pub fn invalid_command(name: impl Into<String>) -> Self {
+        Error::InvalidCommand { name: name.into() }
+    }
+    fn wrong_num_args(
+        command: String,
+        expected: usize,
+        actual: usize,
+        usage: Option<Box<str>>,
+    ) -> Self {
+        Error::WrongNumArgs {
+            command,
+            expected,
+            actual,
+            usage,
+        }
+    }
+    /// Create a wrong number of arguments error
+    pub fn wrong_args(cmd: impl Into<String>, expected: usize, actual: usize) -> Self {
+        Self::wrong_num_args(cmd.into(), expected, actual, None)
+    }
+    /// Create a wrong number of arguments error with usage hint
+    pub fn wrong_args_with_usage(
+        cmd: impl Into<String>,
+        expected: usize,
+        actual: usize,
+        usage: impl Into<String>,
+    ) -> Self {
+        Self::wrong_num_args(cmd.into(), expected, actual, Some(usage.into().into()))
+    }
+    /// Create a wrong-args error with a pre-formatted Tcl message
+    pub fn wrong_args_msg(msg: impl Into<String>) -> Self {
+        Error::WrongArgsMsg(msg.into())
+    }
+    /// Create a variable not found error
+    pub fn var_not_found(name: impl Into<String>) -> Self {
+        Error::VarNotFound { name: name.into() }
+    }
+    /// See [`Error::VarUndefined`].
+    pub fn var_undefined(name: impl Into<String>) -> Self {
+        Error::VarUndefined { name: name.into() }
+    }
+    /// Create a type mismatch error
+    pub fn type_mismatch(expected: impl Into<String>, actual: impl Into<String>) -> Self {
+        Error::TypeMismatch {
+            expected: expected.into(),
+            actual: actual.into(),
+        }
+    }
+    pub(crate) fn wrong_args_plain(
+        command: &str,
+        expected: usize,
+        usage: &Option<Box<str>>,
+    ) -> Error {
+        Error::WrongArgsMsg(Self::wrong_args_text(command, expected, usage))
     }
 
     // 消息头：source[0..removed] 逐词 Tcl-quote 后空格连接。
-    plain_fns! {
-        /// 消息头：source[0..removed] 逐词 Tcl-quote 后空格连接。
-        pub(crate) fn ens_rewrite_head(rw: &EnsRewrite) -> String { let n = rw.removed.min(rw.source.len()); rw.source[..n].iter().map(|w| crate::value::tcl_quote(w.as_str())).collect::<Vec<_>>().join(" ") }
+    /// 消息头：source[0..removed] 逐词 Tcl-quote 后空格连接。
+    pub(crate) fn ens_rewrite_head(rw: &EnsRewrite) -> String {
+        let n = rw.removed.min(rw.source.len());
+        rw.source[..n]
+            .iter()
+            .map(|w| crate::value::tcl_quote(w.as_str()))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
-    plain_fns! {
-        fn wrong_args_text(command: &str, expected: usize, usage: &Option<Box<str>>) -> String {
-            let tail = match usage.as_deref() { Some("") => String::new(), Some(u) => format!(" {u}"), None => format!(" {expected} args") };
-            format!("wrong # args: should be \"{command}{tail}\"")
-        }
+    fn wrong_args_text(command: &str, expected: usize, usage: &Option<Box<str>>) -> String {
+        let tail = match usage.as_deref() {
+            Some("") => String::new(),
+            Some(u) => format!(" {u}"),
+            None => format!(" {expected} args"),
+        };
+        format!("wrong # args: should be \"{command}{tail}\"")
     }
 
     flow_ctors! {
@@ -298,8 +384,8 @@ impl Error {
 
     // Create a tail-call signal.
     // `args[0]` is the target command name; the rest are its arguments.
-    plain_fns! {
-        pub fn tail_call(args: Vec<Value>) -> Self { Error::TailCall { args } }
+    pub fn tail_call(args: Vec<Value>) -> Self {
+        Error::TailCall { args }
     }
 
     ref_methods! {

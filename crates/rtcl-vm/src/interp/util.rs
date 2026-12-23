@@ -1,16 +1,27 @@
 //! Utility functions shared across the interpreter.
 
-use crate::types::{plain_fns, ref_methods};
+use crate::types::ref_methods;
 
-plain_fns! {
-    /// Split `name(index)` into `(name, index)`.
-    pub fn split_array_ref(name: &str) -> Option<(&str, &str)> { let p = find_paren(name)?; let e = name.rfind(')')?; (e > p).then(|| (&name[..p], &name[p + 1..e])) }
-    /// Byte offset of the first `(` in `name`.
-    #[inline]
-    pub fn find_paren(name: &str) -> Option<usize> { let b = name.as_bytes(); if b.len() <= 16 { b.iter().position(|&c| c == b'(') } else { name.find('(') } }
-    /// `name` without its array-element suffix (`a(x)` → `a`).
-    #[inline]
-    pub fn strip_paren(name: &str) -> &str { find_paren(name).map_or(name, |i| &name[..i]) }
+/// Split `name(index)` into `(name, index)`.
+pub fn split_array_ref(name: &str) -> Option<(&str, &str)> {
+    let p = find_paren(name)?;
+    let e = name.rfind(')')?;
+    (e > p).then(|| (&name[..p], &name[p + 1..e]))
+}
+/// Byte offset of the first `(` in `name`.
+#[inline]
+pub fn find_paren(name: &str) -> Option<usize> {
+    let b = name.as_bytes();
+    if b.len() <= 16 {
+        b.iter().position(|&c| c == b'(')
+    } else {
+        name.find('(')
+    }
+}
+/// `name` without its array-element suffix (`a(x)` → `a`).
+#[inline]
+pub fn strip_paren(name: &str) -> &str {
+    find_paren(name).map_or(name, |i| &name[..i])
 }
 
 /// Stack-buffered two-part `&str` concatenation for zero-allocation map/set lookups.
@@ -34,29 +45,32 @@ pub fn with_joined_str<R>(a: &str, b: &str, f: impl FnOnce(&str) -> R) -> R {
     }
 }
 
-plain_fns! {
-    /// Variable enumeration lists variable names, not array elements.
-    pub fn is_array_element_name(name: &str) -> bool { name.rsplit("::").next().is_some_and(|last| last.contains('(')) }
-    /// Does `name` contain a `::` namespace separator?
-    #[inline]
-    pub fn has_ns_sep(name: &str) -> bool {
-        // Fused single pass over the prefix before the first '(' (what
-        // `strip_paren(name)` keeps): no separate find_paren scan and no
-        // windows iterator overhead on the per-variable-access hot path.
-        let b = name.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] == b'(' {
-                return false;
-            }
-            if b[i] == b':' && i + 1 < b.len() && b[i + 1] == b':' {
-                return true;
-            }
-            i += 1;
+/// Variable enumeration lists variable names, not array elements.
+pub fn is_array_element_name(name: &str) -> bool {
+    name.rsplit("::")
+        .next()
+        .is_some_and(|last| last.contains('('))
+}
+/// Does `name` contain a `::` namespace separator?
+#[inline]
+pub fn has_ns_sep(name: &str) -> bool {
+    // Fused single pass over the prefix before the first '(' (what
+    // `strip_paren(name)` keeps): no separate find_paren scan and no
+    // windows iterator overhead on the per-variable-access hot path.
+    let b = name.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'(' {
+            return false;
         }
-        false
+        if b[i] == b':' && i + 1 < b.len() && b[i + 1] == b':' {
+            return true;
+        }
+        i += 1;
     }
-    /// Leaf name after the last `::` separator.  Byte scan instead of
+    false
+}
+/// Leaf name after the last `::` separator.  Byte scan instead of
 /// `rsplit("::")`: the builtin ensemble count hook runs on every
 /// `dict`/`string`/`info` subcommand dispatch (short unqualified names).
 #[inline]
@@ -73,11 +87,14 @@ pub fn ns_leaf(name: &str) -> &str {
 }
 
 /// Full-name `::` probe for command names.
-    #[inline]
-    pub fn has_double_colon(name: &str) -> bool { name.as_bytes().windows(2).any(|w| w == b"::") }
-    /// Byte offset of the LAST `::` in `name`.
-    #[inline]
-    pub fn rfind_ns_sep(name: &str) -> Option<usize> { name.as_bytes().windows(2).rposition(|w| w == b"::") }
+#[inline]
+pub fn has_double_colon(name: &str) -> bool {
+    name.as_bytes().windows(2).any(|w| w == b"::")
+}
+/// Byte offset of the LAST `::` in `name`.
+#[inline]
+pub fn rfind_ns_sep(name: &str) -> Option<usize> {
+    name.as_bytes().windows(2).rposition(|w| w == b"::")
 }
 
 /// Glob pattern matching, a faithful port of tclsh's `TclUniCharMatch`
@@ -162,17 +179,22 @@ macro_rules! glob_helper {
         }
     };
 }
-plain_fns! {
-    /// Glob pattern matching, a faithful port of tclsh's `TclUniCharMatch`
-    /// (tclUtf.c): `*`, `?`, `\` escapes outside brackets, and `[...]` classes
-    /// where `]` at any member position fails, `-` always starts a range, ranges
-    /// match symmetrically, and backslash is not special inside classes.
-    pub fn glob_match(pattern: &str, text: &str) -> bool {
-        if !pattern.bytes().any(|c| matches!(c, b'*' | b'?' | b'[' | b'\\')) { return pattern == text; }
-        if pattern.is_ascii() && text.is_ascii() { return glob_match_bytes(pattern.as_bytes(), text.as_bytes()); }
-        let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
-        glob_chars_helper(&p, 0, &t, 0)
+/// Glob pattern matching, a faithful port of tclsh's `TclUniCharMatch`
+/// (tclUtf.c): `*`, `?`, `\` escapes outside brackets, and `[...]` classes
+/// where `]` at any member position fails, `-` always starts a range, ranges
+/// match symmetrically, and backslash is not special inside classes.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    if !pattern
+        .bytes()
+        .any(|c| matches!(c, b'*' | b'?' | b'[' | b'\\'))
+    {
+        return pattern == text;
     }
+    if pattern.is_ascii() && text.is_ascii() {
+        return glob_match_bytes(pattern.as_bytes(), text.as_bytes());
+    }
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    glob_chars_helper(&p, 0, &t, 0)
 }
 
 glob_helper!(glob_chars_helper, char, '*', '?', '[', ']', '-', '\\');
@@ -180,8 +202,8 @@ glob_helper!(glob_bytes_helper, u8, b'*', b'?', b'[', b']', b'-', b'\\');
 
 // Byte-wise glob matcher for pure-ASCII pattern/text (UTF-8 bytes equal
 // code points and their order matches `char` order there).
-plain_fns! {
-    fn glob_match_bytes(p: &[u8], t: &[u8]) -> bool { glob_bytes_helper(p, 0, t, 0) }
+fn glob_match_bytes(p: &[u8], t: &[u8]) -> bool {
+    glob_bytes_helper(p, 0, t, 0)
 }
 
 /// Borrowed word source spans of the command currently dispatching: a raw
@@ -207,14 +229,19 @@ pub struct WordSrcs {
 }
 
 impl WordSrcs {
-    plain_fns! {
-        /// The empty slice (no owner) — the value every unit entry swaps in.
-        #[inline]
-        pub fn empty() -> Self { Self::from_slice(&[]) }
-        /// Borrow `spans`; the caller guarantees the backing allocation outlives
-        /// every read of the result (see the type's contract).
-        #[inline]
-        pub fn from_slice(spans: &[rtcl_parser::SrcSpan]) -> Self { Self { ptr: spans.as_ptr(), len: spans.len() } }
+    /// The empty slice (no owner) — the value every unit entry swaps in.
+    #[inline]
+    pub fn empty() -> Self {
+        Self::from_slice(&[])
+    }
+    /// Borrow `spans`; the caller guarantees the backing allocation outlives
+    /// every read of the result (see the type's contract).
+    #[inline]
+    pub fn from_slice(spans: &[rtcl_parser::SrcSpan]) -> Self {
+        Self {
+            ptr: spans.as_ptr(),
+            len: spans.len(),
+        }
     }
     ref_methods! {
         /// 词序切片：跳过前 `skip` 个词（借种契约同 [`Self::from_slice`]——

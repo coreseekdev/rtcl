@@ -9,7 +9,6 @@ use super::io::{break_if, check, ok_if};
 use super::list::strict_list;
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
-use crate::types::plain_fns;
 use crate::value::Value;
 
 use crate::interp::error_code as ec;
@@ -56,9 +55,11 @@ fn scan_hex(b: &[u8], mut j: usize, max: usize) -> (u32, usize, usize) {
     (v, n, j)
 }
 
-plain_fns! {
-    fn generic_err(message: String) -> Error { Error::runtime(message, ErrorCode::Generic) }
-    fn missing_start_arg() -> Error { Error::runtime("missing argument to \"-start\"", ErrorCode::Generic) }
+fn generic_err(message: String) -> Error {
+    Error::runtime(message, ErrorCode::Generic)
+}
+fn missing_start_arg() -> Error {
+    Error::runtime("missing argument to \"-start\"", ErrorCode::Generic)
 }
 
 /// Escape regex metacharacters (for Tcl's `***=` literal prefix).
@@ -239,8 +240,8 @@ fn are_escape_end(b: &[u8], i: usize) -> std::result::Result<usize, (&'static st
     Ok(i + 2)
 }
 
-plain_fns! {
-    fn are_err(code: &'static str, msg: &'static str) -> Option<(&'static str, String)> { Some((code, msg.to_string())) }
+fn are_err(code: &'static str, msg: &'static str) -> Option<(&'static str, String)> {
+    Some((code, msg.to_string()))
 }
 
 /// Left-to-right Tcl-ARE compile-time validation: `Some((REG code,

@@ -10,7 +10,7 @@
 use crate::value::{append_tcl_quoted, Value};
 
 use super::Interp;
-use crate::types::{mut_methods, plain_fns, ref_methods};
+use crate::types::{mut_methods, ref_methods};
 
 /// Variable-trace reentrancy state (tclsh VAR_TRACE_ACTIVE):
 /// `active` keys are `V\0<stamp>[\0<elem>]` for read/write and
@@ -34,23 +34,31 @@ pub enum GuardKey {
 }
 
 impl GuardKey {
-    plain_fns! {
-        pub fn new(prefix: u8, stamp: &str, elem: Option<&str>, op: Option<&str>) -> Self {
-            let total = 2 + stamp.len() + elem.map_or(0, |e| e.len() + 1) + op.map_or(0, |o| o.len() + 1);
-            if total <= 96 {
-                let (mut buf, mut n) = ([0u8; 96], 0);
-                Self::put(&mut buf, &mut n, &[prefix, 0]);
-                Self::put(&mut buf, &mut n, stamp.as_bytes());
-                for part in [elem, op].into_iter().flatten() { Self::put(&mut buf, &mut n, &[0]); Self::put(&mut buf, &mut n, part.as_bytes()); }
-                GuardKey::Inline { buf, len: n as u8 }
-            } else {
-                let mut s = String::with_capacity(total);
-                s.push(prefix as char);
-                for part in [Some(stamp), elem, op].into_iter().flatten() { s.push('\0'); s.push_str(part); }
-                GuardKey::Heap(s)
+    pub fn new(prefix: u8, stamp: &str, elem: Option<&str>, op: Option<&str>) -> Self {
+        let total =
+            2 + stamp.len() + elem.map_or(0, |e| e.len() + 1) + op.map_or(0, |o| o.len() + 1);
+        if total <= 96 {
+            let (mut buf, mut n) = ([0u8; 96], 0);
+            Self::put(&mut buf, &mut n, &[prefix, 0]);
+            Self::put(&mut buf, &mut n, stamp.as_bytes());
+            for part in [elem, op].into_iter().flatten() {
+                Self::put(&mut buf, &mut n, &[0]);
+                Self::put(&mut buf, &mut n, part.as_bytes());
             }
+            GuardKey::Inline { buf, len: n as u8 }
+        } else {
+            let mut s = String::with_capacity(total);
+            s.push(prefix as char);
+            for part in [Some(stamp), elem, op].into_iter().flatten() {
+                s.push('\0');
+                s.push_str(part);
+            }
+            GuardKey::Heap(s)
         }
-        fn put(buf: &mut [u8], n: &mut usize, bytes: &[u8]) -> () { buf[*n..*n + bytes.len()].copy_from_slice(bytes); *n += bytes.len(); }
+    }
+    fn put(buf: &mut [u8], n: &mut usize, bytes: &[u8]) -> () {
+        buf[*n..*n + bytes.len()].copy_from_slice(bytes);
+        *n += bytes.len();
     }
     ref_methods! {
         fn bytes(s) -> &[u8] { match s { GuardKey::Inline { buf, len } => &buf[..*len as usize], GuardKey::Heap(s) => s.as_bytes() } }
@@ -83,14 +91,17 @@ impl TraceGuards {
 // Compose `script <quoted args...> <op>` — tclsh appends the trace
 // arguments to the *script text* (so a handler may end in `;#` to
 // swallow them).  One place, so callbacks cannot drift in quoting.
-plain_fns! {
-    pub fn compose_callback(script: &str, args: &[&str], op: &str) -> String {
-        let extra: usize = args.iter().map(|a| a.len() + 3).sum::<usize>() + op.len() + 1;
-        let mut cmd = String::with_capacity(script.len() + extra);
-        cmd.push_str(script);
-        for a in args { cmd.push(' '); append_tcl_quoted(&mut cmd, a); }
-        cmd.push(' '); cmd.push_str(op); cmd
+pub fn compose_callback(script: &str, args: &[&str], op: &str) -> String {
+    let extra: usize = args.iter().map(|a| a.len() + 3).sum::<usize>() + op.len() + 1;
+    let mut cmd = String::with_capacity(script.len() + extra);
+    cmd.push_str(script);
+    for a in args {
+        cmd.push(' ');
+        append_tcl_quoted(&mut cmd, a);
     }
+    cmd.push(' ');
+    cmd.push_str(op);
+    cmd
 }
 
 /// Variable-trace operation policy: which ops swallow callback errors
@@ -116,8 +127,13 @@ impl VariableTraceOp {
     }
 }
 
-plain_fns! {
-    pub fn variable_op(op: &str) -> VariableTraceOp { match op { "unset" => VariableTraceOp::Unset, "write" => VariableTraceOp::Write, "read" => VariableTraceOp::Read, _ => VariableTraceOp::Other } }
+pub fn variable_op(op: &str) -> VariableTraceOp {
+    match op {
+        "unset" => VariableTraceOp::Unset,
+        "write" => VariableTraceOp::Write,
+        "read" => VariableTraceOp::Read,
+        _ => VariableTraceOp::Other,
+    }
 }
 
 /// State saved around an unset-trace callback (tclsh

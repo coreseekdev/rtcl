@@ -19,7 +19,7 @@
 // ---------------------------------------------------------------------------
 
 mod fx {
-    use crate::types::{mut_methods, plain_fns, ref_methods};
+    use crate::types::{mut_methods, ref_methods};
     use std::hash::Hasher;
     use std::sync::OnceLock;
 
@@ -32,11 +32,15 @@ mod fx {
     // 同进程内所有表同种子（序确定性保持，双引擎/sweep 一致）；跨进
     // 程不可预测，预构造的冲突键不再跨运行成立。迭代序已实证不承载
     // 输出（P6 的 fmix64 换序后 judge/probes/sweep 全绿）。
-    plain_fns! {
-        fn process_seed() -> u64 {
-            static SEED: OnceLock<u64> = OnceLock::new();
-            *SEED.get_or_init(|| { use std::hash::{BuildHasher, Hash, Hasher}; let mut h = std::collections::hash_map::RandomState::new().build_hasher(); 0x7274_636c_5f73_3339_u64.hash(&mut h); let a = h.finish(); a.wrapping_mul(0x9e37_79b9_7f4a_7c15) })
-        }
+    fn process_seed() -> u64 {
+        static SEED: OnceLock<u64> = OnceLock::new();
+        *SEED.get_or_init(|| {
+            use std::hash::{BuildHasher, Hash, Hasher};
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            0x7274_636c_5f73_3339_u64.hash(&mut h);
+            let a = h.finish();
+            a.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        })
     }
 
     /// Unkeyed multiply-mix hasher for short string keys.
@@ -47,8 +51,11 @@ mod fx {
     }
 
     impl Default for VarHasher {
-        plain_fns! {
-            fn default() -> Self { Self { hash: 0, seed: process_seed() } }
+        fn default() -> Self {
+            Self {
+                hash: 0,
+                seed: process_seed(),
+            }
         }
     }
 

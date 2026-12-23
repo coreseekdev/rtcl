@@ -22,23 +22,19 @@
 //! - `get_var` / `set_var` / `read_top` —— 名路径读写面（vars.rs）
 //! - `sub_end` / `foreach_next` / `for_next` —— 区域/迭代标记
 
-use crate::types::plain_fns;
-
-plain_fns! {
-    /// One write-point event.  Zero-cost when the `rtcl-dbg` feature is off.
-    #[inline]
-    pub fn event(kind: &str, detail: &str) -> () {
-        #[cfg(feature = "rtcl-dbg")]
-        record(kind, detail);
-        #[cfg(not(feature = "rtcl-dbg"))]
-        let _ = (kind, detail);
-    }
+/// One write-point event.  Zero-cost when the `rtcl-dbg` feature is off.
+#[inline]
+pub fn event(kind: &str, detail: &str) -> () {
+    #[cfg(feature = "rtcl-dbg")]
+    record(kind, detail);
+    #[cfg(not(feature = "rtcl-dbg"))]
+    let _ = (kind, detail);
 }
 
 #[cfg(feature = "rtcl-dbg")]
 mod imp {
     use crate::interp::varmap::FxHashedMap as HashMap;
-    use crate::types::{mut_methods, plain_fns};
+    use crate::types::mut_methods;
     use std::cell::RefCell;
 
     pub struct Dbg {
@@ -54,12 +50,30 @@ mod imp {
     }
 
     impl Dbg {
-        plain_fns! {
-            fn new() -> Dbg {
-                let raw = std::env::var("RTCL_DBG").unwrap_or_default();
-                let (seq, seq_skip) = match raw.strip_prefix("seq").filter(|r| !r.is_empty()) { Some(rest) => (true, rest.strip_prefix('@').and_then(|n| n.parse().ok()).unwrap_or(0)), None => (raw == "seq", 0) };
-                let seq_cap = std::env::var("RTCL_DBG_SEQ_CAP").ok().and_then(|n| n.parse().ok()).unwrap_or(20000);
-                Dbg { enabled: !raw.is_empty(), seq, seq_skip, seq_cap, emitted: 0, seen: 0, counts: HashMap::default(), order: Vec::new() }
+        fn new() -> Dbg {
+            let raw = std::env::var("RTCL_DBG").unwrap_or_default();
+            let (seq, seq_skip) = match raw.strip_prefix("seq").filter(|r| !r.is_empty()) {
+                Some(rest) => (
+                    true,
+                    rest.strip_prefix('@')
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(0),
+                ),
+                None => (raw == "seq", 0),
+            };
+            let seq_cap = std::env::var("RTCL_DBG_SEQ_CAP")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(20000);
+            Dbg {
+                enabled: !raw.is_empty(),
+                seq,
+                seq_skip,
+                seq_cap,
+                emitted: 0,
+                seen: 0,
+                counts: HashMap::default(),
+                order: Vec::new(),
             }
         }
 
@@ -78,11 +92,29 @@ mod imp {
         pub static DBG: RefCell<Dbg> = RefCell::new(Dbg::new());
     }
 
-    plain_fns! {
-        #[cold]
-        pub fn record(kind: &str, detail: &str) -> () {
-            DBG.with(|d| { let mut d = d.borrow_mut(); if !d.enabled { return; } d.seen += 1; let key = if detail.is_empty() { kind.to_string() } else { format!("{kind}:{detail}") }; d.bump(&key); if d.seq && d.seen > d.seq_skip && d.emitted < d.seq_cap { d.emitted += 1; if detail.is_empty() { eprintln!("E {kind}") } else { eprintln!("E {kind} {detail}") } } });
-        }
+    #[cold]
+    pub fn record(kind: &str, detail: &str) -> () {
+        DBG.with(|d| {
+            let mut d = d.borrow_mut();
+            if !d.enabled {
+                return;
+            }
+            d.seen += 1;
+            let key = if detail.is_empty() {
+                kind.to_string()
+            } else {
+                format!("{kind}:{detail}")
+            };
+            d.bump(&key);
+            if d.seq && d.seen > d.seq_skip && d.emitted < d.seq_cap {
+                d.emitted += 1;
+                if detail.is_empty() {
+                    eprintln!("E {kind}")
+                } else {
+                    eprintln!("E {kind} {detail}")
+                }
+            }
+        });
     }
 }
 

@@ -46,15 +46,3 @@ macro_rules! fn_rows {
 }
 
 pub(crate) use fn_rows;
-
-macro_rules! plain_fns {
-    ($( $(#[$meta:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),*) -> $ret:ty { $($body:tt)* } )*) => {
-        $(
-            $(#[$meta])*
-            $vis fn $name($($arg: $ty),*) -> $ret {
-                $($body)*
-            }
-        )*
-    };
-}
-pub(crate) use plain_fns;

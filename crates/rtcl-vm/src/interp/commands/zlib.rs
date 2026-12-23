@@ -64,7 +64,6 @@ use crate::error::{Error, Result};
 use crate::interp::commands::list::{set_error_code, tcl_err, wrong_args, wrong_args_f};
 use crate::interp::error_code as ec;
 use crate::interp::Interp;
-use crate::types::plain_fns;
 use crate::value::Value;
 use miniz_oxide::deflate::core::{
     compress, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush, TDEFLStatus,
@@ -114,9 +113,11 @@ fn value_of_bytes(bytes: &[u8]) -> Value {
 
 // ── integer parsing (tclsh GetIntFromObj / GetWideIntFromObj) ──────
 
-plain_fns! {
-    fn not_an_integer(v: &Value) -> Error { msg!("expected integer but got \"{}\"", v.as_str()) }
-    fn int_overflow() -> Error { msg!("integer value too large to represent") }
+fn not_an_integer(v: &Value) -> Error {
+    msg!("expected integer but got \"{}\"", v.as_str())
+}
+fn int_overflow() -> Error {
+    msg!("integer value too large to represent")
 }
 
 /// Route an int-parse failure to its oracle errorCode: non-integers →
@@ -246,8 +247,8 @@ pub fn adler32(data: &[u8], seed: u32) -> u32 {
 
 // ── miniz compression wrapper ──────────────────────────────────────
 
-plain_fns! {
-    fn comp_flags(level: i32, window_bits: i32) -> u32 { create_comp_flags_from_zip_params(level, window_bits, 0) }
+fn comp_flags(level: i32, window_bits: i32) -> u32 {
+    create_comp_flags_from_zip_params(level, window_bits, 0)
 }
 
 const CHUNK: usize = 65536;
@@ -785,9 +786,11 @@ fn gunzip_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-plain_fns! {
-    fn le_u16(b: &[u8]) -> u16 { u16::from_le_bytes(b[..2].try_into().unwrap()) }
-    fn le_u32(b: &[u8]) -> u32 { u32::from_le_bytes(b[..4].try_into().unwrap()) }
+fn le_u16(b: &[u8]) -> u16 {
+    u16::from_le_bytes(b[..2].try_into().unwrap())
+}
+fn le_u32(b: &[u8]) -> u32 {
+    u32::from_le_bytes(b[..4].try_into().unwrap())
 }
 
 /// Parse a gzip header; returns (header length, header dict entries in

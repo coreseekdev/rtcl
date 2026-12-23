@@ -57,11 +57,9 @@ thread_local! {
     static PROC_BODIES: RefCell<ProcBodyMap> = RefCell::new(HashMap::default());
 }
 
-use crate::types::plain_fns;
-
-plain_fns! {
-    /// JIT 定义点钩子在席？（vm_exec 的 OnceLock 静态）——在席即整层旁路。
-    pub fn jit_precompile_hook_registered() -> bool { super::vm_exec::proc_precompile_hook_registered() }
+/// JIT 定义点钩子在席？（vm_exec 的 OnceLock 静态）——在席即整层旁路。
+pub fn jit_precompile_hook_registered() -> bool {
+    super::vm_exec::proc_precompile_hook_registered()
 }
 
 macro_rules! snapshot_lookup {
@@ -90,43 +88,51 @@ macro_rules! snapshot_insert {
 // 单元快照查取：命中即返回共享产物（消费门——fallback 单元与 epoch
 // 失配的不给：与 per-Interp `bytecode_cache` 命中门同构，调用方据此
 // 判 Some = 可直接执行）。
-plain_fns! {
-    /// 单元快照查取：命中即返回共享产物（消费门——fallback 单元与 epoch
-    /// 失配的不给：与 per-Interp `bytecode_cache` 命中门同构，调用方据此
-    /// 判 Some = 可直接执行）。
-    pub fn unit_lookup(script: &str, cur_epoch: u64) -> Option<Rc<ByteCode>> { snapshot_lookup!(UNITS, script, cur_epoch) }
+/// 单元快照查取：命中即返回共享产物（消费门——fallback 单元与 epoch
+/// 失配的不给：与 per-Interp `bytecode_cache` 命中门同构，调用方据此
+/// 判 Some = 可直接执行）。
+pub fn unit_lookup(script: &str, cur_epoch: u64) -> Option<Rc<ByteCode>> {
+    snapshot_lookup!(UNITS, script, cur_epoch)
 }
 
 // 单元快照存底（调用方已过复用门；fallback 单元不存）。
-plain_fns! {
-    /// 单元快照存底（调用方已过复用门；fallback 单元不存）。
-    pub fn unit_insert(code: &Rc<ByteCode>) -> () { snapshot_insert!(UNITS, Rc::clone(&code.source), code); }
+/// 单元快照存底（调用方已过复用门；fallback 单元不存）。
+pub fn unit_insert(code: &Rc<ByteCode>) -> () {
+    snapshot_insert!(UNITS, Rc::clone(&code.source), code);
 }
 
 // proc 体快照查取（`params_key` = 参数表规范文本——调用方由
 // `parse_param_specs` 产物构造，`proc_params_key`）。
-plain_fns! {
-    /// proc 体快照查取（`params_key` = 参数表规范文本——调用方由
-    /// `parse_param_specs` 产物构造，`proc_params_key`）。
-    pub fn proc_body_lookup(params_key: &str, body: &str, cur_epoch: u64) -> Option<Rc<ByteCode>> { snapshot_lookup!(PROC_BODIES, &(Rc::from(params_key), Rc::from(body)), cur_epoch) }
+/// proc 体快照查取（`params_key` = 参数表规范文本——调用方由
+/// `parse_param_specs` 产物构造，`proc_params_key`）。
+pub fn proc_body_lookup(params_key: &str, body: &str, cur_epoch: u64) -> Option<Rc<ByteCode>> {
+    snapshot_lookup!(
+        PROC_BODIES,
+        &(Rc::from(params_key), Rc::from(body)),
+        cur_epoch
+    )
 }
 
 // proc 体快照存底。
-plain_fns! {
-    /// proc 体快照存底。
-    pub fn proc_body_insert(params_key: &str, body: &str, code: &Rc<ByteCode>) -> () { snapshot_insert!(PROC_BODIES, (Rc::from(params_key), Rc::from(body)), code); }
+/// proc 体快照存底。
+pub fn proc_body_insert(params_key: &str, body: &str, code: &Rc<ByteCode>) -> () {
+    snapshot_insert!(PROC_BODIES, (Rc::from(params_key), Rc::from(body)), code);
 }
 
 // 参数表规范键（`compile_proc_body` 的 `params` 输入的规范文本）：
 // `name` / `name=default` 以 `\u{1f}` 连接——分隔符不可出现在名字/
 // 默认值文本的规范形态歧义中（列表结构已由 strict_list/参数规范
 // 解析定形）。
-plain_fns! {
-    /// 参数表规范键（`compile_proc_body` 的 `params` 输入的规范文本）：
-    /// `name` / `name=default` 以 `\u{1f}` 连接——分隔符不可出现在名字/
-    /// 默认值文本的规范形态歧义中（列表结构已由 strict_list/参数规范
-    /// 解析定形）。
-    pub fn proc_params_key(params: &[(String, Option<String>)]) -> String { params.iter().map(|(n, d)| d.as_ref().map_or_else(|| n.clone(), |d| format!("{n}={d}"))).collect::<Vec<_>>().join("\u{1f}") }
+/// 参数表规范键（`compile_proc_body` 的 `params` 输入的规范文本）：
+/// `name` / `name=default` 以 `\u{1f}` 连接——分隔符不可出现在名字/
+/// 默认值文本的规范形态歧义中（列表结构已由 strict_list/参数规范
+/// 解析定形）。
+pub fn proc_params_key(params: &[(String, Option<String>)]) -> String {
+    params
+        .iter()
+        .map(|(n, d)| d.as_ref().map_or_else(|| n.clone(), |d| format!("{n}={d}")))
+        .collect::<Vec<_>>()
+        .join("\u{1f}")
 }
 
 #[cfg(test)]

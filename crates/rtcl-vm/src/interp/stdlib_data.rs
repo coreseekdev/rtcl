@@ -11,7 +11,7 @@
 //!
 //! feature 关闭时路径回退 `/usr/share/tcltk/tcl8.6` 旧占位、树为空。
 
-use crate::types::{fn_rows, plain_fns};
+use crate::types::fn_rows;
 
 type TclTree = std::collections::BTreeMap<String, &'static [u8]>;
 
@@ -26,21 +26,22 @@ pub const TCL_LIBRARY_PATH: &str = "/usr/share/tcltk/tcl8.6";
 // 三级回退退役——默认一律走内嵌 blob（测试的路径 = 实际运行的
 // 路径），磁盘目录只作显式覆盖，装载时打一条可关闭的诊断）。
 // 仅认环境变量；空值视同未设。
-plain_fns! {
-    #[cfg(feature = "tcl-stdlib")]
-    pub fn tcl_library_override() -> Option<String> {
-        #[expect(clippy::disallowed_methods, reason = "启动期一次性配置读取（库目录覆盖），非计算热路径")]
-        let d = std::env::var("RTCL_TCL_LIBRARY").ok();
-        d.filter(|d| !d.is_empty())
-    }
+#[cfg(feature = "tcl-stdlib")]
+pub fn tcl_library_override() -> Option<String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "启动期一次性配置读取（库目录覆盖），非计算热路径"
+    )]
+    let d = std::env::var("RTCL_TCL_LIBRARY").ok();
+    d.filter(|d| !d.is_empty())
 }
 
 // `::tcl_library`/pkgconfig scriptdir 的生效报告值：tcl-stdlib feature
 // 下 vendored blob 恒在（build.rs 打包仓内 vendored 树）→ oracle
 // 同形 zipfs 面 `//zipfs:/app/tcl_library`。
-plain_fns! {
-    #[cfg(feature = "tcl-stdlib")]
-    pub fn tcl_library_report() -> Option<String> { vendored_available().then(|| "//zipfs:/app/tcl_library".to_string()) }
+#[cfg(feature = "tcl-stdlib")]
+pub fn tcl_library_report() -> Option<String> {
+    vendored_available().then(|| "//zipfs:/app/tcl_library".to_string())
 }
 
 /// 构建期（build.rs）生成的 AOT 标准库容器：64B 头 + stored ZIP 全量
@@ -123,14 +124,14 @@ fn_rows! {
 // tcl-stdlib 默认后本树 = **rtcl 扩展层**（rtcl_ext + ui/http/log/
 // rules），挂 `//zipfs:/app/rtcl_ext`——标准库面来自 vendored 真实库
 // （`vendored_tcl_tree`，挂 `//zipfs:/app/tcl_library`），两者不混。
-plain_fns! {
-    #[cfg(feature = "embed-stdlib")]
-    pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] {
-        macro_rules! scripts { ($($name:literal => $file:literal),* $(,)?) => { &[$(($name, include_str!(concat!(env!("OUT_DIR"), "/", $file)))),*] }; }
-        scripts!("rtcl_core.tcl" => "rtcl_core.tcl", "rtcl_ext.tcl" => "rtcl_ext.tcl", "ui.tcl" => "ui.tcl", "http.tcl" => "http.tcl", "log.tcl" => "log.tcl", "rules.tcl" => "rules.tcl")
-    }
-    #[cfg(not(feature = "embed-stdlib"))]
-    pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] { &[] }
+#[cfg(feature = "embed-stdlib")]
+pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] {
+    macro_rules! scripts { ($($name:literal => $file:literal),* $(,)?) => { &[$(($name, include_str!(concat!(env!("OUT_DIR"), "/", $file)))),*] }; }
+    scripts!("rtcl_core.tcl" => "rtcl_core.tcl", "rtcl_ext.tcl" => "rtcl_ext.tcl", "ui.tcl" => "ui.tcl", "http.tcl" => "http.tcl", "log.tcl" => "log.tcl", "rules.tcl" => "rules.tcl")
+}
+#[cfg(not(feature = "embed-stdlib"))]
+pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] {
+    &[]
 }
 
 /// vendored 真实 Tcl 标准库（build.rs `vendor_tcl_stdlib` 打包）：
@@ -185,32 +186,39 @@ pub fn embedded_tcl_library_container() -> Option<(String, std::borrow::Cow<'sta
 // vendored 树的静态面（ARCH-TODO F1）：`<相对路径> → 'static 字节
 // 切片`——stored 条目直接切 BLOB 静态；压缩条目仅在此冷接口物化一次
 // （Box::leak，进程级表缓存）。
-plain_fns! {
-    #[cfg(feature = "tcl-stdlib")]
-    pub fn vendored_tcl_tree_static() -> TclTree {
-        use vendored_stdlib::INDEX;
-        INDEX.iter().map(|(name, ..)| {
+#[cfg(feature = "tcl-stdlib")]
+pub fn vendored_tcl_tree_static() -> TclTree {
+    use vendored_stdlib::INDEX;
+    INDEX
+        .iter()
+        .map(|(name, ..)| {
             let b = vendored_lookup(name).expect("indexed stdlib entry missing");
             let slice: &'static [u8] = match b {
                 std::borrow::Cow::Borrowed(s) => s,
                 std::borrow::Cow::Owned(v) => Box::leak(v.into_boxed_slice()),
             };
             ((*name).to_string(), slice)
-        }).collect()
-    }
+        })
+        .collect()
 }
 
 // vendored 树的进程级共享表（F1 余项——库数据进程级只物化一次）：
 // 表首次构建后驻留，每 Interp 装载 = `Rc` 克隆（挂载入卷后只读，
 // zipfs mount/unmount 以引用计数为界——卷间隔离不变）。Rc 世界
 // （解释器单线程），thread_local 承载。
-plain_fns! {
-    #[cfg(feature = "tcl-stdlib")]
-    pub fn vendored_tcl_tree_shared() -> std::rc::Rc<TclTree> {
-        // perf-lint:expect(PERF001, reason = "进程级一次物化的库表——内容以 vendored 标准库体积为界（~3.3MB/844 键），非无界增长")
-        thread_local! { static SHARED: std::cell::Cell<Option<std::rc::Rc<TclTree>>> = const { std::cell::Cell::new(None) }; }
-        SHARED.with(|c| { let mut slot = c.take(); if slot.is_none() { slot = Some(std::rc::Rc::new(vendored_tcl_tree_static())); } let out = std::rc::Rc::clone(slot.as_ref().expect("just populated")); c.set(slot); out })
-    }
+#[cfg(feature = "tcl-stdlib")]
+pub fn vendored_tcl_tree_shared() -> std::rc::Rc<TclTree> {
+    // perf-lint:expect(PERF001, reason = "进程级一次物化的库表——内容以 vendored 标准库体积为界（~3.3MB/844 键），非无界增长")
+    thread_local! { static SHARED: std::cell::Cell<Option<std::rc::Rc<TclTree>>> = const { std::cell::Cell::new(None) }; }
+    SHARED.with(|c| {
+        let mut slot = c.take();
+        if slot.is_none() {
+            slot = Some(std::rc::Rc::new(vendored_tcl_tree_static()));
+        }
+        let out = std::rc::Rc::clone(slot.as_ref().expect("just populated"));
+        c.set(slot);
+        out
+    })
 }
 
 // `RTCL_TCL_LIBRARY` 覆盖目录的进程级共享表（F1 余项）：每目录 walk
@@ -218,29 +226,61 @@ plain_fns! {
 // 「进程级物化一次」口径），键 = 目录路径。目录内容进程内的后续
 // 变更不重读（walk 结果一次性物化——开发期覆盖语义，见 F2）。
 #[cfg(feature = "tcl-stdlib")]
-plain_fns! {
-    fn walk_override_tree(d: &std::path::Path, rel: &str, files: &mut TclTree) -> std::io::Result<()> {
-        for entry in std::fs::read_dir(d)? { let p = entry?.path(); let base = p.file_name().unwrap().to_string_lossy().to_string(); let name = if rel.is_empty() { base } else { format!("{rel}/{base}") }; if p.is_dir() { walk_override_tree(&p, &name, files)?; } else { files.insert(name, Box::leak(std::fs::read(&p)?.into_boxed_slice())); } }
-        Ok(())
+fn walk_override_tree(d: &std::path::Path, rel: &str, files: &mut TclTree) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(d)? {
+        let p = entry?.path();
+        let base = p.file_name().unwrap().to_string_lossy().to_string();
+        let name = if rel.is_empty() {
+            base
+        } else {
+            format!("{rel}/{base}")
+        };
+        if p.is_dir() {
+            walk_override_tree(&p, &name, files)?;
+        } else {
+            files.insert(name, Box::leak(std::fs::read(&p)?.into_boxed_slice()));
+        }
     }
-    #[cfg(feature = "tcl-stdlib")]
-    pub fn override_tree_shared(dir: &str) -> Result<std::rc::Rc<TclTree>, String> {
-        // perf-lint:expect(PERF012, reason = "dev-override disk walk — explicit env only, once per process per dir")
-        thread_local! { static OVERRIDES: std::cell::Cell<std::collections::BTreeMap<String, std::rc::Rc<TclTree>>> = const { std::cell::Cell::new(std::collections::BTreeMap::new()) }; }
-        if let Some(t) = OVERRIDES.with(|m| { let mut map = m.take(); let hit = map.get(dir).cloned(); m.set(map); hit }) { return Ok(t); }
-        let mut files = std::collections::BTreeMap::new();
-        walk_override_tree(std::path::Path::new(dir), "", &mut files).map_err(|e| format!("can't read library dir {dir}: {e}"))?;
-        #[expect(clippy::disallowed_methods, reason = "启动期一次性覆盖诊断（boot-time，进程级一次）")]
-        let quiet = std::env::var("RTCL_QUIET").map(|v| v != "1" && !v.is_empty()).unwrap_or(true);
-        if quiet { eprintln!("rtcl: RTCL_TCL_LIBRARY override active: {dir} (dev mode; embedded blob bypassed; set RTCL_QUIET=1 to silence)"); }
-        let table = std::rc::Rc::new(files);
-        if !table.is_empty() { OVERRIDES.with(|m| { let mut map = m.take(); map.insert(dir.to_string(), std::rc::Rc::clone(&table)); m.set(map); }); }
-        Ok(table)
+    Ok(())
+}
+#[cfg(feature = "tcl-stdlib")]
+pub fn override_tree_shared(dir: &str) -> Result<std::rc::Rc<TclTree>, String> {
+    // perf-lint:expect(PERF012, reason = "dev-override disk walk — explicit env only, once per process per dir")
+    thread_local! { static OVERRIDES: std::cell::Cell<std::collections::BTreeMap<String, std::rc::Rc<TclTree>>> = const { std::cell::Cell::new(std::collections::BTreeMap::new()) }; }
+    if let Some(t) = OVERRIDES.with(|m| {
+        let mut map = m.take();
+        let hit = map.get(dir).cloned();
+        m.set(map);
+        hit
+    }) {
+        return Ok(t);
     }
+    let mut files = std::collections::BTreeMap::new();
+    walk_override_tree(std::path::Path::new(dir), "", &mut files)
+        .map_err(|e| format!("can't read library dir {dir}: {e}"))?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "启动期一次性覆盖诊断（boot-time，进程级一次）"
+    )]
+    let quiet = std::env::var("RTCL_QUIET")
+        .map(|v| v != "1" && !v.is_empty())
+        .unwrap_or(true);
+    if quiet {
+        eprintln!("rtcl: RTCL_TCL_LIBRARY override active: {dir} (dev mode; embedded blob bypassed; set RTCL_QUIET=1 to silence)");
+    }
+    let table = std::rc::Rc::new(files);
+    if !table.is_empty() {
+        OVERRIDES.with(|m| {
+            let mut map = m.take();
+            map.insert(dir.to_string(), std::rc::Rc::clone(&table));
+            m.set(map);
+        });
+    }
+    Ok(table)
 }
 
-plain_fns! {
-    #[cfg(not(feature = "tcl-stdlib"))]
-    #[allow(dead_code)]
-    pub fn vendored_tcl_tree_static() -> TclTree { std::collections::BTreeMap::new() }
+#[cfg(not(feature = "tcl-stdlib"))]
+#[allow(dead_code)]
+pub fn vendored_tcl_tree_static() -> TclTree {
+    std::collections::BTreeMap::new()
 }

@@ -60,47 +60,47 @@ expr_fns! {
 
 impl Interp {
     expr_fns! {
-        #[inline] fn at_global_ns(&self) -> bool { self.syms.try_borrow().ok().is_some_and(|s| s.get(self.current_namespace) == "::") }
+        #[inline] fn at_global_ns(&self) -> bool { self.syms.borrow().get(self.current_namespace) == "::" }
         pub fn global_is_undefined(&self, key: &str) -> bool { self.var_arena.root().get(key).is_some_and(|v| v.is_undefined()) }
         #[inline] pub fn global_is_array(&self, key: &str) -> bool { self.var_arena.root().is_array_base(key) }
         #[inline] pub fn global_any_array(&self) -> bool { self.var_arena.root().array_count() != 0 }
         #[inline] pub fn global_elem_count(&self, key: &str) -> Option<usize> { self.var_arena.root().array_var(key).filter(|v| v.is_array()).map(|v| v.elem_count as usize) }
         pub fn global_entries_with_prefix(&self, prefix: &str) -> Vec<(String, Value)> { self.var_arena.root().order_entries().filter(|(_, v)| v.has_value()).filter(|(k, _)| k.starts_with(prefix)).map(|(k, v)| (k.to_string(), v.value.clone())).collect() }
-        fn loc_table(&self, loc: &VarLoc) -> Option<&super::vararena::VarTable> { match loc { VarLoc::Global(_) => Some(self.var_arena.root()), VarLoc::Frame(i, _) => self.frames.get(*i).map(|f| &f.vt) } }
-        fn loc_var(&self, loc: &VarLoc) -> Option<&Var> { let syms = self.syms.try_borrow().ok()?; self.loc_table(loc)?.get(loc.base_name(&syms)) }
+        fn loc_table(&self, loc: &VarLoc) -> Option<&super::vararena::VarTable> { match loc { VarLoc::Global(_) => Some(self.var_arena.root()), VarLoc::Frame(i, _) | VarLoc::FrameOwned(i, _) => self.frames.get(*i).map(|f| &f.vt), VarLoc::Missing => None } }
+        fn loc_var(&self, loc: &VarLoc) -> Option<&Var> { self.loc_table(loc)?.get(loc.base_name(&self.syms.borrow())) }
         fn trace_set_mut_loc(&mut self, loc: &VarLoc) -> Option<&mut super::vararena::TraceSet> { self.loc_var_mut(loc)?.traces.as_deref_mut() }
         fn loc_subtable(&self, loc: &VarLoc) -> Option<&super::vararena::VarTable> { self.loc_var(loc).filter(|v| v.is_array()).and_then(|v| v.elements()) }
         fn owner_var(&self, owner_fi: Option<usize>, base: &str) -> Option<&Var> { match owner_fi { Some(i) => self.frames.get(i).and_then(|f| f.vt.get(base)), None => self.var_arena.root().get(base) } }
-        fn loc_name(&self, loc: &VarLoc) -> String { self.syms.try_borrow().ok().map(|s| loc.base_name(&s).to_string()).unwrap_or_default() }
+        fn loc_name(&self, loc: &VarLoc) -> String { loc.base_name(&self.syms.borrow()).to_string() }
         fn frame_upvar_blocked(&self, frame: &CallFrame, name: &str) -> bool { !frame.upvars.is_empty() && frame.upvar_contains(&self.syms, name) }
-        fn loc_is_array(&self, loc: &VarLoc) -> bool { let Ok(syms) = self.syms.try_borrow() else { return false; }; self.loc_table(loc).is_some_and(|t| t.is_array_base(loc.base_name(&syms))) }
+        fn loc_is_array(&self, loc: &VarLoc) -> bool { self.loc_table(loc).is_some_and(|t| t.is_array_base(loc.base_name(&self.syms.borrow()))) }
         fn loc_elem_get(&self, loc: &VarLoc, index: &str) -> Option<&Value> { self.loc_subtable(loc)?.get(index).filter(|v| v.has_value()).map(|v| &v.value) }
-        fn loc_elem_insert(&mut self, loc: &VarLoc, index: &str, value: Value) -> bool { match loc { VarLoc::Global(n) => self.global_elem_insert(n, index, value), VarLoc::Frame(i, _) => { let Ok(syms) = self.syms.try_borrow() else { return false; }; self.frames.get_mut(*i).is_some_and(|f| frame_elem_insert(f, loc.base_name(&syms), index, value)) } } }
-        fn loc_insert(&mut self, loc: &VarLoc, key: String, value: Value) -> bool { match loc { VarLoc::Global(_) => self.global_insert(key, value), VarLoc::Frame(i, _) => self.frames.get_mut(*i).is_some_and(|f| frame_local_insert(f, key, value)) } }
+        fn loc_elem_insert(&mut self, loc: &VarLoc, index: &str, value: Value) -> bool { match loc { VarLoc::Global(n) => self.global_elem_insert(n, index, value), VarLoc::Frame(i, _) | VarLoc::FrameOwned(i, _) => self.frames.get_mut(*i).is_some_and(|f| frame_elem_insert(f, loc.base_name(&self.syms.borrow()), index, value)), VarLoc::Missing => false } }
+        fn loc_insert(&mut self, loc: &VarLoc, key: String, value: Value) -> bool { match loc { VarLoc::Global(_) => self.global_insert(key, value), VarLoc::Frame(i, _) | VarLoc::FrameOwned(i, _) => self.frames.get_mut(*i).is_some_and(|f| frame_local_insert(f, key, value)), VarLoc::Missing => false } }
         pub fn var_frame_idx(&self) -> Option<usize> { scope_frame_idx(&self.frames, self.ns.ns_stack.len()) }
         pub fn var_frame(&self) -> Option<&CallFrame> { self.var_frame_idx().map(|i| &*self.frames[i]) }
         #[inline] fn slot_is_aliased(&self, slot: usize) -> bool { self.frames.last().is_some_and(|f| f.has_aliased && f.slot_aliased.get(slot).copied().unwrap_or(false)) }
         pub fn follow_flat_key(&self, key: String) -> String { self.link_follow(&key).unwrap_or(key) }
-        pub fn canonical_global(&self, name: &str) -> String { let Ok(syms) = self.syms.try_borrow() else { return name.to_string(); }; self.canonical_global_in(&syms.get(self.current_namespace), name) }
+        pub fn canonical_global(&self, name: &str) -> String { self.canonical_global_in(&self.syms.borrow().get(self.current_namespace), name) }
         pub fn global_key(name: &str) -> Option<String> { Self::split_global(name) }
-        pub fn var_exists_quiet(&self, name: &str) -> bool { self.loc_base_exists(&self.resolve_loc(name)) }
-        pub fn is_array_semantic(&self, name: &str) -> bool { self.loc_is_array(&self.resolve_loc(name)) }
+        pub fn var_exists_quiet(&self, name: &str) -> bool { self.loc_base_exists(&self.resolve_loc_read(name)) }
+        pub fn is_array_semantic(&self, name: &str) -> bool { self.loc_is_array(&self.resolve_loc_read(name)) }
         pub fn array_default_of(&self, base: &str) -> Option<Value> { self.array_default_ref(base).cloned() }
         pub fn const_write_err(&mut self, name: &str) -> Option<Error> { self.const_err(name, "set", ec::TCL_WRITE_VARNAME) }
         pub fn const_unset_err(&mut self, name: &str) -> Option<Error> { self.const_err(name, "unset", ec::TCL_UNSET_CONST) }
         pub fn const_incr_err(&mut self, name: &str) -> Option<Error> { self.const_err(name, "incr", ec::TCL_WRITE_CONST) }
         pub fn array_element_history(&self, name: &str) -> Vec<String> { self.array_elements(name, false) }
-        pub fn trace_stamp_of(&self, name: &str) -> String { stamp_key(&self.resolve_loc(name), &self.syms) }
-        fn trace_set_of(&self, base: &str) -> Option<&super::vararena::TraceSet> { self.trace_set_of_loc(&self.resolve_loc(base)) }
+        pub fn trace_stamp_of(&self, name: &str) -> String { stamp_key(&self.resolve_loc_read(name), &self.syms) }
+        fn trace_set_of(&self, base: &str) -> Option<&super::vararena::TraceSet> { self.trace_set_of_loc(&self.resolve_loc_read(base)) }
         fn trace_set_of_loc(&self, loc: &VarLoc) -> Option<&super::vararena::TraceSet> { self.loc_var(loc).and_then(|v| v.trace_set()) }
         pub fn trace_set_empty_at(&self, name: &str) -> bool { self.trace_set_of(name).is_none_or(|s| s.is_empty()) }
         pub fn trace_info_var(&self, name: &str) -> Vec<crate::interp::VarTrace> { self.trace_set_of(name).map(|s| s.var.clone()).unwrap_or_default() }
-        fn trace_script_registered(&self, base: &str, elem: Option<&str>, op: &str, whole_group: bool, script: &str) -> bool { self.trace_script_registered_loc(&self.resolve_loc(base), elem, op, whole_group, script) }
+        fn trace_script_registered(&self, base: &str, elem: Option<&str>, op: &str, whole_group: bool, script: &str) -> bool { self.trace_script_registered_loc(&self.resolve_loc_read(base), elem, op, whole_group, script) }
         fn collect_trace_scripts(&self, base: &str, elem: Option<&str>, op: &str) -> (Vec<String>, Vec<String>) { self.firing_pairs(self.trace_set_of(base), elem, op) }
         pub fn fire_traces(&mut self, base: &str, elem: Option<&str>, op: &str) -> Result<bool> { self.fire_traces_impl(base, elem, op, None) }
         pub fn fire_traces_name1(&mut self, base: &str, elem: Option<&str>, op: &str, name1: &str) -> Result<bool> { self.fire_traces_impl(base, elem, op, Some(name1)) }
-        pub fn array_stamp_ref(&self, name: &str) -> Option<VarRef> { self.array_host_ref(&self.resolve_loc(name)) }
-        fn array_host_ref(&self, loc: &VarLoc) -> Option<VarRef> { let syms = self.syms.try_borrow().ok()?; self.loc_table(loc)?.resolve(loc.base_name(&syms)) }
+        pub fn array_stamp_ref(&self, name: &str) -> Option<VarRef> { self.array_host_ref(&self.resolve_loc_read(name)) }
+        fn array_host_ref(&self, loc: &VarLoc) -> Option<VarRef> { self.loc_table(loc)?.resolve(loc.base_name(&self.syms.borrow())) }
         pub fn list_frame_locals(&self, include_links: bool) -> Vec<String> { self.var_frame_idx().map_or_else(Vec::new, |i| self.list_frame_locals_at(i, include_links)) }
         pub fn result(&self) -> &Value { &self.result }
         #[cfg(feature = "std")] pub fn set_script_name(&mut self, name: &str) { self.script_name = name.to_string() }
@@ -120,7 +120,7 @@ impl Interp {
     /// 当前 ns 体裸名的栈上键（无堆分配；超长/非 utf8 形状回落 None）。
     #[inline]
     fn stack_ns_key_current<'b>(&self, name: &str, buf: &'b mut [u8; 64]) -> Option<&'b str> {
-        let syms = self.syms.try_borrow().ok()?;
+        let syms = self.syms.borrow();
         stack_ns_key(syms.get(self.current_namespace), name, buf)
     }
 
@@ -142,10 +142,10 @@ impl Interp {
     /// `trace add variable X`（X 为 `variable` 声明的帧别名）落在
     /// ::ns::X 本体，qualified 读同触发（9.1 tcltest Option 机制钉形）。
     pub fn frame_upvar_global(&self, name: &str) -> Option<String> {
-        let sym = self.syms.try_borrow_mut().ok()?.intern(name);
+        let sym = self.syms.borrow_mut().intern(name);
         let last = self.frames.len().checked_sub(1)?;
         let g = self.follow_frame_upvar_global((last, sym))?;
-        let key = self.syms.try_borrow().ok()?.get(g).to_string();
+        let key = self.syms.borrow().get(g).to_string();
         // 绝对形返回：链接落点已越过 ns 语境（upvar #0 的根 ns
         // 臂存**裸**键 "P(k)"；`variable` 链存限定键）——若按
         // 裸形交还，trace add 的下游 resolve_loc 会把 "P(k)" 再
@@ -393,6 +393,15 @@ enum VarLoc {
     Global(String),
     /// Frame slot: `frames[i].vt[<name>]` — name interned (SymId).
     Frame(usize, perf_guard::SymId),
+    /// Frame-local name that exists only in the compiled slot table (the
+    /// symbol arena never interned it).  Owned because read paths must not
+    /// intern; used by `info exists`/unset/array probes, not the hot get/set
+    /// slot path.
+    FrameOwned(usize, String),
+    /// Read-only resolution miss: the name is not in the symbol arena, so
+    /// no frame-local entry can carry it.  Reads treat this as "absent";
+    /// writes resolve through the interning path instead.
+    Missing,
 }
 
 impl VarLoc {
@@ -400,6 +409,8 @@ impl VarLoc {
         match self {
             VarLoc::Global(n) => n.as_str(),
             VarLoc::Frame(_, n) => syms.get(*n),
+            VarLoc::FrameOwned(_, n) => n.as_str(),
+            VarLoc::Missing => "",
         }
     }
 }
@@ -410,7 +421,7 @@ impl Interp {
         &mut self,
         loc: &VarLoc,
         phantom: bool,
-    ) -> &mut super::vararena::TraceSet {
+    ) -> Option<&mut super::vararena::TraceSet> {
         match loc {
             VarLoc::Global(n) => {
                 if phantom && !self.global_has(n) {
@@ -424,7 +435,7 @@ impl Interp {
                 if created {
                     self.debug.n_trace_hosts += 1;
                 }
-                set
+                Some(set)
             }
             VarLoc::Frame(i, n) => {
                 let var = self
@@ -437,8 +448,22 @@ impl Interp {
                 if created {
                     self.debug.n_trace_hosts += 1;
                 }
-                set
+                Some(set)
             }
+            VarLoc::FrameOwned(i, n) => {
+                let var = self
+                    .frames
+                    .get_mut(*i)
+                    .expect("frame alive at registration")
+                    .vt
+                    .entry_ensure(n);
+                let (created, set) = var.traces_ensure();
+                if created {
+                    self.debug.n_trace_hosts += 1;
+                }
+                Some(set)
+            }
+            VarLoc::Missing => None,
         }
     }
 
@@ -549,7 +574,7 @@ impl Interp {
             return Ok(ElemWriteFire::NotFired);
         }
         if let Some(h0) = host_before {
-            if self.array_host_ref(&self.resolve_loc(base)).as_ref() != Some(&h0) {
+            if self.array_host_ref(&self.resolve_loc_read(base)).as_ref() != Some(&h0) {
                 return Ok(ElemWriteFire::Recreated);
             }
         }
@@ -614,6 +639,15 @@ fn stamp_key(loc: &VarLoc, syms: &std::cell::RefCell<perf_guard::StringArena>) -
             s.push_str(name);
             s
         }
+        VarLoc::FrameOwned(i, n) => {
+            let mut s = String::with_capacity(16 + n.len());
+            s.push('F');
+            push_usize(&mut s, *i);
+            s.push(':');
+            s.push_str(n);
+            s
+        }
+        VarLoc::Missing => String::new(),
     }
 }
 
@@ -1221,6 +1255,46 @@ impl Interp {
         VarLoc::Global(self.follow_flat_key(self.canonical_global(name)))
     }
 
+    /// Read-only counterpart of [`Self::resolve_loc`]: never interns.  A
+    /// frame-local name that is not in the symbol arena cannot have a
+    /// frame entry, so it resolves to [`VarLoc::Missing`] (a normal read
+    /// miss) instead of mutating the interner on the read path.
+    fn resolve_loc_read(&self, name: &str) -> VarLoc {
+        if let Some(gname) = Self::split_global(name) {
+            return VarLoc::Global(self.follow_flat_key(gname));
+        }
+        if let Some(idx) = self.var_frame_idx() {
+            if name.contains("::") {
+                return VarLoc::Global(self.follow_flat_key(self.canonical_global(name)));
+            }
+            let frame = &self.frames[idx];
+            if let Some(link) = frame.upvar_get(&self.syms, name) {
+                return match link {
+                    UpvarLink::Global(gname) => VarLoc::Global(
+                        self.follow_flat_key(self.syms.borrow().get(*gname).to_string()),
+                    ),
+                    UpvarLink::Frame {
+                        frame_index,
+                        var_name,
+                    } => VarLoc::Frame(*frame_index, *var_name),
+                    UpvarLink::Dead { .. } => self
+                        .syms
+                        .borrow()
+                        .lookup(name)
+                        .map_or(VarLoc::Missing, |sym| VarLoc::Frame(idx, sym)),
+                };
+            }
+            return match self.syms.borrow().lookup(name) {
+                Some(sym) => VarLoc::Frame(idx, sym),
+                None if frame.is_compiled_local(name) => {
+                    VarLoc::FrameOwned(idx, name.to_string())
+                }
+                None => VarLoc::Missing,
+            };
+        }
+        VarLoc::Global(self.follow_flat_key(self.canonical_global(name)))
+    }
+
     /// tclsh：`global`/`upvar #0` 链接只在链接存活期间保住目标的未定义
     /// Var——链接随帧消亡时，仍无值的目标连条目一起离表（d27 p21：proc
     /// 返回后再读 `::gx` 是普通 LOOKUP miss，不是 READ）。帧弹出前对
@@ -1349,6 +1423,13 @@ impl Interp {
                 // D1 步骤 2：在席判定走 vt（frame_local_contains）。
                 frame_local_contains(f, name) || f.slot_value(name).is_some()
             }
+            VarLoc::FrameOwned(i, name) => {
+                let Some(f) = self.frames.get(*i) else {
+                    return false;
+                };
+                frame_local_contains(f, name) || f.slot_value(name).is_some()
+            }
+            VarLoc::Missing => false,
         }
     }
 
@@ -1379,6 +1460,12 @@ impl Interp {
                     frame_local_mark_array(f, self.syms.borrow().get(*n));
                 }
             }
+            VarLoc::FrameOwned(i, n) => {
+                if let Some(f) = self.frames.get_mut(*i) {
+                    frame_local_mark_array(f, n);
+                }
+            }
+            VarLoc::Missing => {}
         }
     }
 
@@ -1503,6 +1590,7 @@ impl Interp {
             self.array_defaults.remove(&stamp_key(loc, &self.syms));
         }
         match loc {
+            VarLoc::Missing => return,
             VarLoc::Global(_) => {
                 // env 数组整体删除 = 本 interp 的 env 管理 detach（env-5.2）。
                 #[cfg(feature = "env")]
@@ -1512,7 +1600,7 @@ impl Interp {
                 self.global_unmark_array(&base);
                 self.global_remove(&base);
             }
-            VarLoc::Frame(i, _) => {
+            VarLoc::Frame(i, _) | VarLoc::FrameOwned(i, _) => {
                 if let Some(f) = self.frames.get_mut(*i) {
                     frame_local_unmark_array(f, &base);
                     frame_local_remove(f, &base);
@@ -1632,7 +1720,7 @@ impl Interp {
         }
         // 相对 ns 限定名/全局语境由 resolve_loc 统一落到 Global；帧局部
         // 走槽表权威再回退名键表（含 upvar Frame/Dead 落点）。
-        match self.resolve_loc(name) {
+        match self.resolve_loc_read(name) {
             VarLoc::Global(key) => self.global_get(&key),
             VarLoc::Frame(i, sym) => {
                 let frame = self.frames.get(i)?;
@@ -1642,6 +1730,13 @@ impl Interp {
                     .slot_value(key)
                     .or_else(|| frame_local_get(frame, key))
             }
+            VarLoc::FrameOwned(i, key) => {
+                let frame = self.frames.get(i)?;
+                frame
+                    .slot_value(&key)
+                    .or_else(|| frame_local_get(frame, &key))
+            }
+            VarLoc::Missing => None,
         }
     }
 
@@ -1899,7 +1994,7 @@ impl Interp {
             if let Some(host) = self.elem_host_fast(array_name, site) {
                 return self.elem_read_hit(host, index, array_name, name);
             }
-            let loc = self.resolve_loc(array_name);
+            let loc = self.resolve_loc_read(array_name);
             if let Some((_, msg)) = Self::elem_alias_array_err(&self.loc_name(&loc), name, "read") {
                 return Err(Error::runtime(msg, ErrorCode::Generic));
             }
@@ -1950,7 +2045,7 @@ impl Interp {
                 }
             }
         }
-        let loc = self.resolve_loc(name);
+        let loc = self.resolve_loc_read(name);
         if self.loc_is_array(&loc) {
             return Err(cant_generic("read", name, "variable is array"));
         }
@@ -2081,7 +2176,7 @@ impl Interp {
         // stored (oracle reads back `yes`), and the live flag follows it.
         if self.interactive_link.is_some()
             && !name.contains('(')
-            && matches!(self.resolve_loc(name), VarLoc::Global(ref g) if g == "tcl_interactive")
+            && matches!(self.resolve_loc_read(name), VarLoc::Global(ref g) if g == "tcl_interactive")
         {
             let Some(b) = value.as_bool() else {
                 self.set_ec(ec::TCL_WRITE_VARNAME);
@@ -2202,7 +2297,7 @@ impl Interp {
                     }
                     self.env_proc_sync(array_name, index, Some(&value));
                     if self.debug.n_trace_hosts != 0 {
-                        let h0 = self.array_host_ref(&self.resolve_loc(array_name));
+                        let h0 = self.array_host_ref(&self.resolve_loc_read(array_name));
                         match self.fire_elem_write(array_name, index, name, h0, true)? {
                             ElemWriteFire::Recreated => return Ok(Value::empty()),
                             ElemWriteFire::Fired => return Ok(self.reread_var(name)),
@@ -2249,7 +2344,7 @@ impl Interp {
             // reported as the set's failure (trace-0.0) but the write
             // itself persists.  门控同快径（无宿主不付 resolve/stamp 分配）。
             if self.debug.n_trace_hosts != 0 {
-                let host_before = self.array_host_ref(&self.resolve_loc(&base));
+                let host_before = self.array_host_ref(&self.resolve_loc_read(&base));
                 if matches!(
                     self.fire_elem_write(&base, &idx, name, host_before, false)?,
                     ElemWriteFire::Recreated
@@ -2411,8 +2506,8 @@ impl Interp {
         // set）。
         let loc = self.resolve_loc(array_name);
         let scope_i = match &loc {
-            VarLoc::Frame(i, _) => Some(*i),
-            VarLoc::Global(_) => None,
+            VarLoc::Frame(i, _) | VarLoc::FrameOwned(i, _) => Some(*i),
+            VarLoc::Global(_) | VarLoc::Missing => None,
         };
         let base = self.loc_name(&loc);
         match self.owner_var(scope_i, &base) {
@@ -3053,7 +3148,7 @@ impl Interp {
             }
             // Tcl 9: a bare array base is the current namespace's own
             // (resolve_loc already lands there; no global fallback).
-            let loc = self.resolve_loc(array_name);
+            let loc = self.resolve_loc_read(array_name);
             if self.loc_is_array(&loc) {
                 self.loc_elem_get(&loc, index).is_some()
             } else {
@@ -3234,7 +3329,7 @@ impl Interp {
         &mut self,
         base: &str,
         phantom: bool,
-    ) -> (String, &mut super::vararena::TraceSet) {
+    ) -> (String, Option<&mut super::vararena::TraceSet>) {
         // upvar 链接跟随：帧落点的 trace 落**链接目标**（oracle 的
         // variable 链接共享同一 Var——9.1 tcltest Option 机制钉形：
         // Establish 的 `trace add variable temporaryDirectory` 须落
@@ -3261,7 +3356,7 @@ impl Interp {
         op: &str,
         name1: Option<&str>,
     ) -> Result<bool> {
-        let stamp = stamp_key(&self.resolve_loc(base), &self.syms);
+        let stamp = stamp_key(&self.resolve_loc_read(base), &self.syms);
         let (whole, elems) = self.firing_pairs(self.trace_set_of(base), elem, op);
         // X7（元素别名换道面）：trace_name1 在席 = 调用词覆盖
         // （`upvar foo(c) x1` 的 fire name1 = x1——oracle upvar-5.4/5.5
@@ -3293,7 +3388,7 @@ impl Interp {
     pub fn trace_host_relax(&mut self, name: &str) {
         // 帧域无 UNDEFINED 占位（宿主为 plain/有值条目）；旧
         // forget_global_entry 在帧内本就是 no-op。
-        if let VarLoc::Global(n) = self.resolve_loc(name) {
+        if let VarLoc::Global(n) = self.resolve_loc_read(name) {
             if let Some(var) = self.var_arena.root_mut().get_mut(&n) {
                 var.flags.remove(VarFlags::UNDEFINED);
             }
@@ -3590,6 +3685,8 @@ impl Interp {
         let (scope_idx, base) = match loc {
             VarLoc::Global(n) => (None, n.clone()),
             VarLoc::Frame(i, n) => (Some(*i), self.syms.borrow().get(*n).to_string()),
+            VarLoc::FrameOwned(i, n) => (Some(*i), n.clone()),
+            VarLoc::Missing => return,
         };
         let elem_prefix = format!("{}(", base);
         for f in self.frames.iter_mut() {
@@ -3747,7 +3844,7 @@ impl Interp {
         // `upvar foo(c) x1; set x1` fires {x1 c read}。
         let mut alias_fire: Option<(VarLoc, String)> = None;
         if idx.is_none() {
-            let loc0 = self.resolve_loc(&base);
+            let loc0 = self.resolve_loc_read(&base);
             alias_fire = self.elem_target_of(&loc0);
         }
         let fire = match &alias_fire {
@@ -3759,7 +3856,7 @@ impl Interp {
         };
         let host_before = idx
             .as_ref()
-            .and_then(|_| self.array_host_ref(&self.resolve_loc(&base)));
+            .and_then(|_| self.array_host_ref(&self.resolve_loc_read(&base)));
         if fire {
             if let Some((hl, ti)) = &alias_fire {
                 if let Err(e) = self.fire_traces_loc(hl, ti, "read", name) {
@@ -3776,7 +3873,7 @@ impl Interp {
         // element（新数组是另一个 Var——trace-16.7）；元素级删除/重
         // 建（宿主不变）仍读新值（trace-16.5）。
         if let Some(h0) = host_before {
-            if let Some(h1) = self.array_host_ref(&self.resolve_loc(&base)) {
+            if let Some(h1) = self.array_host_ref(&self.resolve_loc_read(&base)) {
                 if h1 != h0 {
                     return Err(cant_not_found("read", name, "no such element in array"));
                 }
@@ -3969,7 +4066,7 @@ impl Interp {
     /// 向量，历史面走子表 history 入档（曾插入键各一次、末次出现位
     /// ——与旧共享日志的历史重放同形；日志对拍步骤 5 退役）。
     fn array_elements(&self, name: &str, live_only: bool) -> Vec<String> {
-        let loc = self.resolve_loc(name);
+        let loc = self.resolve_loc_read(name);
         let Some(sub) = self.loc_subtable(&loc) else {
             return Vec::new();
         };
@@ -4021,7 +4118,7 @@ impl Interp {
         /// 逐字同域）。
         pub fn global_unmark_array(&mut self, key: &str) { self.var_arena.root_mut().unmark_array(key); self.arrays_env_only = self.var_arena.root().arrays_all_startup(); }
         /// 全局数组存活元素计数增减（元素写/删位点）。
-        fn loc_var_mut(&mut self, loc: &VarLoc) -> Option<&mut Var> { match loc { VarLoc::Global(n) => self.var_arena.root_mut().get_mut(n), VarLoc::Frame(i, n) => { let syms = self.syms.borrow(); let name = syms.get(*n); self.frames.get_mut(*i)?.vt.get_mut(name) } } }
+        fn loc_var_mut(&mut self, loc: &VarLoc) -> Option<&mut Var> { match loc { VarLoc::Global(n) => self.var_arena.root_mut().get_mut(n), VarLoc::Frame(i, n) => { let syms = self.syms.borrow(); let name = syms.get(*n); self.frames.get_mut(*i)?.vt.get_mut(name) }, VarLoc::FrameOwned(i, n) => self.frames.get_mut(*i)?.vt.get_mut(n), VarLoc::Missing => None } }
         fn firing_pairs( &self, set: Option<&super::vararena::TraceSet>, elem: Option<&str>, op: &str, ) -> (Vec<String>, Vec<String>) { let elem_id = elem.and_then(|e| self.syms.borrow().lookup(e)); set.map(|s| s.firing_scripts(elem_id, op)) .unwrap_or_default() }
         fn set_ec(&mut self, code: &str) { crate::interp::commands::list::set_error_code(self, code); }
         fn elem_alias_error(&mut self, base_key: &str, name: &str, verb: &str) -> Option<Error> { let (base, msg) = Self::elem_alias_array_err(base_key, name, verb)?; self.set_ec(&ec::lookup_varname(&base)); Some(Error::runtime(msg, ErrorCode::Generic)) }
@@ -4099,7 +4196,7 @@ impl Interp {
         /// The `array default` value of the array `name` resolves to (TIP
         /// 508).  Consulted on element-miss reads only — the default is
         /// never materialized, so `info exists`/`array size` stay untouched.
-        pub fn array_default_ref(&self, base: &str) -> Option<&Value> { if self.array_defaults.is_empty() { return None; } self.array_defaults .get(&stamp_key(&self.resolve_loc(base), &self.syms)) }
+        pub fn array_default_ref(&self, base: &str) -> Option<&Value> { if self.array_defaults.is_empty() { return None; } self.array_defaults .get(&stamp_key(&self.resolve_loc_read(base), &self.syms)) }
         pub fn set_array_default(&mut self, base: &str, value: Value) { self.array_defaults .insert(stamp_key(&self.resolve_loc(base), &self.syms), value); }
         pub fn unset_array_default(&mut self, base: &str) { if !self.array_defaults.is_empty() { self.array_defaults .remove(&stamp_key(&self.resolve_loc(base), &self.syms)); } }
         /// A user link (`variable`/`global`/`upvar`) of `name` takes the
@@ -4109,23 +4206,23 @@ impl Interp {
         pub fn shadow_prelink_var(&mut self, frame_idx: usize, name: &str) { if let Some(f) = self.frames.get_mut(frame_idx) { if !f.prelink_vars.is_empty() { f.prelink_vars.retain(|n| n != name); } } }
         fn const_err(&mut self, name: &str, verb: &str, code: &str) -> Option<Error> { if !self.is_const_marked(name) { return None; } self.set_ec(code); Some(cant_generic(verb, name, "variable is a constant")) }
         /// 注册（整变量族）：宿主确保 + 记录入集（注册序）+ 计数器 +1。
-        pub fn trace_register_var( &mut self, name: &str, t: crate::interp::VarTrace, phantom: bool, ) { let (_, set) = self.trace_set_ensure(name, phantom); set.push_var(t); }
+        pub fn trace_register_var( &mut self, name: &str, t: crate::interp::VarTrace, phantom: bool, ) { let (_, set) = self.trace_set_ensure(name, phantom); if let Some(set) = set { set.push_var(t); } }
         /// 注册（元素族）：宿主 = 基 Var。新式 `trace add` 的元素形先
         /// mark_array（宿主在席）；legacy `trace variable a(k)` 不标数组——
         /// 宿主缺席时建 **plain** 无值条目承载记录（`array exists`/在席探
         /// 针不动——基线钉形），后续 `set a(k)` 的建组路径在既有条目上落
         /// ARRAY 位。宿主计数随集合新建 +1。
-        pub fn trace_register_elem( &mut self, base: &str, elem: &str, t: crate::interp::VarTrace, ) { let loc = self.resolve_loc(base); let elem_id = self.syms.borrow_mut().intern(elem); self.trace_host_set_mut(&loc, false) .elem_entry_mut(elem_id) .push(t); }
+        pub fn trace_register_elem( &mut self, base: &str, elem: &str, t: crate::interp::VarTrace, ) { let loc = self.resolve_loc(base); let elem_id = self.syms.borrow_mut().intern(elem); if let Some(set) = self.trace_host_set_mut(&loc, false) { set.elem_entry_mut(elem_id).push(t); } }
         /// 摘除（整变量族，remove 逐条删语义）：第一条精确匹配（ops+
         /// script）。返回是否摘到（计数器 −1 由调用方据返回值处理——不，
         /// 这里直接结清：返回值供「末条摘净」判定）。
-        pub fn trace_unregister_var( &mut self, name: &str, ops: &[String], script: &str, ) -> bool { let loc = self.resolve_loc(name); self.trace_set_mut_loc(&loc) .is_some_and(|set| set.remove_first_var(ops, script)) }
+        pub fn trace_unregister_var( &mut self, name: &str, ops: &[String], script: &str, ) -> bool { let loc = self.resolve_loc_read(name); self.trace_set_mut_loc(&loc) .is_some_and(|set| set.remove_first_var(ops, script)) }
         /// 元素族整条摘除（缺失元素 unset 抹记录——trace-14.17 族）。
         /// 返回摘掉的记录数。
-        pub fn trace_wipe_elem(&mut self, base: &str, elem: &str) -> usize { let Some(elem_id) = self.syms.borrow().lookup(elem) else { return 0; }; let loc = self.resolve_loc(base); self.trace_set_mut_loc(&loc) .map(|set| set.remove_elem_entry(elem_id)) .unwrap_or(0) }
+        pub fn trace_wipe_elem(&mut self, base: &str, elem: &str) -> usize { let Some(elem_id) = self.syms.borrow().lookup(elem) else { return 0; }; let loc = self.resolve_loc_read(base); self.trace_set_mut_loc(&loc) .map(|set| set.remove_elem_entry(elem_id)) .unwrap_or(0) }
         /// base 的指定元素族信息读取（注册序）。
         pub fn trace_info_elem(&self, base: &str, elem: &str) -> Vec<crate::interp::VarTrace> { let Some(elem_id) = self.syms.borrow().lookup(elem) else { return Vec::new(); }; self.trace_set_of(base) .and_then(|s| s.elem_vec(elem_id).map(|v| v.to_vec())) .unwrap_or_default() }
-        pub fn bump_stamp_by_name(&mut self, name: &str) { let loc = self.resolve_loc(name); self.bump_stamp(&loc); }
+        pub fn bump_stamp_by_name(&mut self, name: &str) { let loc = self.resolve_loc_read(name); self.bump_stamp(&loc); }
         /// Read a variable, firing read traces the way tclsh does: scalar
         /// reads fire even when the variable is missing; element reads fire
         /// when the element exists OR the array itself exists — a missing
@@ -4237,16 +4334,16 @@ impl Interp {
         fn global_entry_exists(&self, key: &str) -> bool { if self.global_has(key) { return true; } if key.contains('(') || key.contains("::") { return false; } self.global_is_undefined(key) || self .ns .namespaces .get("::") .is_some_and(|i| i.variables.contains(key)) }
         /// 元素摘除（loc 域）：子表 remove + 计数 −1（咽喉内）。返回摘除
         /// 前是否在席。
-        fn loc_elem_remove(&mut self, loc: &VarLoc, index: &str) -> bool { match loc { VarLoc::Global(n) => self .var_arena .root_mut() .get_mut(n) .is_some_and(|v| v.elem_take(index).is_some()), VarLoc::Frame(i, _) => self .frames .get_mut(*i) .is_some_and(|f| frame_elem_remove(f, loc.base_name(&self.syms.borrow()), index)), } }
+        fn loc_elem_remove(&mut self, loc: &VarLoc, index: &str) -> bool { match loc { VarLoc::Global(n) => self .var_arena .root_mut() .get_mut(n) .is_some_and(|v| v.elem_take(index).is_some()), VarLoc::Frame(i, _) | VarLoc::FrameOwned(i, _) => self .frames .get_mut(*i) .is_some_and(|f| frame_elem_remove(f, loc.base_name(&self.syms.borrow()), index)), VarLoc::Missing => false, } }
         /// 元素别名写/删的落点解析形 env 同步（hl = resolve 后的落点）。
         #[cfg(feature = "env")]
-        fn env_sync_resolved(&mut self, hl: &VarLoc, ti: &str, value: Option<&Value>) { match hl { VarLoc::Global(b) => { if b.trim_start_matches(':') == "env" { self.env_proc_sync(b, ti, value); } } VarLoc::Frame(_, n) => { let nm = self.syms.borrow().get(*n).to_string(); if nm.trim_start_matches(':') == "env" { self.env_proc_sync(&nm, ti, value); } } } }
+        fn env_sync_resolved(&mut self, hl: &VarLoc, ti: &str, value: Option<&Value>) { match hl { VarLoc::Global(b) => { if b.trim_start_matches(':') == "env" { self.env_proc_sync(b, ti, value); } } VarLoc::Frame(_, n) => { let nm = self.syms.borrow().get(*n).to_string(); if nm.trim_start_matches(':') == "env" { self.env_proc_sync(&nm, ti, value); } } VarLoc::FrameOwned(_, n) => { if n.trim_start_matches(':') == "env" { self.env_proc_sync(n, ti, value); } } VarLoc::Missing => {} } }
         /// `incr varName ?amount?` — Tcl reads first: a missing variable starts
         /// at 0, but a type conflict (scalar where element expected, or array
         /// read as scalar) is an error.
         pub fn incr_var(&mut self, name: &str, amount: i64) -> Result<Value> { let current: i64 = match self.get_var(name) { Ok(v) => v .as_int() .ok_or_else(|| Error::type_mismatch("integer", v.as_str()))?, Err(e) => { if is_type_conflict(&e) { return Err(e); } 0 } }; self.set_var(name, Value::from_int(current + amount)) }
         /// 摘除（元素族，remove 逐条删语义）。
-        pub fn trace_unregister_elem( &mut self, base: &str, elem: &str, ops: &[String], script: &str, ) -> bool { let Some(elem_id) = self.syms.borrow().lookup(elem) else { return false; }; let loc = self.resolve_loc(base); self.trace_set_mut_loc(&loc) .is_some_and(|set| set.remove_first_elem(elem_id, ops, script)) }
+        pub fn trace_unregister_elem( &mut self, base: &str, elem: &str, ops: &[String], script: &str, ) -> bool { let Some(elem_id) = self.syms.borrow().lookup(elem) else { return false; }; let loc = self.resolve_loc_read(base); self.trace_set_mut_loc(&loc) .is_some_and(|set| set.remove_first_elem(elem_id, ops, script)) }
         /// 元素 unset 的“先摘后火”：快照该元素的 (whole, elems) 脚本，
         /// 摘除元素记录，再由调用方 fire_scripts——回调内 `trace info
         /// variable x(k)` 不再看到自身（trace-10.3/10.4 钉形）。
@@ -4288,7 +4385,7 @@ impl Interp {
         /// 快照火：把 base 的 TraceSet 摘出（记录随摘离场；宿主计数随
         /// Some→None 结清）。返回（stamp 守卫键, 快照——None = 本就无
         /// 记录）。
-        pub fn take_trace_set( &mut self, base: &str, ) -> (String, Option<Box<super::vararena::TraceSet>>) { let loc = self.resolve_loc(base); let stamp = stamp_key(&loc, &self.syms); let taken = self.loc_var_mut(&loc).and_then(|v| v.traces.take()); if taken.is_some() { debug_assert!(self.debug.n_trace_hosts > 0, "trace 宿主计数下溢"); self.debug.n_trace_hosts -= 1; } (stamp, taken) }
+        pub fn take_trace_set( &mut self, base: &str, ) -> (String, Option<Box<super::vararena::TraceSet>>) { let loc = self.resolve_loc_read(base); let stamp = stamp_key(&loc, &self.syms); let taken = self.loc_var_mut(&loc).and_then(|v| v.traces.take()); if taken.is_some() { debug_assert!(self.debug.n_trace_hosts > 0, "trace 宿主计数下溢"); self.debug.n_trace_hosts -= 1; } (stamp, taken) }
     }
 }
 
@@ -4313,13 +4410,13 @@ impl Interp {
         /// global name is canonicalised (`::y`, `y` and a namespace body's
         /// bare `y` are one variable).  Interps with no constants anywhere
         /// pay one emptiness pass.
-        pub fn is_const_marked(&self, name: &str) -> bool { if self.const_globals.is_empty() && !self.frames.iter().any(|f| f.consts.is_some()) { return false; } match self.resolve_loc(name) { VarLoc::Global(key) => self.const_globals.iter().any(|c| c == &key), VarLoc::Frame(idx, sym) => { let Some(consts) = self.frames.get(idx).and_then(|f| f.consts.as_ref()) else { return false; }; let syms = self.syms.borrow(); let local = syms.get(sym); consts.iter().any(|c| c == local) } } }
+        pub fn is_const_marked(&self, name: &str) -> bool { if self.const_globals.is_empty() && !self.frames.iter().any(|f| f.consts.is_some()) { return false; } match self.resolve_loc_read(name) { VarLoc::Global(key) => self.const_globals.iter().any(|c| c == &key), VarLoc::Frame(idx, sym) => { let Some(consts) = self.frames.get(idx).and_then(|f| f.consts.as_ref()) else { return false; }; let syms = self.syms.borrow(); let local = syms.get(sym); consts.iter().any(|c| c == local) } VarLoc::FrameOwned(idx, name) => self.frames.get(idx).and_then(|f| f.consts.as_ref()).is_some_and(|c| c.iter().any(|x| x == name.as_str())), VarLoc::Missing => false } }
         /// Mark `name` constant in the scope a write lands in — the resolved
         /// owner, not the alias (`const y` after `global y` flags the global
         /// `y`, which is where `info consts` at the global level then reports
         /// it).  Idempotent; the caller has already refused non-constant
         /// existing variables.
-        pub fn const_mark(&mut self, name: &str) { match self.resolve_loc(name) { VarLoc::Global(key) => { if !self.const_globals.iter().any(|c| c == &key) { self.const_globals.push(key); } self.top_slots_refresh_const_aliases(); } VarLoc::Frame(idx, sym) => { let name = self.syms.borrow().get(sym).to_string(); if let Some(frame) = self.frames.get_mut(idx) { let consts = frame.consts.get_or_insert_with(Vec::new); if !consts.iter().any(|c| c == &name) { consts.push(name); } } } } }
+        pub fn const_mark(&mut self, name: &str) { match self.resolve_loc(name) { VarLoc::Global(key) => { if !self.const_globals.iter().any(|c| c == &key) { self.const_globals.push(key); } self.top_slots_refresh_const_aliases(); } VarLoc::Frame(idx, sym) => { let name = self.syms.borrow().get(sym).to_string(); if let Some(frame) = self.frames.get_mut(idx) { let consts = frame.consts.get_or_insert_with(Vec::new); if !consts.iter().any(|c| c == &name) { consts.push(name); } } } VarLoc::FrameOwned(idx, name) => { if let Some(frame) = self.frames.get_mut(idx) { let consts = frame.consts.get_or_insert_with(Vec::new); if !consts.iter().any(|c| c == &name) { consts.push(name); } } } VarLoc::Missing => {} } }
         /// [`Self::fire_traces`] 的 **loc 域**形（元素别名换道面）：
         /// host_loc = 剥基后的宿主 Var 位置，elem = 目标元素，name1 =
         /// 调用词（oracle `{x1 c read}` 形）。stamp/帧文本的基名 = 宿主

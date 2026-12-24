@@ -12,19 +12,12 @@ use crate::value::Value;
 const SVC_NAMESPACE_VIRTUAL: &str = "ext.namespace.virtual";
 const SVC_NAMESPACE_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
 
-/// Read-only dynamic query (`&Interp`) asking a peeled module whether `ns`
-/// has the named classification.  Absent service = false (no extension).
+/// Read-only module table query asking whether `ns` has the named
+/// classification.  Absent entry = false (no extension).
 fn namespace_predicate(interp: &Interp, svc: &str, ns: &str) -> bool {
-    if let Some(present) = interp.module_table_value(svc, ns, "") {
-        return present == "1";
-    }
-    if !interp.has_dynamic_query_service(svc) {
-        return false;
-    }
-    let args = [Value::from_str(ns)];
     interp
-        .call_dynamic_query_service(svc, &args)
-        .is_ok_and(|v| v.as_str() == "1")
+        .module_table_value(svc, ns, "")
+        .is_some_and(|present| present == "1")
 }
 
 pub fn namespace_virtual(interp: &Interp, ns: &str) -> bool {
@@ -62,32 +55,12 @@ pub fn namespace_children_override(
                 .collect(),
         );
     }
-    if !interp.has_dynamic_service(SVC_NAMESPACE_CHILDREN) {
-        return None;
-    }
-    let list_val = Value::from_list(
-        &normal
-            .iter()
-            .map(|s| Value::from_str(s))
-            .collect::<Vec<_>>(),
-    );
-    let args = [Value::from_str(ns), list_val];
-    let v = interp
-        .call_dynamic_service(SVC_NAMESPACE_CHILDREN, &args)
-        .ok()?;
-    let elems = v.as_list()?;
-    if elems.first().and_then(|x| x.as_int()) != Some(1) {
-        return None;
-    }
-    let out = elems.get(1)?.as_list().unwrap_or_default();
-    Some(out.iter().map(|x| x.as_str().to_string()).collect())
+    let _ = (normal, interp);
+    None
 }
 
 fn service_entry_hook(interp: &mut Interp, service: &str, args: &[Value]) -> Option<Result<Value>> {
-    if !interp.has_dynamic_service(service) {
-        return None;
-    }
-    match interp.call_dynamic_service(service, args) {
+    match interp.eval_module_bytecode_unit_with_args(service, args, "::")? {
         Ok(v) => {
             let elems = v.as_list().unwrap_or_default();
             if elems.first().and_then(|x| x.as_int()) == Some(1) {
@@ -116,19 +89,8 @@ fn lookup_virtual_target(interp: &Interp, name: &str) -> Option<CommandFunc> {
 fn query_virtual_command(interp: &Interp, svc: &str, args: &[Value]) -> Option<CommandFunc> {
     let first = args.first().map(Value::as_str).unwrap_or("");
     let second = args.get(1).map(Value::as_str).unwrap_or("");
-    if let Some(name) = interp.module_table_value(svc, first, second) {
-        return lookup_virtual_target(interp, &name);
-    }
-    if !interp.has_dynamic_query_service(svc) {
-        return None;
-    }
-    let v = interp.call_dynamic_query_service(svc, args).ok()?;
-    let elems = v.as_list()?;
-    if elems.first().and_then(|x| x.as_int()) != Some(1) {
-        return None;
-    }
-    let name = elems.get(1)?.as_str();
-    lookup_virtual_target(interp, name)
+    let name = interp.module_table_value(svc, first, second)?;
+    lookup_virtual_target(interp, &name)
 }
 
 pub fn local_virtual_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option<CommandFunc> {
@@ -161,20 +123,7 @@ pub fn fallback_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option
     query_virtual_command(interp, SVC_VIRTUAL_FALLBACK, &args)
 }
 pub fn helper_command_name(interp: &mut Interp, cur_ns: &str, name: &str) -> Option<String> {
-    if let Some(helper) = interp.module_table_value(SVC_HELPER_COMMAND_NAME, cur_ns, name) {
-        return Some(helper);
-    }
-    if !interp.has_dynamic_service(SVC_HELPER_COMMAND_NAME) {
-        return None;
-    }
-    let args = [Value::from_str(cur_ns), Value::from_str(name)];
-    let v = interp
-        .call_dynamic_service(SVC_HELPER_COMMAND_NAME, &args)
-        .ok()?;
-    let elems = v.as_list()?;
-    (elems.first().and_then(|x| x.as_int()) == Some(1))
-        .then(|| elems.get(1).map(|x| x.as_str().to_string()))
-        .flatten()
+    interp.module_table_value(SVC_HELPER_COMMAND_NAME, cur_ns, name)
 }
 const SVC_COMMAND_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const SVC_COMMAND_NAME_AUGMENT: &str = "ext.command.name_augment";
@@ -191,35 +140,13 @@ fn tagged_string_result(v: Value) -> Option<String> {
 }
 
 pub fn command_type_fallback(interp: &mut Interp, name: &str) -> Option<String> {
-    if let Some(kind) = interp.module_table_value(SVC_COMMAND_TYPE_FALLBACK, name, "") {
-        return Some(kind);
-    }
-    if !interp.has_dynamic_service(SVC_COMMAND_TYPE_FALLBACK) {
-        return None;
-    }
-    let args = [Value::from_str(name)];
-    let v = interp
-        .call_dynamic_service(SVC_COMMAND_TYPE_FALLBACK, &args)
-        .ok()?;
-    tagged_string_result(v)
+    interp.module_table_value(SVC_COMMAND_TYPE_FALLBACK, name, "")
 }
 pub fn command_name_augment(interp: &mut Interp, ns: &str) -> Vec<String> {
-    if let Some(names) = interp.module_table_value(SVC_COMMAND_NAME_AUGMENT, ns, "") {
-        return names.split_whitespace().map(str::to_string).collect();
-    }
-    if !interp.has_dynamic_service(SVC_COMMAND_NAME_AUGMENT) {
-        return Vec::new();
-    }
-    let args = [Value::from_str(ns)];
-    let v = match interp.call_dynamic_service(SVC_COMMAND_NAME_AUGMENT, &args) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
-    };
-    v.as_list()
+    interp
+        .module_table_value(SVC_COMMAND_NAME_AUGMENT, ns, "")
+        .map(|names| names.split_whitespace().map(str::to_string).collect())
         .unwrap_or_default()
-        .iter()
-        .map(|x| x.as_str().to_string())
-        .collect()
 }
 pub fn family_target_override(fam: &str, sub: &str) -> Option<String> {
     // family rewrite has no &Interp at the pure formatting helper; see
@@ -228,21 +155,12 @@ pub fn family_target_override(fam: &str, sub: &str) -> Option<String> {
     None
 }
 pub fn family_target_override_interp(interp: &mut Interp, fam: &str, sub: &str) -> Option<String> {
-    if let Some(result) = interp.eval_module_bytecode_unit_with_args(
+    let result = interp.eval_module_bytecode_unit_with_args(
         SVC_FAMILY_TARGET_OVERRIDE,
         &[Value::from_str(fam), Value::from_str(sub)],
         "::",
-    ) {
-        return tagged_string_result(result.ok()?);
-    }
-    if !interp.has_dynamic_service(SVC_FAMILY_TARGET_OVERRIDE) {
-        return None;
-    }
-    let args = [Value::from_str(fam), Value::from_str(sub)];
-    let v = interp
-        .call_dynamic_service(SVC_FAMILY_TARGET_OVERRIDE, &args)
-        .ok()?;
-    tagged_string_result(v)
+    )?;
+    tagged_string_result(result.ok()?)
 }
 
 const SVC_RENAME_PREPARE: &str = "ext.rename.prepare";
@@ -250,17 +168,16 @@ const SVC_RENAME_CLAIM: &str = "ext.rename.claim";
 const SVC_COMMAND_REPLACED: &str = "ext.command.replaced";
 
 pub fn rename_prepare(interp: &mut Interp, old_name: &str) {
-    if interp.has_dynamic_service(SVC_RENAME_PREPARE) {
-        let args = [Value::from_str(old_name)];
-        let _ = interp.call_dynamic_service(SVC_RENAME_PREPARE, &args);
-    }
+    let args = [Value::from_str(old_name)];
+    let _ = interp.eval_module_bytecode_unit_with_args(SVC_RENAME_PREPARE, &args, "::");
 }
 pub fn rename_claim(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<bool> {
-    if !interp.has_dynamic_service(SVC_RENAME_CLAIM) {
-        return Ok(false);
-    }
     let args = [Value::from_str(old_key), Value::from_str(new_key)];
-    let v = interp.call_dynamic_service(SVC_RENAME_CLAIM, &args)?;
+    let Some(result) = interp.eval_module_bytecode_unit_with_args(SVC_RENAME_CLAIM, &args, "::")
+    else {
+        return Ok(false);
+    };
+    let v = result?;
     Ok(v.as_str() == "1")
 }
 const SVC_RENAME_DETACH_AUX: &str = "ext.rename.detach_aux";
@@ -272,34 +189,26 @@ pub fn rename_detach_aux(
     alt_key: &str,
     deleting: bool,
 ) -> Option<Value> {
-    if !interp.has_dynamic_service(SVC_RENAME_DETACH_AUX) {
-        return None;
-    }
     let args = [
         Value::from_str(old_key),
         Value::from_str(alt_key),
         Value::from_bool(deleting),
     ];
     interp
-        .call_dynamic_service(SVC_RENAME_DETACH_AUX, &args)
-        .ok()
+        .eval_module_bytecode_unit_with_args(SVC_RENAME_DETACH_AUX, &args, "::")
+        .and_then(|result| result.ok())
 }
 pub fn rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: Option<Value>) {
     let Some(aux) = aux else { return };
-    if !interp.has_dynamic_service(SVC_RENAME_ATTACH_AUX) {
-        return;
-    }
     let args = [Value::from_str(canon_new), aux];
-    let _ = interp.call_dynamic_service(SVC_RENAME_ATTACH_AUX, &args);
+    let _ = interp.eval_module_bytecode_unit_with_args(SVC_RENAME_ATTACH_AUX, &args, "::");
 }
 pub fn command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
-    if !interp.has_dynamic_service(SVC_COMMAND_REPLACED) {
-        return Ok(());
-    }
     let args = [Value::from_str(qualified)];
-    interp
-        .call_dynamic_service(SVC_COMMAND_REPLACED, &args)
-        .map(|_| ())
+    match interp.eval_module_bytecode_unit_with_args(SVC_COMMAND_REPLACED, &args, "::") {
+        Some(result) => result.map(|_| ()),
+        None => Ok(()),
+    }
 }
 
 const TBL_FRAME_METADATA: &str = "ext.frame.metadata";
@@ -350,89 +259,50 @@ pub fn frame_metadata(
     }
 }
 pub fn error_frame_label(interp: &mut Interp) -> Option<String> {
-    if let Some(depth) = interp.frames.len().checked_sub(1) {
-        if let Some(tag) = interp.module_table_value(SVC_ERROR_FRAME_LABEL, &depth.to_string(), "")
-        {
-            return Some(tag);
-        }
-    }
-    if !interp.has_dynamic_service(SVC_ERROR_FRAME_LABEL) {
-        return None;
-    }
-    let v = interp
-        .call_dynamic_service(SVC_ERROR_FRAME_LABEL, &[])
-        .ok()?;
-    let elems = v.as_list()?;
-    (elems.first().and_then(|x| x.as_int()) == Some(1))
-        .then(|| elems.get(1).map(|x| x.as_str().to_string()))
-        .flatten()
+    let depth = interp.frames.len().checked_sub(1)?;
+    interp.module_table_value(SVC_ERROR_FRAME_LABEL, &depth.to_string(), "")
 }
 pub fn define_body_active(interp: &mut Interp, frame_len: usize) -> bool {
-    if let Some(active) =
-        interp.module_table_value(SVC_DEFINE_BODY_ACTIVE, &frame_len.to_string(), "")
-    {
-        return active == "1";
-    }
-    if !interp.has_dynamic_service(SVC_DEFINE_BODY_ACTIVE) {
-        return false;
-    }
-    let args = [Value::from_int(frame_len as i64)];
     interp
-        .call_dynamic_service(SVC_DEFINE_BODY_ACTIVE, &args)
-        .is_ok_and(|v| v.as_str() == "1")
+        .module_table_value(SVC_DEFINE_BODY_ACTIVE, &frame_len.to_string(), "")
+        .is_some_and(|active| active == "1")
 }
 const SVC_DEFINE_PREFIX_ACTIVE: &str = "ext.define.prefix_active";
 const SVC_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
 
-pub fn define_prefix_active(interp: &mut Interp) -> bool {
-    if let Some(active) = interp.module_table_value(SVC_DEFINE_PREFIX_ACTIVE, "", "") {
-        return active == "1";
-    }
-    if !interp.has_dynamic_service(SVC_DEFINE_PREFIX_ACTIVE) {
-        return false;
-    }
+fn table_flag(interp: &Interp, table: &str, first: &str) -> bool {
     interp
-        .call_dynamic_service(SVC_DEFINE_PREFIX_ACTIVE, &[])
-        .is_ok_and(|v| v.as_str() == "1")
+        .module_table_value(table, first, "")
+        .is_some_and(|value| value == "1")
+}
+pub fn define_prefix_active(interp: &mut Interp) -> bool {
+    table_flag(interp, SVC_DEFINE_PREFIX_ACTIVE, "")
 }
 pub fn suspended_busy(interp: &mut Interp) -> bool {
-    if let Some(busy) = interp.module_table_value(SVC_SUSPENDED_BUSY, "", "") {
-        return busy == "1";
-    }
-    if !interp.has_dynamic_service(SVC_SUSPENDED_BUSY) {
-        return false;
-    }
-    interp
-        .call_dynamic_service(SVC_SUSPENDED_BUSY, &[])
-        .is_ok_and(|v| v.as_str() == "1")
+    table_flag(interp, SVC_SUSPENDED_BUSY, "")
 }
 pub fn next_frame_active(interp: &mut Interp, frame_depth: usize) -> bool {
-    if let Some(active) =
-        interp.module_table_value(SVC_NEXT_FRAME_ACTIVE, &frame_depth.to_string(), "")
-    {
-        return active == "1";
-    }
-    if !interp.has_dynamic_service(SVC_NEXT_FRAME_ACTIVE) {
-        return false;
-    }
-    let args = [Value::from_int(frame_depth as i64)];
-    interp
-        .call_dynamic_service(SVC_NEXT_FRAME_ACTIVE, &args)
-        .is_ok_and(|v| v.as_str() == "1")
+    table_flag(interp, SVC_NEXT_FRAME_ACTIVE, &frame_depth.to_string())
 }
 const SVC_BYTECODE_RESOLVE_TYPE: &str = "ext.bytecode.resolve_type";
 const SVC_BYTECODE_MEMBER_BODY: &str = "ext.bytecode.member_body";
 const SVC_BYTECODE_CTOR_DTOR_BODY: &str = "ext.bytecode.ctor_dtor_body";
 
 pub fn bytecode_resolve_type(interp: &mut Interp, typed: &str, on_object: bool) -> Result<String> {
-    if !interp.has_dynamic_service(SVC_BYTECODE_RESOLVE_TYPE) {
+    if interp
+        .module_bytecode_unit(SVC_BYTECODE_RESOLVE_TYPE)
+        .is_none()
+    {
         // 类/对象字节码检视需要类系统模块（TclOO）提供服务；按 class 触发
         // 器的通用 autoload 先装载，错误词面才与 oracle 一致（含 nosuchclass）。
         let _ = interp.try_autoload_info_subcommand("class");
     }
-    if interp.has_dynamic_service(SVC_BYTECODE_RESOLVE_TYPE) {
-        let args = [Value::from_str(typed), Value::from_bool(on_object)];
-        let v = interp.call_dynamic_service(SVC_BYTECODE_RESOLVE_TYPE, &args)?;
+    if let Some(result) = interp.eval_module_bytecode_unit_with_args(
+        SVC_BYTECODE_RESOLVE_TYPE,
+        &[Value::from_str(typed), Value::from_bool(on_object)],
+        "::",
+    ) {
+        let v = result?;
         return Ok(v.as_str().to_string());
     }
     Err(if on_object {
@@ -450,30 +320,24 @@ pub fn bytecode_member_body(
     method: &str,
     on_object: bool,
 ) -> Option<String> {
-    if !interp.has_dynamic_service(SVC_BYTECODE_MEMBER_BODY) {
-        return None;
-    }
     let args = [
         Value::from_str(key),
         Value::from_str(method),
         Value::from_bool(on_object),
     ];
-    let v = interp
-        .call_dynamic_service(SVC_BYTECODE_MEMBER_BODY, &args)
-        .ok()?;
+    let result =
+        interp.eval_module_bytecode_unit_with_args(SVC_BYTECODE_MEMBER_BODY, &args, "::")?;
+    let v = result.ok()?;
     let elems = v.as_list()?;
     (elems.first().is_some_and(|f| f.as_str() == "1"))
         .then(|| elems.get(1).map(|b| b.as_str().to_string()))
         .flatten()
 }
 pub fn bytecode_ctor_dtor_body(interp: &mut Interp, key: &str, ctor: bool) -> Option<String> {
-    if !interp.has_dynamic_service(SVC_BYTECODE_CTOR_DTOR_BODY) {
-        return None;
-    }
     let args = [Value::from_str(key), Value::from_bool(ctor)];
-    let v = interp
-        .call_dynamic_service(SVC_BYTECODE_CTOR_DTOR_BODY, &args)
-        .ok()?;
+    let result =
+        interp.eval_module_bytecode_unit_with_args(SVC_BYTECODE_CTOR_DTOR_BODY, &args, "::")?;
+    let v = result.ok()?;
     let elems = v.as_list()?;
     (elems.first().is_some_and(|f| f.as_str() == "1"))
         .then(|| elems.get(1).map(|b| b.as_str().to_string()))
@@ -561,17 +425,8 @@ pub fn cmd_info_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     crate::interp::commands::misc::cmd_info(interp, args)
 }
 pub fn info_subcommands(interp: &mut Interp) -> Option<Vec<String>> {
-    if let Some(result) = interp.eval_module_bytecode_unit(SVC_INFO_SUBCOMMANDS) {
-        let v = result.ok()?;
-        let elems = v.as_list()?;
-        return Some(elems.iter().map(|x| x.as_str().to_string()).collect());
-    }
-    if !interp.has_dynamic_service(SVC_INFO_SUBCOMMANDS) {
-        return None;
-    }
-    let v = interp
-        .call_dynamic_service(SVC_INFO_SUBCOMMANDS, &[])
-        .ok()?;
+    let result = interp.eval_module_bytecode_unit(SVC_INFO_SUBCOMMANDS)?;
+    let v = result.ok()?;
     let elems = v.as_list()?;
     Some(elems.iter().map(|x| x.as_str().to_string()).collect())
 }
@@ -613,31 +468,25 @@ fn coro_token_reply(v: Value) -> Option<String> {
 }
 
 pub fn coro_take(interp: &mut Interp) -> Option<String> {
-    if !interp.has_dynamic_service(SVC_CORO_TAKE) {
-        return None;
-    }
-    let v = interp.call_dynamic_service(SVC_CORO_TAKE, &[]).ok()?;
+    let v = interp
+        .eval_module_bytecode_unit_with_args(SVC_CORO_TAKE, &[], "::")?
+        .ok()?;
     coro_token_reply(v)
 }
 pub fn coro_restore(interp: &mut Interp, state: Option<String>) {
     let Some(tok) = state else { return };
-    if interp.has_dynamic_service(SVC_CORO_RESTORE) {
-        let args = [Value::from_str(&tok)];
-        let _ = interp.call_dynamic_service(SVC_CORO_RESTORE, &args);
-    }
+    let args = [Value::from_str(&tok)];
+    let _ = interp.eval_module_bytecode_unit_with_args(SVC_CORO_RESTORE, &args, "::");
 }
 pub fn coro_suspend(interp: &mut Interp, frames_base: usize) -> Option<String> {
-    if !interp.has_dynamic_service(SVC_CORO_SUSPEND) {
-        return None;
-    }
     let args = [Value::from_int(frames_base as i64)];
-    let v = interp.call_dynamic_service(SVC_CORO_SUSPEND, &args).ok()?;
+    let v = interp
+        .eval_module_bytecode_unit_with_args(SVC_CORO_SUSPEND, &args, "::")?
+        .ok()?;
     coro_token_reply(v)
 }
 pub fn coro_resume(interp: &mut Interp, frames_base: usize, state: Option<String>) {
     let Some(tok) = state else { return };
-    if interp.has_dynamic_service(SVC_CORO_RESUME) {
-        let args = [Value::from_int(frames_base as i64), Value::from_str(&tok)];
-        let _ = interp.call_dynamic_service(SVC_CORO_RESUME, &args);
-    }
+    let args = [Value::from_int(frames_base as i64), Value::from_str(&tok)];
+    let _ = interp.eval_module_bytecode_unit_with_args(SVC_CORO_RESUME, &args, "::");
 }

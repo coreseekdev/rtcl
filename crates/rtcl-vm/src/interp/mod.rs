@@ -1355,7 +1355,7 @@ pub struct Interp {
     /// (`apply` renders `info level 0` as `apply {<term>} <args...>`,
     /// which the plain arg-list form can't express).
     pub frame_level0_args: Option<Level0View>,
-    /// Generic runtime module registry + dynamic service registry.
+    /// Generic runtime module registry + module service registry.
     pub runtime_modules: runtime_modules::RuntimeModuleState,
     /// Opaque per-module state slots (module-owned types; core never interprets).
     pub module_states: HashMap<String, Box<dyn std::any::Any>>,

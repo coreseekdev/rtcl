@@ -1,11 +1,11 @@
-//! 通用运行时模块装载器与动态服务注册表。
+//! 通用运行时模块装载器与模块字节码服务注册表。
 //!
 //! 模块定义只是函数指针表（无核心侧子系统类型）；模块自己的状态由模块
 //! 放在解释器的通用 `module_states` 槽位中，核心不解释其内容。
-//! 命名服务供模块与宿主在运行时动态协商能力，不预置固定服务清单。
+//! 服务仅由模块字节码单元实现，不注册 Rust 闭包，不预置固定服务清单。
 
 use crate::command::CommandFunc;
-use crate::error::{Error, ErrorCode, Result};
+use crate::error::Result;
 use crate::interp::ext_registry::ExtRegistryEntry;
 use crate::interp::varmap::FxHashedMap;
 use crate::interp::Interp;
@@ -13,13 +13,6 @@ use crate::value::Value;
 use rtcl_parser::CommandEmitter;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-
-pub type ServiceHandler = Rc<dyn Fn(&mut Interp, &[Value]) -> Result<Value>>;
-/// Read-only query handler: receives `&Interp` only (no state mutation /
-/// evaluation), so `&self` hot-path queries can consult a module without
-/// taking `&mut Interp`.  The generic `&self` query entry for peeled
-/// modules (e.g. OO namespace classification).
-pub type QueryServiceHandler = Rc<dyn Fn(&Interp, &[Value]) -> Result<Value>>;
 
 #[derive(Clone, Debug)]
 pub struct ServiceRequirement {
@@ -125,14 +118,6 @@ pub struct RuntimeModuleBytecode {
     pub uninstall: Vec<String>,
 }
 
-#[derive(Clone)]
-struct ServiceEntry {
-    descriptor: ServiceDescriptor,
-    handler: ServiceHandler,
-    /// Module that registered this service while loading (`None` = host).
-    owner: Option<String>,
-}
-
 /// Service whose implementation is a module ByteCode unit (no Rust closure).
 #[derive(Clone)]
 struct StaticServiceEntry {
@@ -156,14 +141,6 @@ struct ModuleTableEntry {
 }
 
 #[derive(Clone)]
-struct QueryServiceEntry {
-    descriptor: ServiceDescriptor,
-    handler: QueryServiceHandler,
-    /// Module that registered this service while loading (`None` = host).
-    owner: Option<String>,
-}
-
-#[derive(Clone)]
 struct RegisteredEmitter {
     ext_id: u16,
     owner: Option<String>,
@@ -182,11 +159,8 @@ struct PrefixEmitter {
 pub struct RuntimeModuleState {
     modules: Rc<FxHashedMap<String, RuntimeModuleDef>>,
     loaded: FxHashedMap<String, ()>,
-    services: Rc<FxHashedMap<String, ServiceEntry>>,
     /// Services implemented by module ByteCode units (no Rust closure).
     static_services: Rc<FxHashedMap<String, StaticServiceEntry>>,
-    /// Read-only query services (`&Interp` handlers for `&self` callers).
-    query_services: Rc<FxHashedMap<String, QueryServiceEntry>>,
     /// Opaque virtual-command tokens → builtin dispatch functions (no Tcl
     /// command-table entry; owner cleaned on module unload).
     virtual_commands: Rc<FxHashedMap<String, (Option<String>, CommandFunc)>>,
@@ -220,9 +194,7 @@ impl RuntimeModuleState {
         Self {
             modules: Rc::clone(&self.modules),
             loaded: FxHashedMap::default(),
-            services: Rc::clone(&self.services),
             static_services: Rc::clone(&self.static_services),
-            query_services: Rc::clone(&self.query_services),
             virtual_commands: Rc::clone(&self.virtual_commands),
             bytecode_units: Rc::clone(&self.bytecode_units),
             module_tables: Rc::clone(&self.module_tables),
@@ -336,15 +308,6 @@ impl RuntimeModuleState {
         if let Some(entry) = self.command_modules.get_mut(name) {
             entry.installed.clear();
         }
-        let owned_services: Vec<String> = self
-            .services
-            .iter()
-            .filter(|(_, e)| e.owner.as_deref() == Some(name))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for svc in owned_services {
-            Rc::make_mut(&mut self.services).remove(&svc);
-        }
         let owned_static: Vec<String> = self
             .static_services
             .iter()
@@ -353,15 +316,6 @@ impl RuntimeModuleState {
             .collect();
         for svc in owned_static {
             Rc::make_mut(&mut self.static_services).remove(&svc);
-        }
-        let owned_queries: Vec<String> = self
-            .query_services
-            .iter()
-            .filter(|(_, e)| e.owner.as_deref() == Some(name))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for svc in owned_queries {
-            Rc::make_mut(&mut self.query_services).remove(&svc);
         }
         let owned_virtual: Vec<String> = self
             .virtual_commands
@@ -427,7 +381,7 @@ impl RuntimeModuleState {
             };
             for req in &def.requires {
                 if self
-                    .services
+                    .static_services
                     .get(&req.name)
                     .is_some_and(|e| e.owner.as_deref() == Some(module))
                 {
@@ -476,23 +430,10 @@ impl RuntimeModuleState {
         self.loaded.contains_key(name)
     }
 
-    pub fn register_service(&mut self, desc: ServiceDescriptor, handler: ServiceHandler) {
-        Rc::make_mut(&mut self.services).insert(
-            desc.name.clone(),
-            ServiceEntry {
-                descriptor: desc,
-                handler,
-                owner: self.loading.clone(),
-            },
-        );
-    }
-
     pub fn unregister_service(&mut self, name: &str) -> bool {
-        let removed = Rc::make_mut(&mut self.services).remove(name).is_some();
-        let removed_static = Rc::make_mut(&mut self.static_services)
+        Rc::make_mut(&mut self.static_services)
             .remove(name)
-            .is_some();
-        removed || removed_static
+            .is_some()
     }
 
     pub fn register_static_service(&mut self, desc: ServiceDescriptor, unit: &str) {
@@ -504,35 +445,6 @@ impl RuntimeModuleState {
                 owner: self.loading.clone(),
             },
         );
-    }
-
-    pub fn static_service_unit(&self, name: &str) -> Option<String> {
-        self.static_services.get(name).map(|e| e.unit.clone())
-    }
-
-    pub fn register_query_service(
-        &mut self,
-        desc: ServiceDescriptor,
-        handler: QueryServiceHandler,
-    ) {
-        Rc::make_mut(&mut self.query_services).insert(
-            desc.name.clone(),
-            QueryServiceEntry {
-                descriptor: desc,
-                handler,
-                owner: self.loading.clone(),
-            },
-        );
-    }
-
-    pub fn unregister_query_service(&mut self, name: &str) -> bool {
-        Rc::make_mut(&mut self.query_services)
-            .remove(name)
-            .is_some()
-    }
-
-    pub fn query_service_handler(&self, name: &str) -> Option<QueryServiceHandler> {
-        self.query_services.get(name).map(|e| Rc::clone(&e.handler))
     }
 
     pub fn register_virtual_command(&mut self, token: &str, func: CommandFunc) {
@@ -600,13 +512,6 @@ impl RuntimeModuleState {
         if let Some(entry) = Rc::make_mut(&mut self.module_tables).get_mut(name) {
             Rc::make_mut(&mut entry.values).remove(key);
         }
-    }
-
-    pub fn query_service_descriptors(&self) -> Vec<ServiceDescriptor> {
-        self.query_services
-            .values()
-            .map(|e| e.descriptor.clone())
-            .collect()
     }
 
     /// 登记/替换扩展命令表项（owner = 当前 loading 模块）。
@@ -729,36 +634,27 @@ impl RuntimeModuleState {
     }
 
     pub fn service_descriptors(&self) -> Vec<ServiceDescriptor> {
-        self.services
+        self.static_services
             .values()
             .map(|e| e.descriptor.clone())
-            .chain(self.static_services.values().map(|e| e.descriptor.clone()))
             .collect()
     }
 
     pub fn check_requirement(&self, req: &ServiceRequirement) -> std::result::Result<(), String> {
-        let descriptor = self
-            .services
-            .get(&req.name)
-            .map(|e| &e.descriptor)
-            .or_else(|| self.static_services.get(&req.name).map(|e| &e.descriptor));
+        let descriptor = self.static_services.get(&req.name).map(|e| &e.descriptor);
         let Some(descriptor) = descriptor else {
             return Err(format!(
-                "required dynamic service \"{}\" is not registered",
+                "required module service \"{}\" is not registered",
                 req.name
             ));
         };
         if descriptor.abi_version < req.min_abi {
             return Err(format!(
-                "dynamic service \"{}\" ABI {} < required {}",
+                "module service \"{}\" ABI {} < required {}",
                 req.name, descriptor.abi_version, req.min_abi
             ));
         }
         Ok(())
-    }
-
-    pub fn service_handler(&self, name: &str) -> Option<ServiceHandler> {
-        self.services.get(name).map(|e| Rc::clone(&e.handler))
     }
 
     /// Find an unloaded runtime module that declares `pkg` in its package list.
@@ -880,14 +776,9 @@ impl RuntimeModuleState {
     }
 
     pub fn service_capabilities(&self, name: &str) -> Option<Vec<String>> {
-        self.services
+        self.static_services
             .get(name)
             .map(|e| e.descriptor.capabilities.clone())
-            .or_else(|| {
-                self.static_services
-                    .get(name)
-                    .map(|e| e.descriptor.capabilities.clone())
-            })
     }
 }
 
@@ -1123,7 +1014,7 @@ impl Interp {
     }
 
     /// Unload a loaded runtime module after checking that no other loaded
-    /// module still requires a dynamic service it owns.
+    /// module still requires a module service it owns.
     pub fn unload_runtime_module(&mut self, name: &str) -> std::result::Result<bool, String> {
         let bare = name.trim_start_matches("::");
         if !self.runtime_modules.is_loaded(bare) {
@@ -1191,15 +1082,7 @@ impl Interp {
         self.runtime_modules.loaded_names()
     }
 
-    pub fn register_dynamic_service(
-        &mut self,
-        descriptor: ServiceDescriptor,
-        handler: ServiceHandler,
-    ) {
-        self.runtime_modules.register_service(descriptor, handler);
-    }
-
-    pub fn unregister_dynamic_service(&mut self, name: &str) -> bool {
+    pub fn unregister_service(&mut self, name: &str) -> bool {
         self.runtime_modules.unregister_service(name)
     }
 
@@ -1211,24 +1094,6 @@ impl Interp {
     ) {
         self.runtime_modules
             .register_static_service(descriptor, unit_name);
-    }
-
-    /// Register a read-only dynamic query service (`&Interp` handler).
-    pub fn register_dynamic_query_service(
-        &mut self,
-        descriptor: ServiceDescriptor,
-        handler: QueryServiceHandler,
-    ) {
-        self.runtime_modules
-            .register_query_service(descriptor, handler);
-    }
-
-    pub fn unregister_dynamic_query_service(&mut self, name: &str) -> bool {
-        self.runtime_modules.unregister_query_service(name)
-    }
-
-    pub fn has_dynamic_query_service(&self, name: &str) -> bool {
-        self.runtime_modules.query_service_handler(name).is_some()
     }
 
     /// Register a module-owned bytecode unit (owner = loading module).
@@ -1334,16 +1199,6 @@ impl Interp {
         self.runtime_modules.virtual_command(token)
     }
 
-    pub fn call_dynamic_query_service(&self, name: &str, args: &[Value]) -> Result<Value> {
-        let Some(handler) = self.runtime_modules.query_service_handler(name) else {
-            return Err(Error::runtime(
-                format!("dynamic query service \"{}\" is not registered", name),
-                ErrorCode::Generic,
-            ));
-        };
-        handler(self, args)
-    }
-
     /// 登记/替换编译期扩展命令 emitter（name -> ExtCall ext_id）。
     pub fn register_command_emitter(&mut self, name: &str, ext_id: u16) {
         self.runtime_modules.register_command_emitter(name, ext_id);
@@ -1393,33 +1248,12 @@ impl Interp {
         self.runtime_modules.lookup_command_emitter(self, name)
     }
 
-    pub fn dynamic_service_descriptors(&self) -> Vec<ServiceDescriptor> {
+    pub fn service_descriptors(&self) -> Vec<ServiceDescriptor> {
         self.runtime_modules.service_descriptors()
     }
 
-    pub fn dynamic_service_capabilities(&self, name: &str) -> Option<Vec<String>> {
+    pub fn service_capabilities(&self, name: &str) -> Option<Vec<String>> {
         self.runtime_modules.service_capabilities(name)
-    }
-
-    /// 是否已注册某动态服务（缺失时不报错，走扩展回退）。
-    pub fn has_dynamic_service(&self, name: &str) -> bool {
-        self.runtime_modules.service_handler(name).is_some()
-            || self.runtime_modules.static_service_unit(name).is_some()
-    }
-
-    pub fn call_dynamic_service(&mut self, name: &str, args: &[Value]) -> Result<Value> {
-        if let Some(handler) = self.runtime_modules.service_handler(name) {
-            return handler(self, args);
-        }
-        if let Some(unit) = self.runtime_modules.static_service_unit(name) {
-            if let Some(result) = self.eval_module_bytecode_unit_with_args(&unit, args, "::") {
-                return result;
-            }
-        }
-        Err(Error::runtime(
-            format!("dynamic service \"{}\" is not registered", name),
-            ErrorCode::Generic,
-        ))
     }
 
     /// Store opaque module-owned state in this interpreter.
@@ -1468,6 +1302,14 @@ mod tests {
         let _ = interp.take_module_state::<u32>("demo");
     }
 
+    fn register_test_service(interp: &mut Interp, descriptor: ServiceDescriptor, source: &str) {
+        let mut unit = rtcl_parser::Compiler::compile_script(source).expect("compile service unit");
+        unit.source = Rc::from(source);
+        let unit_name = descriptor.name.clone();
+        interp.register_module_bytecode_unit(&unit_name, Rc::new(unit));
+        interp.register_module_bytecode_service(descriptor, &unit_name);
+    }
+
     #[test]
     fn runtime_module_loads_on_demand_and_services_dispatch() {
         let mut interp = Interp::new();
@@ -1483,49 +1325,37 @@ mod tests {
             uninstall: Some(uninstall_demo),
         });
         assert!(!interp.runtime_module_loaded("demo"));
-        let handler: ServiceHandler = Rc::new(|_interp, args| {
-            Ok(Value::from_str(&format!(
-                "svc:{}",
-                args.first().map(|v| v.as_str()).unwrap_or("")
-            )))
-        });
         assert!(interp.load_runtime_module("demo").is_err());
         assert!(!interp.runtime_module_loaded("demo"));
-        interp.register_dynamic_service(
+        register_test_service(
+            &mut interp,
             ServiceDescriptor {
                 name: "demo.echo".into(),
                 abi_version: 1,
                 capabilities: vec!["echo".into()],
             },
-            handler,
+            "set _r ok",
         );
         assert!(interp
-            .call_dynamic_service("demo.echo", &[Value::from_str("hi")])
-            .is_ok());
+            .eval_module_bytecode_unit("demo.echo")
+            .is_some_and(|result| result.is_ok()));
         assert!(interp.load_runtime_module("demo").unwrap());
         assert_eq!(interp.module_state::<u32>("demo"), Some(&7));
         assert!(interp.unload_runtime_module("demo").unwrap());
         assert!(interp.module_state::<u32>("demo").is_none());
-        assert!(interp.call_dynamic_service("missing", &[]).is_err());
+        assert!(interp.module_bytecode_unit("missing").is_none());
     }
 
     fn install_ok(interp: &mut Interp) -> std::result::Result<(), String> {
         interp.set_module_state("ok", 1u8);
-        interp.register_dynamic_service(
+        register_test_service(
+            interp,
             ServiceDescriptor {
                 name: "ok.svc".into(),
                 abi_version: 2,
                 capabilities: vec!["cap".into()],
             },
-            Rc::new(|_interp, _args| Ok(Value::from_str("ok"))),
-        );
-        interp.register_dynamic_query_service(
-            ServiceDescriptor {
-                name: "ok.query".into(),
-                abi_version: 1,
-                capabilities: Vec::new(),
-            },
-            Rc::new(|_interp, _args| Ok(Value::from_str("q"))),
+            "set _r ok",
         );
         Ok(())
     }
@@ -1550,21 +1380,14 @@ mod tests {
 
     fn install_fail(interp: &mut Interp) -> std::result::Result<(), String> {
         interp.set_module_state("fail", 2u8);
-        interp.register_dynamic_service(
+        register_test_service(
+            interp,
             ServiceDescriptor {
                 name: "fail.svc".into(),
                 abi_version: 1,
                 capabilities: Vec::new(),
             },
-            Rc::new(|_interp, _args| Ok(Value::empty())),
-        );
-        interp.register_dynamic_query_service(
-            ServiceDescriptor {
-                name: "fail.query".into(),
-                abi_version: 1,
-                capabilities: Vec::new(),
-            },
-            Rc::new(|_interp, _args| Ok(Value::from_str("q"))),
+            "set _r {}",
         );
         Err("boom".into())
     }
@@ -1587,8 +1410,7 @@ mod tests {
         assert!(interp.load_runtime_module("fail").is_err());
         assert!(!interp.runtime_module_loaded("fail"));
         assert!(interp.module_state::<u8>("fail").is_none());
-        assert!(interp.call_dynamic_service("fail.svc", &[]).is_err());
-        assert!(!interp.has_dynamic_query_service("fail.query"));
+        assert!(interp.module_bytecode_unit("fail.svc").is_none());
 
         interp.register_runtime_module(RuntimeModuleDef {
             name: "base".into(),
@@ -1615,9 +1437,8 @@ mod tests {
             }),
         });
         assert!(interp.load_runtime_module("base").unwrap());
-        assert!(interp.has_dynamic_query_service("ok.query"));
         assert_eq!(
-            interp.dynamic_service_capabilities("ok.svc"),
+            interp.service_capabilities("ok.svc"),
             Some(vec!["cap".to_string()])
         );
         assert!(interp.try_autoload_command("::demo::x").unwrap());
@@ -1628,8 +1449,7 @@ mod tests {
             .contains("required by loaded module \"dep\""));
         assert!(interp.unload_runtime_module("dep").unwrap());
         assert!(interp.unload_runtime_module("base").unwrap());
-        assert!(interp.call_dynamic_service("ok.svc", &[]).is_err());
-        assert!(!interp.has_dynamic_query_service("ok.query"));
+        assert!(interp.module_bytecode_unit("ok.svc").is_none());
         assert!(!crate::interp::extensions::namespace_virtual(
             &interp, "::virt"
         ));
@@ -1654,31 +1474,6 @@ mod tests {
             .contains("ABI 2 < required 3"));
         assert!(!interp.runtime_module_loaded("abanew"));
         assert!(interp.unload_runtime_module("base").unwrap());
-
-        // In-flight service call keeps its cloned handler across unregister.
-        interp.register_dynamic_service(
-            ServiceDescriptor {
-                name: "self.svc".into(),
-                abi_version: 1,
-                capabilities: vec!["self".into()],
-            },
-            Rc::new(|interp, _args| {
-                let removed = interp.unregister_dynamic_service("self.svc");
-                Ok(Value::from_bool(removed))
-            }),
-        );
-        assert_eq!(
-            interp
-                .call_dynamic_service("self.svc", &[])
-                .unwrap()
-                .as_str(),
-            "1"
-        );
-        assert!(interp
-            .call_dynamic_service("self.svc", &[])
-            .unwrap_err()
-            .to_string()
-            .contains("not registered"));
 
         // Commands registered through the public API during install are
         // removed automatically on unload and on failed-install rollback.

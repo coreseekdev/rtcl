@@ -279,7 +279,7 @@ pub fn cmd_rtcl_module(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "services" => {
             let mut out: Vec<Value> = Vec::new();
-            let mut descs = interp.dynamic_service_descriptors();
+            let mut descs = interp.service_descriptors();
             descs.sort_by(|a, b| a.name.cmp(&b.name));
             for d in descs {
                 let caps = Value::from_list(

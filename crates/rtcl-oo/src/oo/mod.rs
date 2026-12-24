@@ -723,7 +723,9 @@ mod tests {
             "20"
         );
         assert!(interp.load_runtime_module("oo").unwrap());
-        assert!(interp.call_dynamic_service("oo.info", &[]).is_ok());
+        assert!(interp
+            .eval_module_bytecode_unit("oo.info")
+            .is_some_and(|r| r.is_ok()));
     }
 
     #[test]
@@ -842,8 +844,6 @@ mod tests {
         assert!(interp
             .module_table_value("ext.namespace.virtual", &obj_ns, "")
             .is_some());
-        assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
-        assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
         assert_eq!(
             interp
                 .module_table_value("ext.virtual.local", &obj_ns, "my")
@@ -851,11 +851,16 @@ mod tests {
             Some("oo.my")
         );
         assert!(interp.virtual_command("oo.my").is_some());
+        assert!(interp.virtual_command("oo.internal").is_some());
         assert!(interp.module_bytecode_unit("oo.bootstrap").is_some());
+        assert!(interp.module_bytecode_unit("ext.info.entry").is_some());
+        assert!(interp
+            .module_bytecode_unit("ext.bytecode.resolve_type")
+            .is_some());
+        assert!(interp.module_bytecode_unit("ext.coro.suspend").is_some());
         assert!(interp
             .module_bytecode_unit("ext.info.subcommands")
             .is_some());
-        assert!(!interp.has_dynamic_service("ext.info.subcommands"));
         assert!(interp
             .module_bytecode_unit("ext.ensemble.target_override")
             .is_some());
@@ -867,15 +872,22 @@ mod tests {
         assert!(interp
             .module_bytecode_unit("ext.ensemble.target_override")
             .is_none());
-        assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(interp
             .module_table_value("ext.namespace.virtual", &obj_ns, "")
             .is_none());
-        assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
         assert!(interp
             .module_table_value("ext.virtual.local", &obj_ns, "my")
             .is_none());
         assert!(interp.virtual_command("oo.my").is_none());
+        assert!(interp.virtual_command("oo.internal").is_none());
+        assert!(interp.module_bytecode_unit("ext.info.entry").is_none());
+        assert!(interp
+            .module_bytecode_unit("ext.bytecode.resolve_type")
+            .is_none());
+        assert!(interp.module_bytecode_unit("ext.coro.suspend").is_none());
+        assert!(interp
+            .module_table_value("ext.virtual.qualified", "::oo::internal", "")
+            .is_none());
         assert!(interp
             .module_state::<std::cell::RefCell<OoState>>("oo")
             .is_none());
@@ -1050,7 +1062,6 @@ mod tests {
         assert!(child
             .module_table_value("ext.namespace.virtual", &obj_ns, "")
             .is_some());
-        assert!(!child.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(child
             .module_state::<std::cell::RefCell<OoState>>("oo")
             .is_some());
@@ -1124,6 +1135,56 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("class"));
+    }
+
+    #[test]
+    fn bytecode_unit_hooks_preserve_oo_entry_and_lifecycle_queries() {
+        let mut interp = new_interp();
+        assert_eq!(
+            interp
+                .eval(
+                    "oo::class create C {
+                        constructor {x} { set ::cx $x }
+                        method m {} { return 7 }
+                    }
+                    set o [C new 1]
+                    info object class $o
+                "
+                )
+                .unwrap()
+                .as_str(),
+            "::C"
+        );
+        assert_eq!(
+            interp
+                .eval("string trim [lindex [info class definition C m] 1]")
+                .unwrap()
+                .as_str(),
+            "return 7"
+        );
+        assert_eq!(
+            interp
+                .eval("dict get [tcl::unsupported::getbytecode method C m] script")
+                .unwrap()
+                .as_str()
+                .trim(),
+            "return 7"
+        );
+        interp.eval("oo::object create z; rename z z2").unwrap();
+        assert_eq!(
+            interp.eval("info object class z2").unwrap().as_str(),
+            "::oo::object"
+        );
+        interp
+            .eval("oo::object create ::nsz::victim; namespace delete ::nsz")
+            .unwrap();
+        assert_eq!(
+            interp
+                .eval("info object isa object ::nsz::victim")
+                .unwrap()
+                .as_str(),
+            "0"
+        );
     }
 
     #[test]
@@ -1626,6 +1687,10 @@ fn refresh_virtual_commands(interp: &mut Interp) {
             }
         }
     }
+    qualified_table.insert(
+        ("::oo::internal".to_string(), String::new()),
+        "oo.internal".to_string(),
+    );
     interp.register_module_table(TBL_VIRTUAL_LOCAL, local_table);
     interp.register_module_table(TBL_VIRTUAL_QUALIFIED, qualified_table);
     interp.register_module_table(TBL_CMD_TYPE_FALLBACK, type_fallback_table);
@@ -1830,6 +1895,183 @@ fn coro_take_state(interp: &mut Interp, token: &str) -> Option<Vec<ActiveMethod>
     oo_mut!(interp).coro_states.remove(&tok)
 }
 
+const OO_INTERNAL_SERVICE_UNITS: &[(&str, &str)] = &[
+    (
+        "ext.info.entry",
+        "::oo::internal info_entry {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.namespace.entry",
+        "::oo::internal namespace_entry {*}$::rtcl_module_args",
+    ),
+    ("ext.coro.take", "::oo::internal coro_take"),
+    (
+        "ext.coro.restore",
+        "::oo::internal coro_restore {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.coro.suspend",
+        "::oo::internal coro_suspend {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.coro.resume",
+        "::oo::internal coro_resume {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.bytecode.resolve_type",
+        "::oo::internal bytecode_resolve_type {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.bytecode.member_body",
+        "::oo::internal bytecode_member_body {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.bytecode.ctor_dtor_body",
+        "::oo::internal bytecode_ctor_dtor_body {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.rename.prepare",
+        "::oo::internal rename_prepare {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.rename.claim",
+        "::oo::internal rename_claim {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.command.replaced",
+        "::oo::internal command_replaced {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.rename.detach_aux",
+        "::oo::internal rename_detach_aux {*}$::rtcl_module_args",
+    ),
+    (
+        "ext.rename.attach_aux",
+        "::oo::internal rename_attach_aux {*}$::rtcl_module_args",
+    ),
+];
+
+fn register_internal_service_units(interp: &mut Interp) -> std::result::Result<(), String> {
+    for (name, source) in OO_INTERNAL_SERVICE_UNITS {
+        let mut unit = rtcl_parser::Compiler::compile_script(source).map_err(|e| e.to_string())?;
+        unit.source = std::rc::Rc::from(*source);
+        interp.register_module_bytecode_unit(name, std::rc::Rc::new(unit));
+    }
+    Ok(())
+}
+
+fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let op = args.get(1).map(Value::as_str).unwrap_or("");
+    match op {
+        "info_entry" => {
+            let out = match h_info_entry(interp, args.get(2..).unwrap_or(&[])) {
+                Some(Ok(v)) => vec![Value::from_int(1), v],
+                Some(Err(e)) => return Err(e),
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }
+        "namespace_entry" => {
+            let out = match h_namespace_entry(interp, args.get(2..).unwrap_or(&[])) {
+                Some(Ok(v)) => vec![Value::from_int(1), v],
+                Some(Err(e)) => return Err(e),
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }
+        "coro_take" => {
+            let state = std::mem::take(&mut oo_mut!(interp).active);
+            sync_active_tables(interp, false);
+            let token = coro_store(interp, state);
+            Ok(Value::from_list(&[
+                Value::from_int(1),
+                Value::from_str(&token),
+            ]))
+        }
+        "coro_restore" => {
+            let token = args.get(2).map(Value::as_str).unwrap_or("");
+            if let Some(state) = coro_take_state(interp, token) {
+                oo_mut!(interp).active = state;
+                sync_active_tables(interp, true);
+            }
+            Ok(Value::empty())
+        }
+        "coro_suspend" => {
+            let base = args.get(2).and_then(Value::as_int).unwrap_or(0).max(0) as usize;
+            let state = oo_ctx_suspend(interp, base);
+            sync_active_tables(interp, false);
+            let token = coro_store(interp, state);
+            Ok(Value::from_list(&[
+                Value::from_int(1),
+                Value::from_str(&token),
+            ]))
+        }
+        "coro_resume" => {
+            let base = args.get(2).and_then(Value::as_int).unwrap_or(0).max(0) as usize;
+            let token = args.get(3).map(Value::as_str).unwrap_or("");
+            if let Some(state) = coro_take_state(interp, token) {
+                oo_ctx_resume(interp, base, state);
+                sync_active_tables(interp, false);
+            }
+            Ok(Value::empty())
+        }
+        "bytecode_resolve_type" => {
+            let typed = args.get(2).map(Value::as_str).unwrap_or("");
+            let on_object = args.get(3).is_some_and(|v| v.as_str() == "1");
+            h_bytecode_resolve_type(interp, typed, on_object).map(|s| Value::from_str(&s))
+        }
+        "bytecode_member_body" => {
+            let key = args.get(2).map(Value::as_str).unwrap_or("");
+            let meth = args.get(3).map(Value::as_str).unwrap_or("");
+            let on_object = args.get(4).is_some_and(|v| v.as_str() == "1");
+            let out = match h_bytecode_member_body(interp, key, meth, on_object) {
+                Some(body) => vec![Value::from_int(1), Value::from_str(&body)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }
+        "bytecode_ctor_dtor_body" => {
+            let key = args.get(2).map(Value::as_str).unwrap_or("");
+            let ctor = args.get(3).is_some_and(|v| v.as_str() == "1");
+            let out = match h_bytecode_ctor_dtor_body(interp, key, ctor) {
+                Some(body) => vec![Value::from_int(1), Value::from_str(&body)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }
+        "rename_prepare" => {
+            let old = args.get(2).map(Value::as_str).unwrap_or("");
+            h_rename_prepare(interp, old);
+            Ok(Value::empty())
+        }
+        "rename_claim" => {
+            let old = args.get(2).map(Value::as_str).unwrap_or("");
+            let new = args.get(3).map(Value::as_str).unwrap_or("");
+            h_rename_claim(interp, old, new).map(Value::from_bool)
+        }
+        "command_replaced" => {
+            let q = args.get(2).map(Value::as_str).unwrap_or("");
+            h_command_replaced(interp, q).map(|_| Value::empty())
+        }
+        "rename_detach_aux" => {
+            let old = args.get(2).map(Value::as_str).unwrap_or("");
+            let alt = args.get(3).map(Value::as_str).unwrap_or("");
+            let deleting = args.get(4).is_some_and(|v| v.as_str() == "1");
+            Ok(h_rename_detach_aux(interp, old, alt, deleting))
+        }
+        "rename_attach_aux" => {
+            let canon_new = args.get(2).map(Value::as_str).unwrap_or("");
+            if let Some(aux) = args.get(3) {
+                h_rename_attach_aux(interp, canon_new, aux);
+            }
+            Ok(Value::empty())
+        }
+        _ => Err(Error::Msg(format!(
+            "unknown OO internal operation \"{op}\""
+        ))),
+    }
+}
+
 /// Install TclOO state, commands, namespaces and extension hooks.
 pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     if interp
@@ -1851,36 +2093,13 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     for prefix in ["::oo::", "oo::", "::tcl::oo::", "tcl::oo::"] {
         interp.register_command_emitter_prefix("oo", prefix, ext_id, object_command_guard);
     }
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.info.entry".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let out = match h_info_entry(interp, args) {
-                Some(Ok(v)) => vec![Value::from_int(1), v],
-                Some(Err(e)) => return Err(e),
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
+    interp.register_virtual_command("oo.internal", cmd_oo_internal);
+    interp.module_table_insert(
+        TBL_VIRTUAL_QUALIFIED,
+        ("::oo::internal".to_string(), String::new()),
+        "oo.internal".to_string(),
     );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.namespace.entry".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let out = match h_namespace_entry(interp, args) {
-                Some(Ok(v)) => vec![Value::from_int(1), v],
-                Some(Err(e)) => return Err(e),
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
-    );
+    register_internal_service_units(interp)?;
 
     let family_targets_source = r#"
         set fam [lindex $::rtcl_module_args 0]
@@ -1908,71 +2127,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         .register_module_bytecode_unit("ext.info.subcommands", std::rc::Rc::new(info_subcommands));
     interp.register_virtual_command("oo.my", cmd_oo_my_fn());
     interp.register_virtual_command("oo.myclass", cmd_oo_myclass_fn());
-
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.coro.take".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, _args| {
-            let state = std::mem::take(&mut oo_mut!(interp).active);
-            sync_active_tables(interp, false);
-            let token = coro_store(interp, state);
-            Ok(Value::from_list(&[
-                Value::from_int(1),
-                Value::from_str(&token),
-            ]))
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.coro.restore".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let token = args.first().map(Value::as_str).unwrap_or("");
-            if let Some(state) = coro_take_state(interp, token) {
-                oo_mut!(interp).active = state;
-                sync_active_tables(interp, true);
-            }
-            Ok(Value::empty())
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.coro.suspend".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let base = args.first().and_then(Value::as_int).unwrap_or(0).max(0) as usize;
-            let state = oo_ctx_suspend(interp, base);
-            sync_active_tables(interp, false);
-            let token = coro_store(interp, state);
-            Ok(Value::from_list(&[
-                Value::from_int(1),
-                Value::from_str(&token),
-            ]))
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.coro.resume".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let base = args.first().and_then(Value::as_int).unwrap_or(0).max(0) as usize;
-            let token = args.get(1).map(Value::as_str).unwrap_or("");
-            if let Some(state) = coro_take_state(interp, token) {
-                oo_ctx_resume(interp, base, state);
-                sync_active_tables(interp, false);
-            }
-            Ok(Value::empty())
-        }),
-    );
     init(interp);
     for name in ["TclOO", "tcl::oo"] {
         interp
@@ -2009,114 +2163,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         },
         "oo.info",
     );
-    // S2：字节码/反汇编扩展查询经通用动态服务表，不再占 ExtensionHooks 具名槽。
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.bytecode.resolve_type".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let typed = args.first().map(Value::as_str).unwrap_or("");
-            let on_object = args.get(1).is_some_and(|v| v.as_str() == "1");
-            h_bytecode_resolve_type(interp, typed, on_object).map(|s| Value::from_str(&s))
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.bytecode.member_body".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let key = args.first().map(Value::as_str).unwrap_or("");
-            let meth = args.get(1).map(Value::as_str).unwrap_or("");
-            let on_object = args.get(2).is_some_and(|v| v.as_str() == "1");
-            let out = match h_bytecode_member_body(interp, key, meth, on_object) {
-                Some(body) => vec![Value::from_int(1), Value::from_str(&body)],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.bytecode.ctor_dtor_body".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let key = args.first().map(Value::as_str).unwrap_or("");
-            let ctor = args.get(1).is_some_and(|v| v.as_str() == "1");
-            let out = match h_bytecode_ctor_dtor_body(interp, key, ctor) {
-                Some(body) => vec![Value::from_int(1), Value::from_str(&body)],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.rename.prepare".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let old = args.first().map(Value::as_str).unwrap_or("");
-            h_rename_prepare(interp, old);
-            Ok(Value::empty())
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.rename.claim".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let old = args.first().map(Value::as_str).unwrap_or("");
-            let new = args.get(1).map(Value::as_str).unwrap_or("");
-            h_rename_claim(interp, old, new).map(Value::from_bool)
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.command.replaced".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let q = args.first().map(Value::as_str).unwrap_or("");
-            h_command_replaced(interp, q).map(|_| Value::empty())
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.rename.detach_aux".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let old = args.first().map(Value::as_str).unwrap_or("");
-            let alt = args.get(1).map(Value::as_str).unwrap_or("");
-            let deleting = args.get(2).is_some_and(|v| v.as_str() == "1");
-            Ok(h_rename_detach_aux(interp, old, alt, deleting))
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.rename.attach_aux".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let canon_new = args.first().map(Value::as_str).unwrap_or("");
-            if let Some(aux) = args.get(1) {
-                h_rename_attach_aux(interp, canon_new, aux);
-            }
-            Ok(Value::empty())
-        }),
-    );
     refresh_namespace_predicates(interp);
     refresh_virtual_commands(interp);
     Ok(())
@@ -2135,8 +2181,7 @@ fn is_oo_namespace(ns: &str) -> bool {
 }
 
 /// Unload TclOO completely: commands, namespaces, variables, packages,
-/// dynamic services, hooks (removed by the runtime loader from this
-/// module's hook set) and module-owned state.
+/// module bytecode units/services and module-owned state.
 #[cfg(feature = "unload")]
 pub(crate) fn uninstall(interp: &mut Interp) {
     use std::collections::BTreeSet;
@@ -2257,8 +2302,8 @@ pub(crate) fn uninstall(interp: &mut Interp) {
     interp.global_purge_prefix("oo::");
     interp.global_purge_prefix("::oo::");
 
-    // 5. Package entries, dynamic service, and module state.
-    interp.unregister_dynamic_service("oo.info");
+    // 5. Package entries, module service, and module state.
+    interp.unregister_service("oo.info");
     for name in ["TclOO", "tcl::oo"] {
         if interp.pkg.packages.get(name).map(String::as_str) == Some("1.3.1") {
             interp.pkg.packages.remove(name);

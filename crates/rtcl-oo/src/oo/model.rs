@@ -621,7 +621,7 @@ pub(crate) struct OoState {
     pub root_ns_id: u32,
     pub empty_id: u32,
     pub define_private: std::cell::Cell<bool>,
-    pub define_caller_ns: Option<u32>,
+    pub define_caller_ns: std::cell::Cell<Option<u32>>,
     pub destroying: rtcl_vm::interp::varmap::FxHashedSet<String>,
     pub constructing: rtcl_vm::interp::varmap::FxHashedSet<String>,
     pub torn_down: rtcl_vm::interp::varmap::FxHashedSet<String>,
@@ -643,8 +643,6 @@ pub(crate) struct OoState {
     pub has_any_class_filter: std::cell::Cell<bool>,
     pub filter_handling: std::cell::Cell<bool>,
     pub has_renamed_my: std::cell::Cell<bool>,
-    pub my_detached: FxMapK<u32, ()>,
-    pub myclass_detached: FxMapK<u32, ()>,
     pub caches: OoCaches,
     pub prop_cfg_busy: std::cell::Cell<bool>,
     /// OO object-command extension dispatch id (ExtCall service entry).
@@ -652,7 +650,7 @@ pub(crate) struct OoState {
     /// Coroutine snapshot tokens → saved ActiveMethod stacks (owned by
     /// module state; core only carries opaque token strings across freeze).
     pub coro_states: std::collections::HashMap<u64, Vec<ActiveMethod>>,
-    pub coro_token: u64,
+    pub coro_token: std::cell::Cell<u64>,
 }
 
 impl OoState {
@@ -774,13 +772,11 @@ fn materialize_virtual(
     if interp.cmd.builtin_contains(&cand) || interp.cmd.proc_contains(&cand) {
         return;
     }
-    let ns_id = oo_mut!(interp).intern_name(ns);
+    set_detached(interp, ns, myclass);
     if myclass {
-        oo_mut!(interp).myclass_detached.insert(ns_id, ());
         interp.cmd.builtin_insert(cand.clone(), cmd_oo_myclass);
         linked_insert(interp, TBL_MYCLASS_COMMANDS, &cand, &owner);
     } else {
-        oo_mut!(interp).my_detached.insert(ns_id, ());
         interp.cmd.builtin_insert(cand.clone(), cmd_oo_my);
         linked_insert(interp, TBL_MY_COMMANDS, &cand, &owner);
     }

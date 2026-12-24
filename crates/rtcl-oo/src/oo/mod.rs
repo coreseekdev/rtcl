@@ -105,6 +105,31 @@ pub(super) fn linked_cmds_owners(interp: &Interp) -> Vec<String> {
         .map(|((owner, _), _)| owner)
         .collect()
 }
+const TBL_MY_DETACHED: &str = "ext.oo.my_detached";
+const TBL_MYCLASS_DETACHED: &str = "ext.oo.myclass_detached";
+fn detached_key(ns: &str) -> (String, String) {
+    (ns.to_string(), String::new())
+}
+fn is_detached(interp: &Interp, ns: &str, myclass: bool) -> bool {
+    let table = if myclass {
+        TBL_MYCLASS_DETACHED
+    } else {
+        TBL_MY_DETACHED
+    };
+    interp.module_table_value(table, ns, "").is_some()
+}
+fn set_detached(interp: &mut Interp, ns: &str, myclass: bool) {
+    let table = if myclass {
+        TBL_MYCLASS_DETACHED
+    } else {
+        TBL_MY_DETACHED
+    };
+    interp.module_table_insert(table, detached_key(ns), "1".to_string());
+}
+fn clear_detached(interp: &mut Interp, ns: &str) {
+    interp.module_table_remove(TBL_MY_DETACHED, &detached_key(ns));
+    interp.module_table_remove(TBL_MYCLASS_DETACHED, &detached_key(ns));
+}
 const TBL_NS_OWNER: &str = "ext.oo.ns_owner";
 fn ns_owner_key(ns: &str) -> (String, String) {
     (ns.to_string(), String::new())
@@ -149,12 +174,7 @@ pub(super) fn oo_is_delegate_parent_ns(interp: &Interp, ns: &str) -> bool {
         .is_some_and(|p| oo_ns_has_delegate_child(interp, p))
 }
 pub(super) fn oo_has_virtual_my(interp: &Interp, ns: &str) -> bool {
-    if !oo_is_object_ns(interp, ns) {
-        return false;
-    }
-    let st = oo!(interp);
-    st.lookup_name(ns)
-        .map_or(true, |id| !st.my_detached.contains_key(&id))
+    oo_is_object_ns(interp, ns) && !is_detached(interp, ns, false)
 }
 fn resolve_virtual_owner(
     interp: &Interp,
@@ -163,17 +183,8 @@ fn resolve_virtual_owner(
     myclass: bool,
 ) -> Option<String> {
     let ns = qualified_cmd.strip_suffix(suffix)?;
-    {
-        let st = oo!(interp);
-        if st.lookup_name(ns).is_some_and(|id| {
-            if myclass {
-                st.myclass_detached.contains_key(&id)
-            } else {
-                st.my_detached.contains_key(&id)
-            }
-        }) {
-            return None;
-        }
+    if is_detached(interp, ns, myclass) {
+        return None;
     }
     ns_owner(interp, ns)
 }
@@ -193,7 +204,7 @@ pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) {
 
 pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
     let caller_id = oo_mut!(interp).intern_name(interp.syms.borrow().get(interp.current_namespace));
-    core::mem::replace(&mut oo_mut!(interp).define_caller_ns, Some(caller_id))
+    oo!(interp).define_caller_ns.replace(Some(caller_id))
 }
 
 pub(super) fn enter_namespace(interp: &mut Interp, ns_name: &str) -> perf_guard::SymId {
@@ -2003,10 +2014,9 @@ fn h_namespace_entry(interp: &mut Interp, args: &[Value]) -> Option<Result<Value
     Some(cmd_namespace_entry(interp, args))
 }
 fn coro_store(interp: &mut Interp, state: Vec<ActiveMethod>) -> String {
-    let mut st = oo_mut!(interp);
-    let tok = st.coro_token;
-    st.coro_token += 1;
-    st.coro_states.insert(tok, state);
+    let tok = oo!(interp).coro_token.get();
+    oo!(interp).coro_token.set(tok + 1);
+    oo_mut!(interp).coro_states.insert(tok, state);
     tok.to_string()
 }
 fn coro_take_state(interp: &mut Interp, token: &str) -> Option<Vec<ActiveMethod>> {
@@ -2211,6 +2221,8 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         TBL_MYCLASS_COMMANDS,
         TBL_LINKED_CMDS,
         TBL_NS_OWNER,
+        TBL_MY_DETACHED,
+        TBL_MYCLASS_DETACHED,
     ] {
         interp.register_module_table(table, std::collections::BTreeMap::new());
     }

@@ -134,6 +134,7 @@ fn current_key_of_ns(interp: &Interp, ns_id: u32) -> Option<String> {
 fn outer_caller_ns(interp: &Interp, default: &str) -> String {
     oo!(interp)
         .define_caller_ns
+        .get()
         .map(|id| oo!(interp).name_of(id).to_string())
         .unwrap_or_else(|| default.to_string())
 }
@@ -235,7 +236,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
             args.len(),
             None,
         );
-        oo_mut!(interp).define_caller_ns = prev_caller;
+        oo!(interp).define_caller_ns.set(prev_caller);
         return r;
     }
     let target = make_define_target(canonical.clone(), is_class);
@@ -248,7 +249,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
         let mut st = oo_mut!(interp);
         st.intern_name(interp.syms.borrow().get(prev))
     };
-    let prev_caller = core::mem::replace(&mut oo_mut!(interp).define_caller_ns, Some(caller_id));
+    let prev_caller = oo!(interp).define_caller_ns.replace(Some(caller_id));
     let saved_srcs = if interp.cur_cmd_word_srcs.len() == args.len() && args.len() > 2 {
         let sliced = interp.cur_cmd_word_srcs.offset_skip(2);
         Some(std::mem::replace(&mut interp.cur_cmd_word_srcs, sliced))
@@ -281,7 +282,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     if let Some(saved) = saved_srcs {
         interp.cur_cmd_word_srcs = saved;
     }
-    oo_mut!(interp).define_caller_ns = prev_caller;
+    oo!(interp).define_caller_ns.set(prev_caller);
     interp.current_namespace = prev;
     set_define_cmd_prefix(interp, prev_prefix);
     r
@@ -354,6 +355,7 @@ pub(super) extern "Rust" fn cmd_oo_define_word(
 pub(super) fn resolve_object_key_in_outer_context(interp: &Interp, typed: &str) -> Option<String> {
     let outer = oo!(interp)
         .define_caller_ns
+        .get()
         .map(|id| oo!(interp).name_of(id).to_string())
         .unwrap_or_else(|| current_ns_str(interp));
     resolve_object_key_id_in(interp, &outer, typed).map(|id| oo!(interp).name_of(id).to_string())

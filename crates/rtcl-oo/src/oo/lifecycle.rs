@@ -63,11 +63,7 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     interp.cmd.object_remove(key);
     interp.note_delete_command(key);
     ns_owner_remove(interp, ns);
-    let nid = oo!(interp).lookup_name(ns);
-    if let Some(nid) = nid {
-        oo_mut!(interp).my_detached.remove(&nid);
-        oo_mut!(interp).myclass_detached.remove(&nid);
-    }
+    clear_detached(interp, ns);
     sweep_owned_commands(interp, key, false);
     sweep_owned_commands(interp, key, true);
     let has_renamed_my = oo!(interp).has_renamed_my.get();
@@ -118,11 +114,7 @@ pub(super) fn purge_ns_storage(interp: &mut Interp, ns: &str, keep_ns: bool) {
     interp.materialize_frame_links(&var_prefix);
     if !keep_ns {
         ns_owner_remove(interp, ns);
-        let nid = oo!(interp).lookup_name(ns);
-        if let Some(nid) = nid {
-            oo_mut!(interp).my_detached.remove(&nid);
-            oo_mut!(interp).myclass_detached.remove(&nid);
-        }
+        clear_detached(interp, ns);
         interp.ns.namespaces.remove(ns);
         with_joined_str(ns, ":: oo ", |k| {
             interp.ns.namespaces.remove(k);
@@ -294,7 +286,7 @@ pub(super) fn oo_class_builtin_ctor(
                 3,
                 Some(synth_call),
             );
-            oo_mut!(interp).define_caller_ns = prev_caller;
+            oo!(interp).define_caller_ns.set(prev_caller);
             r
         }
         None => Ok(Value::empty()),
@@ -457,7 +449,7 @@ fn create_meta_definition(
             rest.len() + 2 + shift,
             Some(synth_call),
         );
-        oo_mut!(interp).define_caller_ns = prev_caller;
+        oo!(interp).define_caller_ns.set(prev_caller);
         if let Err(e) = r {
             let (dk_id, dns_id) = created_delegate;
             with_oo_name(interp, dk_id, |interp, dk| {

@@ -328,6 +328,34 @@ fn scalar_flag_set(interp: &mut Interp, name: &str, value: bool) {
         scalar_remove(interp, name);
     }
 }
+fn scalar_usize(interp: &Interp, name: &str) -> Option<usize> {
+    scalar_get(interp, name).and_then(|raw| raw.parse().ok())
+}
+fn scalar_usize_set(interp: &mut Interp, name: &str, value: Option<usize>) {
+    match value {
+        Some(v) => scalar_set(interp, name, &v.to_string()),
+        None => scalar_remove(interp, name),
+    }
+}
+fn scalar_usize_list(interp: &Interp, name: &str) -> Vec<usize> {
+    scalar_get(interp, name)
+        .and_then(|raw| Value::from_str(&raw).as_list())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_int().and_then(|n| usize::try_from(n).ok()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn scalar_usize_list_set(interp: &mut Interp, name: &str, values: &[usize]) {
+    if values.is_empty() {
+        scalar_remove(interp, name);
+    } else {
+        let vals: Vec<Value> = values.iter().map(|&v| Value::from_int(v as i64)).collect();
+        scalar_set(interp, name, Value::from_list(&vals).as_str());
+    }
+}
 const TBL_MY_DETACHED: &str = "ext.oo.my_detached";
 const TBL_MYCLASS_DETACHED: &str = "ext.oo.myclass_detached";
 fn detached_key(ns: &str) -> (String, String) {
@@ -1798,10 +1826,10 @@ fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
 }
 
 fn set_fallback_live(interp: &mut Interp, live: bool) {
-    if oo!(interp).fallback_live.get() == live {
+    if scalar_flag(interp, "fallback_live") == live {
         return;
     }
-    oo!(interp).fallback_live.set(live);
+    scalar_flag_set(interp, "fallback_live", live);
     for name in [
         "callback",
         "classvariable",
@@ -1848,14 +1876,14 @@ fn set_define_cmd_prefix(interp: &mut Interp, prefix: Option<String>) -> Option<
 fn sync_frame_label(interp: &mut Interp) {
     let top = oo!(interp).active.last().cloned();
     let depth = top.as_ref().map(|a| a.frame_depth);
-    let old = oo!(interp).frame_label_depth.get();
+    let old = scalar_usize(interp, "frame_label_depth");
     if let Some(old) = old {
         interp.module_table_remove(TBL_ERROR_FRAME_LABEL, &(old.to_string(), String::new()));
         if old != depth.unwrap_or(usize::MAX) {
             interp.module_table_remove(TBL_FRAME_METADATA, &("top".to_string(), String::new()));
         }
     }
-    oo!(interp).frame_label_depth.set(depth);
+    scalar_usize_set(interp, "frame_label_depth", depth);
     if let (Some(depth), Some(active)) = (depth, top) {
         if let Some(tag) = method_exit_tag_for(interp, &active) {
             interp.module_table_insert(
@@ -1900,29 +1928,29 @@ fn frame_active_meta(
 
 fn sync_frame_metadata(interp: &mut Interp, force_full: bool) {
     let new_len = oo!(interp).active.len();
-    let old_len = oo!(interp).frame_meta_depths.len();
+    let mut depths = scalar_usize_list(interp, "frame_meta_depths");
+    let old_len = depths.len();
     let prefix_ok = !force_full && {
         let st = oo!(interp);
-        (0..new_len.min(old_len)).all(|i| st.frame_meta_depths[i] == st.active[i].frame_depth)
+        (0..new_len.min(old_len)).all(|i| depths[i] == st.active[i].frame_depth)
     };
     if !prefix_ok {
-        let old_depths = std::mem::take(&mut oo_mut!(interp).frame_meta_depths);
-        for depth in old_depths {
+        for depth in depths.drain(..) {
             set_frame_meta(interp, depth, None);
         }
         for i in 0..new_len {
             let (depth, meta) = frame_active_meta(interp, i);
-            oo_mut!(interp).frame_meta_depths.push(depth);
+            depths.push(depth);
             set_frame_meta(interp, depth, meta);
         }
     } else if new_len > old_len {
         for i in old_len..new_len {
             let (depth, meta) = frame_active_meta(interp, i);
-            oo_mut!(interp).frame_meta_depths.push(depth);
+            depths.push(depth);
             set_frame_meta(interp, depth, meta);
         }
     } else if new_len < old_len {
-        let removed = oo_mut!(interp).frame_meta_depths.split_off(new_len);
+        let removed = depths.split_off(new_len);
         let mut seen = Vec::new();
         for depth in removed {
             if seen.contains(&depth) {
@@ -1943,6 +1971,7 @@ fn sync_frame_metadata(interp: &mut Interp, force_full: bool) {
             set_frame_meta(interp, depth, meta);
         }
     }
+    scalar_usize_list_set(interp, "frame_meta_depths", &depths);
     let define_active = !define_stack_is_empty(interp);
     let define_key = ("define".to_string(), String::new());
     let has_define = interp
@@ -1957,11 +1986,11 @@ fn sync_frame_metadata(interp: &mut Interp, force_full: bool) {
 
 fn sync_define_body_active(interp: &mut Interp) {
     let depth = define_depth_last(interp);
-    let old = oo!(interp).define_active_depth.get();
+    let old = scalar_usize(interp, "define_active_depth");
     if old == depth {
         return;
     }
-    oo!(interp).define_active_depth.set(depth);
+    scalar_usize_set(interp, "define_active_depth", depth);
     if let Some(old) = old {
         interp.module_table_remove(TBL_DEFINE_BODY_ACTIVE, &(old.to_string(), String::new()));
     }
@@ -1985,11 +2014,11 @@ fn sync_active_tables(interp: &mut Interp, force_meta: bool) {
 
 fn sync_next_frame_active(interp: &mut Interp) {
     let depth = oo!(interp).active.last().map(|a| a.frame_depth);
-    let old = oo!(interp).next_active_depth.get();
+    let old = scalar_usize(interp, "next_active_depth");
     if old == depth {
         return;
     }
-    oo!(interp).next_active_depth.set(depth);
+    scalar_usize_set(interp, "next_active_depth", depth);
     if let Some(old) = old {
         interp.module_table_remove(TBL_NEXT_FRAME_ACTIVE, &(old.to_string(), String::new()));
     }

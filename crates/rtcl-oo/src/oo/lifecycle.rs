@@ -35,26 +35,14 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
 }
 #[inline]
 fn sweep_owned_commands(interp: &mut Interp, key: &str, myclass: bool) {
-    let owned: Vec<String> = {
-        let map = if myclass {
-            &oo!(interp).myclass_commands
-        } else {
-            &oo!(interp).my_commands
-        };
-        if map.is_empty() {
-            return;
-        }
-        map.iter()
-            .filter(|(_, owner)| owner.as_str() == key)
-            .map(|(k, _)| k.clone())
-            .collect()
+    let table = if myclass {
+        TBL_MYCLASS_COMMANDS
+    } else {
+        TBL_MY_COMMANDS
     };
+    let owned = linked_keys_for_owner(interp, table, key);
     for k in owned {
-        if myclass {
-            oo_mut!(interp).myclass_commands.remove(&k);
-        } else {
-            oo_mut!(interp).my_commands.remove(&k);
-        }
+        linked_remove(interp, table, &k);
         interp.cmd.builtin_remove(&k);
         interp.note_delete_command(&k);
         if let Some(bare) = k.strip_prefix("::") {
@@ -97,8 +85,8 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
                     || *f as usize == cmd_oo_nextto as *const () as usize;
                 is_oo
                     && !k.starts_with("::oo::Helpers::")
-                    && !oo!(interp).my_commands.contains_key(*k)
-                    && !oo!(interp).myclass_commands.contains_key(*k)
+                    && linked_owner(interp, TBL_MY_COMMANDS, k).is_none()
+                    && linked_owner(interp, TBL_MYCLASS_COMMANDS, k).is_none()
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -1021,9 +1009,9 @@ fn move_renamed_cmd(interp: &mut Interp, old_key: &str, new_key: &str) {
     }
     let oo_old_c = canonical_name(old_key);
     let oo_new_c = canonical_name(new_key);
-    for owner in oo_mut!(interp).my_commands.values_mut() {
-        if *owner == oo_old_c {
-            *owner = oo_new_c.clone();
+    for ((k, _), owner) in interp.module_table_entries(TBL_MY_COMMANDS) {
+        if owner == oo_old_c {
+            linked_insert(interp, TBL_MY_COMMANDS, &k, &oo_new_c);
         }
     }
     let old_id = oo!(interp).lookup_name(oo_old_c.as_str());

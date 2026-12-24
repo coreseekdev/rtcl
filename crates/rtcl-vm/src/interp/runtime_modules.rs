@@ -492,6 +492,18 @@ impl RuntimeModuleState {
             .cloned()
     }
 
+    pub fn table_entries(&self, name: &str) -> Vec<((String, String), String)> {
+        self.module_tables
+            .get(name)
+            .map(|e| {
+                e.values
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn table_insert(&mut self, name: &str, key: (String, String), value: String) {
         if let Some(entry) = Rc::make_mut(&mut self.module_tables).get_mut(name) {
             Rc::make_mut(&mut entry.values).insert(key, value);
@@ -1180,6 +1192,10 @@ impl Interp {
     /// Look up a value in a module-owned read-only table.
     pub fn module_table_value(&self, name: &str, first: &str, second: &str) -> Option<String> {
         self.runtime_modules.table_value(name, first, second)
+    }
+
+    pub fn module_table_entries(&self, name: &str) -> Vec<((String, String), String)> {
+        self.runtime_modules.table_entries(name)
     }
 
     pub fn module_table_insert(&mut self, name: &str, key: (String, String), value: String) {

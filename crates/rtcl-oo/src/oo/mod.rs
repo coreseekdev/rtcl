@@ -36,11 +36,38 @@ pub(super) fn strs_value(items: &[String]) -> Value {
 pub(super) fn str_list(items: &[&str]) -> Value {
     Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>())
 }
+pub(super) const TBL_SLOT_WORDS: &str = "ext.oo.slot_words";
+pub(super) const TBL_MY_COMMANDS: &str = "ext.oo.my_commands";
+pub(super) const TBL_MYCLASS_COMMANDS: &str = "ext.oo.myclass_commands";
+
+fn linked_key(key: &str) -> (String, String) {
+    (key.to_string(), String::new())
+}
+pub(super) fn linked_owner(interp: &Interp, table: &str, key: &str) -> Option<String> {
+    interp.module_table_value(table, key, "")
+}
+fn linked_insert(interp: &mut Interp, table: &str, key: &str, owner: &str) {
+    interp.module_table_insert(table, linked_key(key), owner.to_string());
+}
+fn linked_remove(interp: &mut Interp, table: &str, key: &str) -> Option<String> {
+    let owner = linked_owner(interp, table, key)?;
+    interp.module_table_remove(table, &linked_key(key));
+    Some(owner)
+}
+fn linked_keys_for_owner(interp: &Interp, table: &str, owner: &str) -> Vec<String> {
+    interp
+        .module_table_entries(table)
+        .into_iter()
+        .filter(|(_, v)| v == owner)
+        .map(|((k, _), _)| k)
+        .collect()
+}
+pub(super) fn slot_word(interp: &Interp, key: &str) -> Option<String> {
+    interp.module_table_value(TBL_SLOT_WORDS, key, "")
+}
 #[inline]
 pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) {
-    oo_mut!(interp)
-        .slot_words
-        .insert(key.to_string(), word.to_string());
+    interp.module_table_insert(TBL_SLOT_WORDS, linked_key(key), word.to_string());
 }
 
 pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
@@ -1778,18 +1805,10 @@ fn h_rename_claim(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<b
     }
 }
 fn h_rename_detach_aux(interp: &mut Interp, old_key: &str, alt_key: &str, deleting: bool) -> Value {
-    let my_owner = {
-        let mut st = oo_mut!(interp);
-        st.my_commands
-            .remove(old_key)
-            .or_else(|| st.my_commands.remove(alt_key))
-    };
-    let myclass_owner = {
-        let mut st = oo_mut!(interp);
-        st.myclass_commands
-            .remove(old_key)
-            .or_else(|| st.myclass_commands.remove(alt_key))
-    };
+    let my_owner = linked_remove(interp, TBL_MY_COMMANDS, old_key)
+        .or_else(|| linked_remove(interp, TBL_MY_COMMANDS, alt_key));
+    let myclass_owner = linked_remove(interp, TBL_MYCLASS_COMMANDS, old_key)
+        .or_else(|| linked_remove(interp, TBL_MYCLASS_COMMANDS, alt_key));
     if my_owner.is_some() || myclass_owner.is_some() {
         oo_mut!(interp).has_renamed_my = true;
     }
@@ -1824,9 +1843,7 @@ fn h_rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: &Value) {
     if elems.get(i).and_then(|v| v.as_int()) == Some(1) {
         i += 1;
         if let Some(owner) = elems.get(i) {
-            oo_mut!(interp)
-                .my_commands
-                .insert(canon_new.to_string(), owner.as_str().to_string());
+            linked_insert(interp, TBL_MY_COMMANDS, canon_new, owner.as_str());
         }
         i += 1;
     } else {
@@ -1834,9 +1851,7 @@ fn h_rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: &Value) {
     }
     if elems.get(i).and_then(|v| v.as_int()) == Some(1) {
         if let Some(owner) = elems.get(i + 1) {
-            oo_mut!(interp)
-                .myclass_commands
-                .insert(canon_new.to_string(), owner.as_str().to_string());
+            linked_insert(interp, TBL_MYCLASS_COMMANDS, canon_new, owner.as_str());
         }
     }
 }
@@ -2086,6 +2101,9 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         "oo",
         std::cell::RefCell::new(OoState::new_with_counter(counter)),
     );
+    for table in [TBL_SLOT_WORDS, TBL_MY_COMMANDS, TBL_MYCLASS_COMMANDS] {
+        interp.register_module_table(table, std::collections::BTreeMap::new());
+    }
     let ext_id = interp
         .alloc_ext_dispatch(ExtRegistryEntry::Dispatch)
         .map_err(|e| format!("oo: {e}"))?;
@@ -2228,13 +2246,9 @@ pub(crate) fn uninstall(interp: &mut Interp) {
             alias_keys.insert(a);
         }
     }
-    {
-        let state = oo!(interp);
-        for k in state.my_commands.keys() {
-            keys.insert(k.clone());
-        }
-        for k in state.myclass_commands.keys() {
-            keys.insert(k.clone());
+    for table in [TBL_MY_COMMANDS, TBL_MYCLASS_COMMANDS] {
+        for ((k, _), _) in interp.module_table_entries(table) {
+            keys.insert(k);
         }
     }
     for k in interp.cmd.hidden_keys() {

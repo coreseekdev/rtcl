@@ -15,10 +15,7 @@ fn dispatch_info_entry(
     let mut sub: Vec<Value> = vec![args[0].clone(), Value::from_str(kind)];
     if with_sub {
         let key = args[0].as_str();
-        let word = oo!(interp)
-            .slot_words
-            .get(key)
-            .cloned()
+        let word = slot_word(interp, key)
             .unwrap_or_else(|| key.rsplit("::").next().unwrap_or(key).to_string());
         sub.push(Value::from_str(&word));
     }

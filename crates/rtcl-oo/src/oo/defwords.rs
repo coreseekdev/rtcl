@@ -325,10 +325,7 @@ pub(super) extern "Rust" fn cmd_oo_define_word(
     args: &[Value],
 ) -> Result<Value> {
     let key = args[0].as_str();
-    let word = oo!(interp)
-        .slot_words
-        .get(key)
-        .map(|w| w.to_string())
+    let word = slot_word(interp, key)
         .unwrap_or_else(|| key.rsplit("::").next().unwrap_or(key).to_string());
     check_define_deleted(interp)?;
     if !in_define_context(interp) {

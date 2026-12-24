@@ -635,11 +635,6 @@ pub(crate) struct OoState {
     pub define_deleted: Vec<rtcl_vm::interp::varmap::FxHashedSet<String>>,
     pub define_frame_depths: Vec<usize>,
     pub define_cmd_prefix: Option<String>,
-    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub my_commands: FxMapK<String, String>,
-    pub myclass_commands: FxMapK<String, String>,
-    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub slot_words: FxMapK<String, String>,
     pub mutation_ctr: u64,
     pub fallback_live: std::cell::Cell<bool>,
     pub next_active_depth: std::cell::Cell<Option<usize>>,
@@ -845,11 +840,11 @@ fn materialize_virtual(
     if myclass {
         oo_mut!(interp).myclass_detached.insert(ns_id, ());
         interp.cmd.builtin_insert(cand.clone(), cmd_oo_myclass);
-        oo_mut!(interp).myclass_commands.insert(cand, owner);
+        linked_insert(interp, TBL_MYCLASS_COMMANDS, &cand, &owner);
     } else {
         oo_mut!(interp).my_detached.insert(ns_id, ());
         interp.cmd.builtin_insert(cand.clone(), cmd_oo_my);
-        oo_mut!(interp).my_commands.insert(cand, owner);
+        linked_insert(interp, TBL_MY_COMMANDS, &cand, &owner);
     }
     oo_mut!(interp).has_renamed_my = true;
 }

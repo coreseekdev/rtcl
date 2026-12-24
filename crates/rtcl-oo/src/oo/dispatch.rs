@@ -1626,7 +1626,7 @@ pub(crate) extern "Rust" fn cmd_oo_link(interp: &mut Interp, args: &[Value]) -> 
     let act = oo!(interp).active.last().cloned().ok_or_else(ctx_err)?;
     let ns = active_obj_ns(interp).ok_or_else(ctx_err)?;
     let my_cmd = format!("{ns}::my");
-    let my_exists = oo!(interp).my_commands.contains_key(&my_cmd)
+    let my_exists = linked_owner(interp, TBL_MY_COMMANDS, &my_cmd).is_some()
         || oo!(interp).resolve_virtual_my_owner(&my_cmd).is_some();
     if !my_exists {
         oo_bail!(msg "cannot link to non-existent callback handle".to_string());
@@ -1686,17 +1686,15 @@ pub(crate) fn cleanup_linked_cmds(interp: &mut Interp, owner: &str) {
 #[inline]
 fn my_command_key(interp: &Interp, typed: &str) -> Option<String> {
     let cmd_key = qualify(lookup_ns(interp).as_str(), typed);
-    let my = &oo!(interp).my_commands;
     let q = format!("::{}", typed.trim_start_matches("::"));
-    my.get(&cmd_key)
-        .cloned()
+    linked_owner(interp, TBL_MY_COMMANDS, &cmd_key)
         .or_else(|| {
             oo!(interp)
                 .resolve_virtual_my_owner(&cmd_key)
                 .map(str::to_string)
         })
-        .or_else(|| my.get(typed).cloned())
-        .or_else(|| my.get(&q).cloned())
+        .or_else(|| linked_owner(interp, TBL_MY_COMMANDS, typed))
+        .or_else(|| linked_owner(interp, TBL_MY_COMMANDS, &q))
 }
 #[inline]
 pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -1761,11 +1759,9 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
 fn myclass_owner_key(interp: &Interp, typed: &str) -> Option<String> {
     let cmd_key = qualify(lookup_ns(interp).as_str(), typed);
     let qualified_typed = format!("::{}", typed.trim_start_matches("::"));
-    let map = &oo!(interp).myclass_commands;
-    map.get(&cmd_key)
-        .cloned()
-        .or_else(|| map.get(typed).cloned())
-        .or_else(|| map.get(&qualified_typed).cloned())
+    linked_owner(interp, TBL_MYCLASS_COMMANDS, &cmd_key)
+        .or_else(|| linked_owner(interp, TBL_MYCLASS_COMMANDS, typed))
+        .or_else(|| linked_owner(interp, TBL_MYCLASS_COMMANDS, &qualified_typed))
         .or_else(|| {
             oo!(interp)
                 .resolve_virtual_myclass_owner(&cmd_key)

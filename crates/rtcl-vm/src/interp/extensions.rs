@@ -392,6 +392,11 @@ pub fn suspended_busy(interp: &mut Interp) -> bool {
         .is_ok_and(|v| v.as_str() == "1")
 }
 pub fn next_frame_active(interp: &mut Interp, frame_depth: usize) -> bool {
+    if let Some(active) =
+        interp.module_table_value(SVC_NEXT_FRAME_ACTIVE, &frame_depth.to_string(), "")
+    {
+        return active == "1";
+    }
     if !interp.has_dynamic_service(SVC_NEXT_FRAME_ACTIVE) {
         return false;
     }

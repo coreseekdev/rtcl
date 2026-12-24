@@ -549,6 +549,7 @@ pub(super) fn top_active(interp: &mut Interp) -> Option<ActiveMethod> {
         }
         oo_mut!(interp).active.pop();
         sync_fallback_commands(interp);
+        sync_next_frame_active(interp);
     }
 }
 
@@ -572,6 +573,7 @@ pub(super) fn cleanup_active(interp: &mut Interp) {
         oo_mut!(interp).active.pop();
     }
     sync_fallback_commands(interp);
+    sync_next_frame_active(interp);
 }
 
 #[inline]

@@ -1135,6 +1135,7 @@ const TBL_NS_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
 const TBL_VIRTUAL_LOCAL: &str = "ext.virtual.local";
 const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
 const TBL_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
+const TBL_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
 const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
 const TBL_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
@@ -1310,10 +1311,10 @@ fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
 }
 
 fn set_fallback_live(interp: &mut Interp, live: bool) {
-    if oo!(interp).fallback_live == live {
+    if oo!(interp).fallback_live.get() == live {
         return;
     }
-    oo_mut!(interp).fallback_live = live;
+    oo!(interp).fallback_live.set(live);
     for name in [
         "callback",
         "classvariable",
@@ -1340,6 +1341,25 @@ fn set_fallback_live(interp: &mut Interp, live: bool) {
 fn sync_fallback_commands(interp: &mut Interp) {
     let live = method_context_live(interp);
     set_fallback_live(interp, live);
+}
+
+fn sync_next_frame_active(interp: &mut Interp) {
+    let depth = oo!(interp).active.last().map(|a| a.frame_depth);
+    let old = oo!(interp).next_active_depth.get();
+    if old == depth {
+        return;
+    }
+    oo!(interp).next_active_depth.set(depth);
+    if let Some(old) = old {
+        interp.module_table_remove(TBL_NEXT_FRAME_ACTIVE, &(old.to_string(), String::new()));
+    }
+    if let Some(depth) = depth {
+        interp.module_table_insert(
+            TBL_NEXT_FRAME_ACTIVE,
+            (depth.to_string(), String::new()),
+            "1".to_string(),
+        );
+    }
 }
 
 fn refresh_virtual_commands(interp: &mut Interp) {
@@ -1412,6 +1432,7 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     interp.register_module_table(TBL_CMD_NAME_AUGMENT, name_augment_table);
     interp.register_module_table(TBL_HELPER_COMMAND_NAME, helper_command_table);
     interp.register_module_table(TBL_VIRTUAL_FALLBACK, std::collections::BTreeMap::new());
+    interp.register_module_table(TBL_NEXT_FRAME_ACTIVE, std::collections::BTreeMap::new());
 }
 
 fn refresh_namespace_predicates(interp: &mut Interp) {
@@ -1570,13 +1591,6 @@ fn h_define_prefix_active(interp: &Interp) -> bool {
 }
 fn h_suspended_busy(interp: &Interp) -> bool {
     oo!(interp).prop_cfg_busy
-}
-fn h_next_frame_active(interp: &Interp, frame_depth: usize) -> bool {
-    oo!(interp)
-        .active
-        .last()
-        .map(|a| a.frame_depth == frame_depth)
-        .unwrap_or(false)
 }
 fn h_prelink_ns_name(interp: &Interp, ns_id: u32) -> String {
     oo!(interp).name_of(ns_id).to_string()
@@ -1939,17 +1953,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             capabilities: Vec::new(),
         },
         std::rc::Rc::new(|interp, _args| Ok(Value::from_bool(h_define_prefix_active(interp)))),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.frame.next_active".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let depth = args.first().and_then(|v| v.as_int()).unwrap_or(0) as usize;
-            Ok(Value::from_bool(h_next_frame_active(interp, depth)))
-        }),
     );
     interp.register_dynamic_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {

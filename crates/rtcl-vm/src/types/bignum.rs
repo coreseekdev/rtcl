@@ -32,8 +32,18 @@ pub enum IntRep {
 impl IntRep {
     ref_methods! {
         /// Widen to `BigInt` either way.
-        pub fn to_big(s) -> BigInt { match s { IntRep::I64(i) => BigInt::from(*i), IntRep::Big(b) => b.clone() } }
-        pub fn is_zero(s) -> bool { match s { IntRep::I64(i) => *i == 0, IntRep::Big(b) => b.is_zero() } }
+        pub fn to_big(s) -> BigInt {
+            match s {
+                IntRep::I64(i) => BigInt::from(*i),
+                IntRep::Big(b) => b.clone(),
+            }
+        }
+        pub fn is_zero(s) -> bool {
+            match s {
+                IntRep::I64(i) => *i == 0,
+                IntRep::Big(b) => b.is_zero(),
+            }
+        }
     }
 }
 

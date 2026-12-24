@@ -249,7 +249,18 @@ impl WordSrcs {
         /// tclOODefineCmds.c MagicDefinitionInvoke 的 TclInitRewriteEnsemble
         /// 词位携带律——def 词保持**外层命令**的字面量词位）。
         #[inline]
-        pub fn offset_skip(s, skip: usize) -> Self { if skip == 0 { return *s; } if skip >= s.len { return Self::empty(); } Self { ptr: unsafe { s.ptr.add(skip) }, len: s.len - skip } }
+        pub fn offset_skip(s, skip: usize) -> Self {
+            if skip == 0 {
+                return *s;
+            }
+            if skip >= s.len {
+                return Self::empty();
+            }
+            Self {
+                ptr: unsafe { s.ptr.add(skip) },
+                len: s.len - skip,
+            }
+        }
     }
 }
 
@@ -257,6 +268,11 @@ impl core::ops::Deref for WordSrcs {
     type Target = [rtcl_parser::SrcSpan];
     ref_methods! {
         #[inline]
-        fn deref(s) -> &[rtcl_parser::SrcSpan] { if s.len == 0 { return &[]; } unsafe { core::slice::from_raw_parts(s.ptr, s.len) } }
+        fn deref(s) -> &[rtcl_parser::SrcSpan] {
+            if s.len == 0 {
+                return &[];
+            }
+            unsafe { core::slice::from_raw_parts(s.ptr, s.len) }
+        }
     }
 }

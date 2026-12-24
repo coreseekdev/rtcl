@@ -87,20 +87,44 @@ impl Interp {
 
 impl VmContext for Interp {
     ref_methods! {
-        fn get_var(s, name: &str) -> Result<Value> { Interp::get_var(s, name).cloned() }
-        fn var_exists(s, name: &str) -> bool { Interp::var_exists(s, name) }
+        fn get_var(s, name: &str) -> Result<Value> {
+            Interp::get_var(s, name).cloned()
+        }
+        fn var_exists(s, name: &str) -> bool {
+            Interp::var_exists(s, name)
+        }
     }
     mut_methods! {
-        fn set_var(s, name: &str, value: Value) -> Result<Value> { Interp::set_var(s, name, value) }
-        fn unset_var(s, name: &str) -> Result<()> { Interp::unset_var(s, name) }
-        fn incr_var(s, name: &str, amount: i64) -> Result<Value> { Interp::incr_var(s, name, amount) }
-        fn eval_script(s, script: &str) -> Result<Value> { s.eval(script) }
-        fn eval_expr(s, expr: &str) -> Result<Value> { Interp::eval_expr(s, expr) }
-        fn charge_step(s) -> Result<()> { Interp::charge_step(s) }
+        fn set_var(s, name: &str, value: Value) -> Result<Value> {
+            Interp::set_var(s, name, value)
+        }
+        fn unset_var(s, name: &str) -> Result<()> {
+            Interp::unset_var(s, name)
+        }
+        fn incr_var(s, name: &str, amount: i64) -> Result<Value> {
+            Interp::incr_var(s, name, amount)
+        }
+        fn eval_script(s, script: &str) -> Result<Value> {
+            s.eval(script)
+        }
+        fn eval_expr(s, expr: &str) -> Result<Value> {
+            Interp::eval_expr(s, expr)
+        }
+        fn charge_step(s) -> Result<()> {
+            Interp::charge_step(s)
+        }
     }
 
     mut_methods! {
-        fn append_var(s, name: &str, value: &str) -> Result<Value> { let mut text = Interp::get_var(s, name).map(|v| v.as_str().to_string()).unwrap_or_default(); text.push_str(value); let new_val = Value::from_str(&text); Interp::set_var(s, name, new_val.clone())?; Ok(new_val) }
+        fn append_var(s, name: &str, value: &str) -> Result<Value> {
+            let mut text = Interp::get_var(s, name)
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_default();
+            text.push_str(value);
+            let new_val = Value::from_str(&text);
+            Interp::set_var(s, name, new_val.clone())?;
+            Ok(new_val)
+        }
     }
 
     fn invoke_command(&mut self, args: &[Value]) -> Result<Value> {
@@ -162,8 +186,17 @@ impl VmContext for Interp {
         fn call(s, cmd_id: u16, args: &[Value]) -> Result<Value> {
             s.charge_step()?;
             match s.resolve_cmd(cmd_id) {
-                Some(f) => { s.limits.call_depth += 1; let result = f(s, args); s.limits.call_depth -= 1; let name = args.first().map(|a| a.as_str()).unwrap_or(""); s.fill_wrong_args(name, result) }
-                None => Err(Error::runtime(format!("unknown command id {}", cmd_id), crate::error::ErrorCode::Generic)),
+                Some(f) => {
+                    s.limits.call_depth += 1;
+                    let result = f(s, args);
+                    s.limits.call_depth -= 1;
+                    let name = args.first().map(|a| a.as_str()).unwrap_or("");
+                    s.fill_wrong_args(name, result)
+                }
+                None => Err(Error::runtime(
+                    format!("unknown command id {}", cmd_id),
+                    crate::error::ErrorCode::Generic,
+                )),
             }
         }
     }

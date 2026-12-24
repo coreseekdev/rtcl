@@ -37,7 +37,13 @@ pub enum CommandCategory {
 
 impl core::fmt::Display for CommandCategory {
     ref_methods! {
-        fn fmt(s, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { match s { CommandCategory::Language => write!(f, "language"), CommandCategory::Standard => write!(f, "standard"), CommandCategory::Extension => write!(f, "extension") } }
+        fn fmt(s, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            match s {
+                CommandCategory::Language => write!(f, "language"),
+                CommandCategory::Standard => write!(f, "standard"),
+                CommandCategory::Extension => write!(f, "extension"),
+            }
+        }
     }
 }
 

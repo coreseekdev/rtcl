@@ -44,20 +44,26 @@ impl<K: GuardKind> Deref for CtxGuard<'_, K> {
     type Target = Interp;
     ref_methods! {
         #[inline]
-        fn deref(s) -> &Interp { s.interp }
+        fn deref(s) -> &Interp {
+            s.interp
+        }
     }
 }
 
 impl<K: GuardKind> DerefMut for CtxGuard<'_, K> {
     mut_methods! {
         #[inline]
-        fn deref_mut(s) -> &mut Interp { &mut *s.interp }
+        fn deref_mut(s) -> &mut Interp {
+            &mut *s.interp
+        }
     }
 }
 
 impl<K: GuardKind> Drop for CtxGuard<'_, K> {
     mut_methods! {
-        fn drop(s) -> () { K::restore(&mut *s.interp, &mut s.saved); }
+        fn drop(s) -> () {
+            K::restore(&mut *s.interp, &mut s.saved);
+        }
     }
 }
 

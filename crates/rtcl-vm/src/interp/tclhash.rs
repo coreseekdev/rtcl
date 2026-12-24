@@ -142,8 +142,16 @@ impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
 
     mut_methods! {
         fn link_entry(s, idx: usize, entry: TclEntry<'a, K, S>) -> () {
-            if let Some(slot) = s.free.pop() { s.entries[slot as usize] = entry; s.buckets[idx] = slot + 1; } else { s.entries.push(entry); s.buckets[idx] = s.entries.len() as u32; }
-            if s.count >= s.rebuild { s.rebuild_tbl(s.buckets.len() as u64); }
+            if let Some(slot) = s.free.pop() {
+                s.entries[slot as usize] = entry;
+                s.buckets[idx] = slot + 1;
+            } else {
+                s.entries.push(entry);
+                s.buckets[idx] = s.entries.len() as u32;
+            }
+            if s.count >= s.rebuild {
+                s.rebuild_tbl(s.buckets.len() as u64);
+            }
         }
     }
 
@@ -184,13 +192,27 @@ impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
     }
     ref_methods! {
         /// 迭代序：桶 0..N，各链头→尾（载荷随键重排）。
-        fn iteration_order(s) -> Vec<K> { let mut out = Vec::with_capacity(s.count as usize); s.each_entry(|_, payload| out.push(payload)); out }
+        fn iteration_order(s) -> Vec<K> {
+            let mut out = Vec::with_capacity(s.count as usize);
+            s.each_entry(|_, payload| out.push(payload));
+            out
+        }
     }
 
     // 各桶链长（`dict info` 统计域——平链形逐链走长度）。
     ref_methods! {
         /// 各桶链长（`dict info` 统计域——平链形逐链走长度）。
-        fn bucket_chains(s) -> impl Iterator<Item = u64> + '_ { s.buckets.iter().map(|&head| { let mut len = 0u64; let mut cur = head; while cur != 0 { len += 1; cur = s.entries[(cur - 1) as usize].next; } len }) }
+        fn bucket_chains(s) -> impl Iterator<Item = u64> + '_ {
+            s.buckets.iter().map(|&head| {
+                let mut len = 0u64;
+                let mut cur = head;
+                while cur != 0 {
+                    len += 1;
+                    cur = s.entries[(cur - 1) as usize].next;
+                }
+                len
+            })
+        }
     }
 
     // tclHash.c Tcl_DeleteHashEntry：摘链 + 计数回落。条目槽仍在
@@ -209,12 +231,17 @@ impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
                 let e = &s.entries[(cur - 1) as usize];
                 if e.key.as_ref() == key {
                     let next = e.next;
-                    if prev == 0 { s.buckets[idx] = next; } else { s.entries[(prev - 1) as usize].next = next; }
+                    if prev == 0 {
+                        s.buckets[idx] = next;
+                    } else {
+                        s.entries[(prev - 1) as usize].next = next;
+                    }
                     s.count -= 1;
                     s.free.push(cur - 1);
                     return;
                 }
-                prev = cur; cur = e.next;
+                prev = cur;
+                cur = e.next;
             }
         }
     }
@@ -222,7 +249,11 @@ impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
     // 迭代序（owned 面：键借用形——消费方在借用域内过滤/克隆）。
     ref_methods! {
         /// 迭代序（owned 面：键借用形——消费方在借用域内过滤/克隆）。
-        pub fn iteration_order_keys(s) -> Vec<&str> { let mut out = Vec::with_capacity(s.count as usize); s.each_entry(|key, _| out.push(key.as_ref())); out }
+        pub fn iteration_order_keys(s) -> Vec<&str> {
+            let mut out = Vec::with_capacity(s.count as usize);
+            s.each_entry(|key, _| out.push(key.as_ref()));
+            out
+        }
     }
 }
 
@@ -256,7 +287,12 @@ impl Default for TclTableOwned {
 
 impl std::fmt::Debug for TclTableOwned {
     ref_methods! {
-        fn fmt(s, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("TclTableOwned").field("count", &s.count).field("buckets", &s.buckets.len()).finish() }
+        fn fmt(s, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("TclTableOwned")
+                .field("count", &s.count)
+                .field("buckets", &s.buckets.len())
+                .finish()
+        }
     }
 }
 

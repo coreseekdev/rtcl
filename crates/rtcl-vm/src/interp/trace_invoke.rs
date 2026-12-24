@@ -61,30 +61,70 @@ impl GuardKey {
         *n += bytes.len();
     }
     ref_methods! {
-        fn bytes(s) -> &[u8] { match s { GuardKey::Inline { buf, len } => &buf[..*len as usize], GuardKey::Heap(s) => s.as_bytes() } }
+        fn bytes(s) -> &[u8] {
+            match s {
+                GuardKey::Inline { buf, len } => &buf[..*len as usize],
+                GuardKey::Heap(s) => s.as_bytes(),
+            }
+        }
     }
 }
 
 impl TraceGuards {
     mut_methods! {
-        pub fn enter_key(s, key: &GuardKey) -> bool { if s.active.iter().any(|k| k.bytes() == key.bytes()) { false } else { s.active.push(key.clone()); true } }
-        pub fn leave_key(s, key: &GuardKey) -> () { if let Some(i) = s.active.iter().position(|k| k.bytes() == key.bytes()) { s.active.remove(i); } }
+        pub fn enter_key(s, key: &GuardKey) -> bool {
+            if s.active.iter().any(|k| k.bytes() == key.bytes()) {
+                false
+            } else {
+                s.active.push(key.clone());
+                true
+            }
+        }
+        pub fn leave_key(s, key: &GuardKey) -> () {
+            if let Some(i) = s.active.iter().position(|k| k.bytes() == key.bytes()) {
+                s.active.remove(i);
+            }
+        }
     }
     ref_methods! {
-        pub fn unset_depth(s) -> usize { s.unset_depth }
-        pub fn step_running(s) -> u32 { s.exec_running }
-        pub fn in_callback(s) -> bool { s.exec_running > 0 }
-        pub fn step_stack(s) -> &[(String, Vec<u64>)] { &s.exec_stack }
-        pub fn step_stack_empty(s) -> bool { s.exec_stack.is_empty() }
+        pub fn unset_depth(s) -> usize {
+            s.unset_depth
+        }
+        pub fn step_running(s) -> u32 {
+            s.exec_running
+        }
+        pub fn in_callback(s) -> bool {
+            s.exec_running > 0
+        }
+        pub fn step_stack(s) -> &[(String, Vec<u64>)] {
+            &s.exec_stack
+        }
+        pub fn step_stack_empty(s) -> bool {
+            s.exec_stack.is_empty()
+        }
     }
     mut_methods! {
-        pub fn enter_unset(s) -> () { s.unset_depth += 1; }
-        pub fn leave_unset(s) -> () { s.unset_depth -= 1; }
-        pub fn enter_step_run(s) -> () { s.exec_running += 1; }
-        pub fn leave_step_run(s) -> () { s.exec_running -= 1; }
-        pub fn push_step(s, v: (String, Vec<u64>)) -> () { s.exec_stack.push(v); }
-        pub fn pop_step(s) -> () { s.exec_stack.pop(); }
-        pub fn last_step_mut(s) -> Option<&mut (String, Vec<u64>)> { s.exec_stack.last_mut() }
+        pub fn enter_unset(s) -> () {
+            s.unset_depth += 1;
+        }
+        pub fn leave_unset(s) -> () {
+            s.unset_depth -= 1;
+        }
+        pub fn enter_step_run(s) -> () {
+            s.exec_running += 1;
+        }
+        pub fn leave_step_run(s) -> () {
+            s.exec_running -= 1;
+        }
+        pub fn push_step(s, v: (String, Vec<u64>)) -> () {
+            s.exec_stack.push(v);
+        }
+        pub fn pop_step(s) -> () {
+            s.exec_stack.pop();
+        }
+        pub fn last_step_mut(s) -> Option<&mut (String, Vec<u64>)> {
+            s.exec_stack.last_mut()
+        }
     }
 }
 
@@ -151,7 +191,9 @@ impl Interp {
         /// (their errors propagate and are framed by
         /// [`Self::variable_trace_error_frame`]).
         pub fn begin_variable_trace_envelope(s, policy: VariableTraceOp) -> Option<UnsetEnvelope> {
-            if !policy.meta().0 { return None; }
+            if !policy.meta().0 {
+                return None;
+            }
             let info = s.error_state.take_info();
             let code = s.global_get("errorCode").map(|v| v.clone());
             let raised = s.error_state.err_code_raised();
@@ -165,7 +207,11 @@ impl Interp {
             let Some(env) = env else { return };
             s.debug.trace_guards.leave_unset();
             s.error_state.set_err_info(env.info);
-            if let Some(v) = env.code { s.global_insert("errorCode".to_string(), v); } else { s.global_remove("errorCode"); }
+            if let Some(v) = env.code {
+                s.global_insert("errorCode".to_string(), v);
+            } else {
+                s.global_remove("errorCode");
+            }
             s.error_state.set_err_code_raised(env.raised);
         }
     }
@@ -175,10 +221,14 @@ impl Interp {
         /// frame plus `TCL READ|WRITE VARNAME`; unset swallows (no frame).
         pub fn variable_trace_error_frame(s, policy: VariableTraceOp, name1: &str, elem: Option<&str>) -> () {
             let (_, frame_word, code) = policy.meta();
-            let Some(word) = frame_word else { return; };
+            let Some(word) = frame_word else {
+                return;
+            };
             let display = elem.map_or_else(|| name1.to_string(), |el| format!("{name1}({el})"));
             s.err_exit_frame_raw(&format!("{} trace on \"{}\"", word, display));
-            if let Some(code) = code { crate::interp::commands::list::set_error_code(s, code); }
+            if let Some(code) = code {
+                crate::interp::commands::list::set_error_code(s, code);
+            }
         }
     }
 }

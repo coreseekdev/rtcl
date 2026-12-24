@@ -268,8 +268,12 @@ impl<'a> Checker<'a> {
     }
 
     ref_methods! {
-        fn fail(s, reason: &str, start: usize, scanned: usize) -> String { s.build(reason, start, scanned, false, None) }
-        fn fail_mark(s, reason: &str, start: usize) -> String { s.build(reason, start, 0, true, None) }
+        fn fail(s, reason: &str, start: usize, scanned: usize) -> String {
+            s.build(reason, start, scanned, false, None)
+        }
+        fn fail_mark(s, reason: &str, start: usize) -> String {
+            s.build(reason, start, 0, true, None)
+        }
     }
 
     /// The annotated `in expression "..."` message.  Layout follows the
@@ -315,7 +319,9 @@ impl<'a> Checker<'a> {
     }
 
     ref_methods! {
-        fn missing_op(s, start: usize) -> String { s.fail_mark("missing operator at _@_", start) }
+        fn missing_op(s, start: usize) -> String {
+            s.fail_mark("missing operator at _@_", start)
+        }
     }
 
     /// The 1100-block: an operator arriving while the previous item is
@@ -836,8 +842,17 @@ mod scan_consistency {
     struct XorShift(u64);
     impl XorShift {
         crate::types::mut_methods! {
-            fn next(s) -> u64 { let mut x = s.0; x ^= x << 13; x ^= x >> 7; x ^= x << 17; s.0 = x; x }
-            fn below(s, n: usize) -> usize { (s.next() as usize) % n }
+            fn next(s) -> u64 {
+                let mut x = s.0;
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                s.0 = x;
+                x
+            }
+            fn below(s, n: usize) -> usize {
+                (s.next() as usize) % n
+            }
         }
     }
 

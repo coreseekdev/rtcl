@@ -62,7 +62,9 @@ mod fx {
     impl VarHasher {
         mut_methods! {
             #[inline]
-            fn add(s, word: u64) -> () { s.hash = (s.hash.rotate_left(5) ^ word).wrapping_mul(SEED); }
+            fn add(s, word: u64) -> () {
+                s.hash = (s.hash.rotate_left(5) ^ word).wrapping_mul(SEED);
+            }
         }
     }
 
@@ -76,17 +78,32 @@ mod fx {
             #[inline]
             fn finish(s) -> u64 {
                 let mut x = s.hash ^ s.seed;
-                x ^= x >> 33; x = x.wrapping_mul(0xff51_afd7_ed55_8ccd); x ^= x >> 33; x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53); x ^= x >> 33; x
+                x ^= x >> 33;
+                x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+                x ^= x >> 33;
+                x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+                x ^= x >> 33;
+                x
             }
         }
         mut_methods! {
             fn write(s, bytes: &[u8]) -> () {
                 let (chunks, rem) = bytes.as_chunks::<8>();
-                for c in chunks { s.add(u64::from_le_bytes(*c)); }
-                if !rem.is_empty() { let mut tail = 0u64; for (i, &b) in rem.iter().enumerate() { tail |= (b as u64) << (8 * i); } s.add(tail); }
+                for c in chunks {
+                    s.add(u64::from_le_bytes(*c));
+                }
+                if !rem.is_empty() {
+                    let mut tail = 0u64;
+                    for (i, &b) in rem.iter().enumerate() {
+                        tail |= (b as u64) << (8 * i);
+                    }
+                    s.add(tail);
+                }
             }
             #[inline]
-            fn write_u8(s, i: u8) -> () { s.add(i as u64); }
+            fn write_u8(s, i: u8) -> () {
+                s.add(i as u64);
+            }
         }
     }
 }

@@ -268,7 +268,13 @@ impl Error {
     // 解码点（decode_proc_return/catch/try）无需各自挂钩。冷径：一次
     // 位测（区态值才付一次拷贝）。
     mut_methods! {
-        pub(crate) fn promote_region_payloads(s) -> () { if let Error::ControlFlow { value, .. } = s { if let Some(v) = value { v.promote_if_region(); } } }
+        pub(crate) fn promote_region_payloads(s) -> () {
+            if let Error::ControlFlow { value, .. } = s {
+                if let Some(v) = value {
+                    v.promote_if_region();
+                }
+            }
+        }
     }
 
     /// Create a syntax error
@@ -423,7 +429,9 @@ impl Error {
 
     ref_methods! {
         /// Check if this is a tail-call request.
-        pub fn is_tail_call(s) -> bool { matches!(s, Error::TailCall { .. }) }
+        pub fn is_tail_call(s) -> bool {
+            matches!(s, Error::TailCall { .. })
+        }
     }
 
     /// Consume the error and return the tail-call arguments,
@@ -437,29 +445,88 @@ impl Error {
 
     ref_methods! {
         /// Get the Tcl return code for this error
-        pub fn return_code(s) -> i32 { let Error::ControlFlow { kind, level, ret_code, .. } = s else { return 1; }; match kind { ControlFlow::Return if *level == 0 => *ret_code, ControlFlow::Return => 2, ControlFlow::Break => 3, ControlFlow::Continue => 4, ControlFlow::Exit => 5, ControlFlow::Error => 1 } }
+        pub fn return_code(s) -> i32 {
+            let Error::ControlFlow {
+                kind,
+                level,
+                ret_code,
+                ..
+            } = s
+            else {
+                return 1;
+            };
+            match kind {
+                ControlFlow::Return if *level == 0 => *ret_code,
+                ControlFlow::Return => 2,
+                ControlFlow::Break => 3,
+                ControlFlow::Continue => 4,
+                ControlFlow::Exit => 5,
+                ControlFlow::Error => 1,
+            }
+        }
     }
 
     ref_methods! {
         /// Check if this is a control flow error
-        pub fn is_control_flow(s) -> bool { matches!(s, Error::ControlFlow { .. }) }
-        fn flow_is(s, kind: ControlFlow) -> bool { matches!(s, Error::ControlFlow { kind: k, .. } if *k == kind) }
+        pub fn is_control_flow(s) -> bool {
+            matches!(s, Error::ControlFlow { .. })
+        }
+        fn flow_is(s, kind: ControlFlow) -> bool {
+            matches!(s, Error::ControlFlow { kind: k, .. } if *k == kind)
+        }
         /// Check if this is a return
-        pub fn is_return(s) -> bool { s.flow_is(ControlFlow::Return) }
+        pub fn is_return(s) -> bool {
+            s.flow_is(ControlFlow::Return)
+        }
         /// The completion code carried by a `ControlFlow::Return`.
-        pub fn deferred_code(s) -> i32 { match s { Error::ControlFlow { kind: ControlFlow::Return, ret_code, .. } => *ret_code, _ => 0 } }
+        pub fn deferred_code(s) -> i32 {
+            match s {
+                Error::ControlFlow {
+                    kind: ControlFlow::Return,
+                    ret_code,
+                    ..
+                } => *ret_code,
+                _ => 0,
+            }
+        }
         /// Remaining proc levels on a `ControlFlow::Return`.
-        pub fn deferred_ret_level(s) -> i32 { match s { Error::ControlFlow { kind: ControlFlow::Return, level, .. } => *level, _ => 0 } }
+        pub fn deferred_ret_level(s) -> i32 {
+            match s {
+                Error::ControlFlow {
+                    kind: ControlFlow::Return,
+                    level,
+                    ..
+                } => *level,
+                _ => 0,
+            }
+        }
         /// Check if this is a break
-        pub fn is_break(s) -> bool { s.flow_is(ControlFlow::Break) }
+        pub fn is_break(s) -> bool {
+            s.flow_is(ControlFlow::Break)
+        }
         /// Check if this is a continue
-        pub fn is_continue(s) -> bool { s.flow_is(ControlFlow::Continue) }
+        pub fn is_continue(s) -> bool {
+            s.flow_is(ControlFlow::Continue)
+        }
         /// Check if this is a coroutine suspension (`yield`/`yieldto`)
-        pub fn is_suspend(s) -> bool { matches!(s, Error::Suspend) }
+        pub fn is_suspend(s) -> bool {
+            matches!(s, Error::Suspend)
+        }
         /// For break/continue: get the loop level.
-        pub fn loop_level(s) -> i32 { match s { Error::ControlFlow { kind: ControlFlow::Break | ControlFlow::Continue, level, .. } => (*level).max(1), _ => 1 } }
+        pub fn loop_level(s) -> i32 {
+            match s {
+                Error::ControlFlow {
+                    kind: ControlFlow::Break | ControlFlow::Continue,
+                    level,
+                    ..
+                } => (*level).max(1),
+                _ => 1,
+            }
+        }
         /// Check if this is an exit
-        pub fn is_exit(s) -> bool { s.flow_is(ControlFlow::Exit) }
+        pub fn is_exit(s) -> bool {
+            s.flow_is(ControlFlow::Exit)
+        }
     }
 
     /// Return a copy with the loop level decremented by 1 (for propagation).
@@ -472,13 +539,35 @@ impl Error {
 
     ref_methods! {
         /// Get error code (for Tcl compatibility)
-        pub fn code(s) -> i32 { match s { Error::Syntax { .. } => -1, Error::Runtime { code, .. } => *code as i32, Error::InvalidCommand { .. } => -2, Error::WrongNumArgs { .. } => -3, Error::WrongArgsMsg(_) => -3, Error::VarNotFound { .. } | Error::VarUndefined { .. } => -4, Error::TypeMismatch { .. } => -5, Error::DivisionByZero => -6, Error::ControlFlow { kind, .. } => *kind as i32, Error::TailCall { .. } => -7, Error::Suspend => -8, Error::Msg(_) => -99 } }
+        pub fn code(s) -> i32 {
+            match s {
+                Error::Syntax { .. } => -1,
+                Error::Runtime { code, .. } => *code as i32,
+                Error::InvalidCommand { .. } => -2,
+                Error::WrongNumArgs { .. } => -3,
+                Error::WrongArgsMsg(_) => -3,
+                Error::VarNotFound { .. } | Error::VarUndefined { .. } => -4,
+                Error::TypeMismatch { .. } => -5,
+                Error::DivisionByZero => -6,
+                Error::ControlFlow { kind, .. } => *kind as i32,
+                Error::TailCall { .. } => -7,
+                Error::Suspend => -8,
+                Error::Msg(_) => -99,
+            }
+        }
     }
 
     ref_methods! {
         /// The payload a Tcl script should see for this error — what `catch`'s
         /// result variable receives (e.g. `return hi` → `hi`, `break` → ``).
-        pub fn message_text(s) -> String { match s { Error::ControlFlow { value, .. } => value.as_ref().map_or_else(String::new, |v| v.as_str().to_string()), other => other.to_string() } }
+        pub fn message_text(s) -> String {
+            match s {
+                Error::ControlFlow { value, .. } => value
+                    .as_ref()
+                    .map_or_else(String::new, |v| v.as_str().to_string()),
+                other => other.to_string(),
+            }
+        }
     }
 
     ref_methods! {
@@ -487,13 +576,21 @@ impl Error {
         pub fn tcl_error_code(s) -> String {
             let fixed = |s: &str| s.to_string();
             match s {
-                Error::ControlFlow { error_code: Some(c), .. } => c.to_string(),
+                Error::ControlFlow {
+                    error_code: Some(c),
+                    ..
+                } => c.to_string(),
                 Error::DivisionByZero => fixed("ARITH DIVZERO {divide by zero}"),
-                Error::Runtime { message, code } => runtime_error_code(message, *code).unwrap_or_else(|| fixed("NONE")),
+                Error::Runtime { message, code } => {
+                    runtime_error_code(message, *code).unwrap_or_else(|| fixed("NONE"))
+                }
                 Error::Msg(m) => msg_error_code(m).map_or_else(|| dynamic_msg_code(m), fixed),
                 Error::InvalidCommand { name } => ec::lookup_command(&crate::value::tcl_quote(name)),
                 Error::VarUndefined { .. } => fixed("TCL READ VARNAME"),
-                Error::VarNotFound { name } => { let base = name.split('(').next().unwrap_or(name); ec::lookup_varname(&crate::value::tcl_quote(base)) }
+                Error::VarNotFound { name } => {
+                    let base = name.split('(').next().unwrap_or(name);
+                    ec::lookup_varname(&crate::value::tcl_quote(base))
+                }
                 Error::WrongNumArgs { .. } | Error::WrongArgsMsg(_) => fixed("TCL WRONGARGS"),
                 _ => fixed("NONE"),
             }

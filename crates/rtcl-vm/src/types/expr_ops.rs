@@ -68,7 +68,13 @@ pub enum Side {
 
 impl Side {
     ref_methods! {
-        fn phrase(s) -> &'static str { match s { Side::Unary => "as operand of", Side::Left => "as left operand of", Side::Right => "as right operand of" } }
+        fn phrase(s) -> &'static str {
+            match s {
+                Side::Unary => "as operand of",
+                Side::Left => "as left operand of",
+                Side::Right => "as right operand of",
+            }
+        }
     }
 }
 

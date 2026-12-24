@@ -78,13 +78,34 @@ mod imp {
         }
 
         mut_methods! {
-            fn bump(s, key: &str) -> () { match s.counts.get_mut(key) { Some(c) => *c += 1, None => { s.counts.insert(key.to_string(), 1); s.order.push(key.to_string()); } } }
+            fn bump(s, key: &str) -> () {
+                match s.counts.get_mut(key) {
+                    Some(c) => *c += 1,
+                    None => {
+                        s.counts.insert(key.to_string(), 1);
+                        s.order.push(key.to_string());
+                    }
+                }
+            }
         }
     }
 
     impl Drop for Dbg {
         mut_methods! {
-            fn drop(s) -> () { if !s.enabled { return; } eprintln!("== RTCL_DBG totals (events={} seq_emitted={}) ==", s.seen, s.emitted); let mut keys = s.order.clone(); keys.sort(); for k in keys { eprintln!("T {} {}", k, s.counts[&k]); } }
+            fn drop(s) -> () {
+                if !s.enabled {
+                    return;
+                }
+                eprintln!(
+                    "== RTCL_DBG totals (events={} seq_emitted={}) ==",
+                    s.seen, s.emitted
+                );
+                let mut keys = s.order.clone();
+                keys.sort();
+                for k in keys {
+                    eprintln!("T {} {}", k, s.counts[&k]);
+                }
+            }
         }
     }
 

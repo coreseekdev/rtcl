@@ -69,7 +69,9 @@ pub fn op_word_91(w: &str) -> String {
 
 impl ErrorStack {
     mut_methods! {
-        pub fn set_inner(s, v: Option<String>) -> () { s.inner = v.map(InnerEntry::Text); }
+        pub fn set_inner(s, v: Option<String>) -> () {
+            s.inner = v.map(InnerEntry::Text);
+        }
     }
 
     // Trace-callback direct-eval INNER shape adaptation: strip a leading
@@ -81,25 +83,57 @@ impl ErrorStack {
         /// is the plain command words (lazy for the List representation).
         pub fn strip_invoke_stk_prefix(s) -> () {
             match &mut s.inner {
-                Some(InnerEntry::Text(text)) => { for p in ["invokeStk ", "invokeStk1 "] { if let Some(rest) = text.strip_prefix(p) { *text = rest.to_string(); break; } } }
-                Some(InnerEntry::List(vs)) => { if vs.first().is_some_and(|f| matches!(f.as_str(), "invokeStk" | "invokeStk1")) { vs.remove(0); } }
+                Some(InnerEntry::Text(text)) => {
+                    for p in ["invokeStk ", "invokeStk1 "] {
+                        if let Some(rest) = text.strip_prefix(p) {
+                            *text = rest.to_string();
+                            break;
+                        }
+                    }
+                }
+                Some(InnerEntry::List(vs)) => {
+                    if vs
+                        .first()
+                        .is_some_and(|f| matches!(f.as_str(), "invokeStk" | "invokeStk1"))
+                    {
+                        vs.remove(0);
+                    }
+                }
                 None => {}
             }
         }
     }
 
     ref_methods! {
-        pub fn pending_inner_deref(s) -> Option<&str> { s.pending_inner.as_deref() }
-        pub fn call_body(s) -> bool { s.call_body }
-        pub fn uplevel_last(s) -> Option<&(usize, usize)> { s.uplevel.last() }
+        pub fn pending_inner_deref(s) -> Option<&str> {
+            s.pending_inner.as_deref()
+        }
+        pub fn call_body(s) -> bool {
+            s.call_body
+        }
+        pub fn uplevel_last(s) -> Option<&(usize, usize)> {
+            s.uplevel.last()
+        }
     }
     mut_methods! {
-        pub fn set_pending_inner(s, v: Option<String>) -> () { s.pending_inner = v; }
-        pub fn clear_calls(s) -> () { s.calls.clear(); }
-        pub fn push_call(s, v: String) -> () { s.calls.push(v); }
-        pub fn set_call_body(s, v: bool) -> () { s.call_body = v; }
-        pub fn push_uplevel(s, v: (usize, usize)) -> () { s.uplevel.push(v); }
-        pub fn pop_uplevel(s) -> () { s.uplevel.pop(); }
+        pub fn set_pending_inner(s, v: Option<String>) -> () {
+            s.pending_inner = v;
+        }
+        pub fn clear_calls(s) -> () {
+            s.calls.clear();
+        }
+        pub fn push_call(s, v: String) -> () {
+            s.calls.push(v);
+        }
+        pub fn set_call_body(s, v: bool) -> () {
+            s.call_body = v;
+        }
+        pub fn push_uplevel(s, v: (usize, usize)) -> () {
+            s.uplevel.push(v);
+        }
+        pub fn pop_uplevel(s) -> () {
+            s.uplevel.pop();
+        }
     }
 
     /// Single owner of the log event's INNER entry: an explicit
@@ -125,8 +159,16 @@ impl ErrorStack {
         /// `-errorstack` value: flat `[INNER, body, CALL, name, ...]`.
         pub fn render(s) -> String {
             let mut el: Vec<Value> = Vec::new();
-            if let Some(inner) = &s.inner { el.push(Value::from_str("INNER")); el.push(match inner { InnerEntry::Text(text) => Value::from_str(text), InnerEntry::List(vs) => Value::from_list(vs) }); }
-            for c in &s.calls { el.push(Value::from_str(c)); }
+            if let Some(inner) = &s.inner {
+                el.push(Value::from_str("INNER"));
+                el.push(match inner {
+                    InnerEntry::Text(text) => Value::from_str(text),
+                    InnerEntry::List(vs) => Value::from_list(vs),
+                });
+            }
+            for c in &s.calls {
+                el.push(Value::from_str(c));
+            }
             Value::from_list(&el).as_str().to_string()
         }
     }
@@ -187,64 +229,144 @@ impl ErrorState {
 
 impl ErrorState {
     ref_methods! {
-        pub fn err_fresh(s) -> bool { s.err_fresh }
-        pub fn err_code_raised(s) -> bool { s.err_code_raised }
-        pub fn err_skip_log(s) -> bool { s.err_skip_log }
-        pub fn info(s) -> Option<&str> { s.err_info.as_deref() }
-        pub fn info_clone(s) -> Option<String> { s.err_info.clone() }
-        pub fn info_slot(s) -> &Option<String> { &s.err_info }
-        pub fn info_is_some(s) -> bool { s.err_info.is_some() }
-        pub fn info_is_none(s) -> bool { s.err_info.is_none() }
-        pub fn pending_top_line(s) -> Option<usize> { s.err_pending_top.as_ref().map(|p| p.1) }
-        pub fn pending_top_rel_line(s) -> Option<usize> { s.err_pending_top.as_ref().and_then(|p| p.2) }
-        pub fn pending_top_is_some(s) -> bool { s.err_pending_top.is_some() }
-        pub fn err_line(s) -> usize { s.err_line }
-        pub fn data(s) -> Option<&str> { s.err_data.as_deref() }
-        pub fn during(s) -> Option<&str> { s.err_during.as_deref() }
+        pub fn err_fresh(s) -> bool {
+            s.err_fresh
+        }
+        pub fn err_code_raised(s) -> bool {
+            s.err_code_raised
+        }
+        pub fn err_skip_log(s) -> bool {
+            s.err_skip_log
+        }
+        pub fn info(s) -> Option<&str> {
+            s.err_info.as_deref()
+        }
+        pub fn info_clone(s) -> Option<String> {
+            s.err_info.clone()
+        }
+        pub fn info_slot(s) -> &Option<String> {
+            &s.err_info
+        }
+        pub fn info_is_some(s) -> bool {
+            s.err_info.is_some()
+        }
+        pub fn info_is_none(s) -> bool {
+            s.err_info.is_none()
+        }
+        pub fn pending_top_line(s) -> Option<usize> {
+            s.err_pending_top.as_ref().map(|p| p.1)
+        }
+        pub fn pending_top_rel_line(s) -> Option<usize> {
+            s.err_pending_top.as_ref().and_then(|p| p.2)
+        }
+        pub fn pending_top_is_some(s) -> bool {
+            s.err_pending_top.is_some()
+        }
+        pub fn err_line(s) -> usize {
+            s.err_line
+        }
+        pub fn data(s) -> Option<&str> {
+            s.err_data.as_deref()
+        }
+        pub fn during(s) -> Option<&str> {
+            s.err_during.as_deref()
+        }
     }
     #[allow(dead_code)]
     pub fn pending_top(&self) -> Option<&(String, usize, Option<usize>)> {
         self.err_pending_top.as_ref()
     }
     mut_methods! {
-        pub fn set_err_fresh(s, v: bool) -> () { s.err_fresh = v; }
-        pub fn take_err_fresh(s) -> bool { std::mem::take(&mut s.err_fresh) }
-        pub fn set_err_code_raised(s, v: bool) -> () { s.err_code_raised = v; }
-        pub fn set_err_skip_log(s, v: bool) -> () { s.err_skip_log = v; }
-        pub fn take_err_skip_log(s) -> bool { std::mem::take(&mut s.err_skip_log) }
-        pub fn set_err_while_exec(s, v: bool) -> () { s.err_while_exec = v; }
-        pub fn take_err_while_exec(s) -> bool { std::mem::take(&mut s.err_while_exec) }
-        pub fn set_err_pending_unit_frame(s, v: bool) -> () { s.err_pending_unit_frame = v; }
+        pub fn set_err_fresh(s, v: bool) -> () {
+            s.err_fresh = v;
+        }
+        pub fn take_err_fresh(s) -> bool {
+            std::mem::take(&mut s.err_fresh)
+        }
+        pub fn set_err_code_raised(s, v: bool) -> () {
+            s.err_code_raised = v;
+        }
+        pub fn set_err_skip_log(s, v: bool) -> () {
+            s.err_skip_log = v;
+        }
+        pub fn take_err_skip_log(s) -> bool {
+            std::mem::take(&mut s.err_skip_log)
+        }
+        pub fn set_err_while_exec(s, v: bool) -> () {
+            s.err_while_exec = v;
+        }
+        pub fn take_err_while_exec(s) -> bool {
+            std::mem::take(&mut s.err_while_exec)
+        }
+        pub fn set_err_pending_unit_frame(s, v: bool) -> () {
+            s.err_pending_unit_frame = v;
+        }
         pub fn take_err_pending_unit_frame(s) -> bool {
             std::mem::take(&mut s.err_pending_unit_frame)
         }
-        pub fn set_err_force_inner(s, v: bool) -> () { s.err_force_inner = v; }
-        pub fn take_err_force_inner(s) -> bool { std::mem::take(&mut s.err_force_inner) }
-        pub fn set_err_from_subst(s, v: bool) -> () { s.err_from_subst = v; }
-        pub fn take_err_from_subst(s) -> bool { std::mem::take(&mut s.err_from_subst) }
-        pub fn set_err_expr_origin(s, v: bool) -> () { s.err_expr_origin = v; }
-        pub fn take_err_expr_origin(s) -> bool { std::mem::take(&mut s.err_expr_origin) }
-        pub fn info_mut(s) -> &mut Option<String> { &mut s.err_info }
-        pub fn take_info(s) -> Option<String> { s.err_info.take() }
-        pub fn set_err_info(s, v: Option<String>) -> () { s.err_info = v; }
+        pub fn set_err_force_inner(s, v: bool) -> () {
+            s.err_force_inner = v;
+        }
+        pub fn take_err_force_inner(s) -> bool {
+            std::mem::take(&mut s.err_force_inner)
+        }
+        pub fn set_err_from_subst(s, v: bool) -> () {
+            s.err_from_subst = v;
+        }
+        pub fn take_err_from_subst(s) -> bool {
+            std::mem::take(&mut s.err_from_subst)
+        }
+        pub fn set_err_expr_origin(s, v: bool) -> () {
+            s.err_expr_origin = v;
+        }
+        pub fn take_err_expr_origin(s) -> bool {
+            std::mem::take(&mut s.err_expr_origin)
+        }
+        pub fn info_mut(s) -> &mut Option<String> {
+            &mut s.err_info
+        }
+        pub fn take_info(s) -> Option<String> {
+            s.err_info.take()
+        }
+        pub fn set_err_info(s, v: Option<String>) -> () {
+            s.err_info = v;
+        }
         pub fn take_pending_top(s) -> Option<(String, usize, Option<usize>)> {
             s.err_pending_top.take()
         }
         pub fn set_pending_top(s, v: Option<(String, usize, Option<usize>)>) -> () {
             s.err_pending_top = v;
         }
-        pub fn clear_pending_top(s) -> () { s.err_pending_top = None; }
-        pub fn clear_pending_chain(s) -> () { s.err_pending_chain.clear(); }
+        pub fn clear_pending_top(s) -> () {
+            s.err_pending_top = None;
+        }
+        pub fn clear_pending_chain(s) -> () {
+            s.err_pending_chain.clear();
+        }
         pub fn take_pending_chain(s) -> Vec<(String, usize)> {
             std::mem::take(&mut s.err_pending_chain)
         }
-        pub fn set_pending_chain(s, v: Vec<(String, usize)>) -> () { s.err_pending_chain = v; }
-        pub fn push_pending_chain(s, v: (String, usize)) -> () { s.err_pending_chain.push(v); }
-        pub fn set_err_line(s, v: usize) -> () { s.err_line = v; }
-        pub fn take_data(s) -> Option<String> { s.err_data.take() }
-        pub fn set_data(s, v: Option<String>) -> () { s.err_data = v; }
-        pub fn take_return_extra(s) -> Vec<(String, Value)> { std::mem::take(&mut s.return_extra) }
-        pub fn set_during(s, v: Option<String>) -> () { s.err_during = v; }
+        pub fn set_pending_chain(s, v: Vec<(String, usize)>) -> () {
+            s.err_pending_chain = v;
+        }
+        pub fn push_pending_chain(s, v: (String, usize)) -> () {
+            s.err_pending_chain.push(v);
+        }
+        pub fn set_err_line(s, v: usize) -> () {
+            s.err_line = v;
+        }
+        pub fn take_data(s) -> Option<String> {
+            s.err_data.take()
+        }
+        pub fn set_data(s, v: Option<String>) -> () {
+            s.err_data = v;
+        }
+        pub fn take_return_extra(s) -> Vec<(String, Value)> {
+            std::mem::take(&mut s.return_extra)
+        }
+        pub fn set_during(s, v: Option<String>) -> () {
+            s.err_during = v;
+        }
         pub fn take_payload(s) -> (Option<String>, Option<String>) {
             (s.err_data.take(), s.err_during.take())
         }
@@ -263,11 +385,27 @@ impl ErrorState {
     // Save the log-event fields around a nested evaluation window.
     mut_methods! {
         /// Save the log-event fields around a nested evaluation window.
-        pub fn save_log_state(s, with_subst: bool, with_raised: bool) -> SavedLogState { SavedLogState { info: s.err_info.take(), fresh: std::mem::take(&mut s.err_fresh), subst: with_subst.then(|| std::mem::take(&mut s.err_from_subst)), raised: with_raised.then(|| std::mem::take(&mut s.err_code_raised)), pending_top: s.err_pending_top.take(), pending_chain: std::mem::take(&mut s.err_pending_chain) } }
+        pub fn save_log_state(s, with_subst: bool, with_raised: bool) -> SavedLogState {
+            SavedLogState {
+                info: s.err_info.take(),
+                fresh: std::mem::take(&mut s.err_fresh),
+                subst: with_subst.then(|| std::mem::take(&mut s.err_from_subst)),
+                raised: with_raised.then(|| std::mem::take(&mut s.err_code_raised)),
+                pending_top: s.err_pending_top.take(),
+                pending_chain: std::mem::take(&mut s.err_pending_chain),
+            }
+        }
     }
 
     mut_methods! {
-        pub fn restore_log_state(s, prev: SavedLogState) -> () { s.err_info = prev.info; s.err_fresh = prev.fresh; s.err_from_subst = prev.subst.unwrap_or(s.err_from_subst); s.err_code_raised = prev.raised.unwrap_or(s.err_code_raised); s.err_pending_top = prev.pending_top; s.err_pending_chain = prev.pending_chain; }
+        pub fn restore_log_state(s, prev: SavedLogState) -> () {
+            s.err_info = prev.info;
+            s.err_fresh = prev.fresh;
+            s.err_from_subst = prev.subst.unwrap_or(s.err_from_subst);
+            s.err_code_raised = prev.raised.unwrap_or(s.err_code_raised);
+            s.err_pending_top = prev.pending_top;
+            s.err_pending_chain = prev.pending_chain;
+        }
     }
 
     // `return` 的合并剩余选项（returnOpts）——catch 渲染消费。
@@ -275,7 +413,9 @@ impl ErrorState {
         /// `return` 的合并剩余选项（returnOpts）——catch 渲染消费。
         pub fn set_return_extra(s, v: Vec<(String, Value)>) -> () {
             let mut v = v;
-            for (_, val) in v.iter_mut() { val.promote_if_region(); }
+            for (_, val) in v.iter_mut() {
+                val.promote_if_region();
+            }
             s.return_extra = v;
         }
     }
@@ -285,6 +425,11 @@ impl ErrorState {
     mut_methods! {
         /// -errorstack 直设（return -errorstack：iPtr->errorStack 整体替换
         /// ——INNER 面同时清空，info errorstack = 给定列表原样）。
-        pub fn set_errorstack_raw(s, entries: Vec<String>) -> () { s.stack = ErrorStack { calls: entries, ..ErrorStack::default() }; }
+        pub fn set_errorstack_raw(s, entries: Vec<String>) -> () {
+            s.stack = ErrorStack {
+                calls: entries,
+                ..ErrorStack::default()
+            };
+        }
     }
 }

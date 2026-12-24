@@ -45,9 +45,25 @@ impl Interp {
         /// (tclsh's return-level decoding there).
         pub fn eval_site_word(s, site: EvalSite, word_idx: usize, body_val: &Value, total_args: usize) -> Result<Value> {
             match site {
-                EvalSite::ScriptArgument | EvalSite::NamespaceBody | EvalSite::InterpEval | EvalSite::TryHandler | EvalSite::TryFinally | EvalSite::CatchBody | EvalSite::SwitchArm | EvalSite::SubstSegment => s.eval_arg_script_with_cmd_frame(word_idx, body_val, total_args),
-                EvalSite::TryBody | EvalSite::LoopArg | EvalSite::DictArg | EvalSite::EvalString | EvalSite::ForStart => s.eval_arg_with_cmd_frame(word_idx, body_val, total_args),
-                EvalSite::LoopBody | EvalSite::ArrayForBody | EvalSite::LmapBody | EvalSite::LfilterBody => s.eval_loop_body(body_val),
+                EvalSite::ScriptArgument
+                | EvalSite::NamespaceBody
+                | EvalSite::InterpEval
+                | EvalSite::TryHandler
+                | EvalSite::TryFinally
+                | EvalSite::CatchBody
+                | EvalSite::SwitchArm
+                | EvalSite::SubstSegment => {
+                    s.eval_arg_script_with_cmd_frame(word_idx, body_val, total_args)
+                }
+                EvalSite::TryBody
+                | EvalSite::LoopArg
+                | EvalSite::DictArg
+                | EvalSite::EvalString
+                | EvalSite::ForStart => s.eval_arg_with_cmd_frame(word_idx, body_val, total_args),
+                EvalSite::LoopBody
+                | EvalSite::ArrayForBody
+                | EvalSite::LmapBody
+                | EvalSite::LfilterBody => s.eval_loop_body(body_val),
             }
         }
     }
@@ -57,17 +73,30 @@ impl Interp {
     mut_methods! {
         /// Evaluate `body_val` (loops/lmap/lfilter/array-for): mode decision
         /// is the site, the body memo path is shared.
-        pub fn eval_site_body(s, _site: EvalSite, body: &Value) -> Result<Value> { s.eval_loop_body(body) }
+        pub fn eval_site_body(s, _site: EvalSite, body: &Value) -> Result<Value> {
+            s.eval_loop_body(body)
+        }
         /// Plain string evaluation (no CmdFrame push).
-        pub fn eval_site_plain(s, _site: EvalSite, script: &str, cl: Option<Rc<[u32]>>) -> Result<Value> { s.eval_with_cl(script, cl) }
+        pub fn eval_site_plain(s, _site: EvalSite, script: &str, cl: Option<Rc<[u32]>>) -> Result<Value> {
+            s.eval_with_cl(script, cl)
+        }
         /// Argument-script evaluation entry.
-        pub fn eval_site_arg(s, _site: EvalSite, word_idx: usize, body_val: &Value, total_args: usize) -> Result<Value> { s.eval_arg_with_cmd_frame(word_idx, body_val, total_args) }
+        pub fn eval_site_arg(s, _site: EvalSite, word_idx: usize, body_val: &Value, total_args: usize) -> Result<Value> {
+            s.eval_arg_with_cmd_frame(word_idx, body_val, total_args)
+        }
     }
 
     // Loop bodies in the file-execution context own an `info frame` level.
     mut_methods! {
         /// Loop bodies in the file-execution context own an `info frame` level.
-        fn eval_loop_body(s, body: &Value) -> Result<Value> { if !s.push_inline_body_frame() { return s.eval_body_value(body); } let r = s.eval_body_value(body); s.pop_inline_body_frame(); r }
+        fn eval_loop_body(s, body: &Value) -> Result<Value> {
+            if !s.push_inline_body_frame() {
+                return s.eval_body_value(body);
+            }
+            let r = s.eval_body_value(body);
+            s.pop_inline_body_frame();
+            r
+        }
     }
 
     mut_methods! {

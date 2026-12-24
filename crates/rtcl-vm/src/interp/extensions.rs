@@ -12,12 +12,34 @@ use crate::value::Value;
 const SVC_NAMESPACE_VIRTUAL: &str = "ext.namespace.virtual";
 const SVC_NAMESPACE_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
 
+/// Evaluate a read-only module query ByteCode unit in a fresh interpreter.
+/// `&self` query paths cannot borrow the main interpreter mutably, so a
+/// module can encode a computation as a ByteCode unit; core runs it in an
+/// isolated child interpreter with the module register file and returns data.
+fn eval_isolated_query(interp: &Interp, unit: &str, args: &[Value]) -> Option<Result<Value>> {
+    let code = interp.module_bytecode_unit(unit)?;
+    let mut child = Interp::new();
+    child.register_module_bytecode_unit(unit, code);
+    child.eval_module_bytecode_unit_with_args(unit, args, "::")
+}
+
+fn tagged_query_string(v: Value) -> Option<String> {
+    let elems = v.as_list()?;
+    if elems.first()?.as_int() != Some(1) {
+        return None;
+    }
+    elems.get(1).map(|x| x.as_str().to_string())
+}
+
 /// Read-only module table query asking whether `ns` has the named
-/// classification.  Absent entry = false (no extension).
+/// classification; falls back to an isolated ByteCode query unit.
 fn namespace_predicate(interp: &Interp, svc: &str, ns: &str) -> bool {
-    interp
-        .module_table_value(svc, ns, "")
-        .is_some_and(|present| present == "1")
+    if let Some(present) = interp.module_table_value(svc, ns, "") {
+        return present == "1";
+    }
+    let args = [Value::from_str(ns)];
+    eval_isolated_query(interp, svc, &args)
+        .is_some_and(|result| result.is_ok_and(|v| v.as_str() == "1"))
 }
 
 pub fn namespace_virtual(interp: &Interp, ns: &str) -> bool {
@@ -55,8 +77,20 @@ pub fn namespace_children_override(
                 .collect(),
         );
     }
-    let _ = (normal, interp);
-    None
+    let list_val = Value::from_list(
+        &normal
+            .iter()
+            .map(|s| Value::from_str(s))
+            .collect::<Vec<_>>(),
+    );
+    let args = [Value::from_str(ns), list_val];
+    let v = eval_isolated_query(interp, SVC_NAMESPACE_CHILDREN, &args)?.ok()?;
+    let elems = v.as_list()?;
+    if elems.first().and_then(|x| x.as_int()) != Some(1) {
+        return None;
+    }
+    let out = elems.get(1)?.as_list().unwrap_or_default();
+    Some(out.iter().map(|x| x.as_str().to_string()).collect())
 }
 
 fn service_entry_hook(interp: &mut Interp, service: &str, args: &[Value]) -> Option<Result<Value>> {
@@ -89,7 +123,20 @@ fn lookup_virtual_target(interp: &Interp, name: &str) -> Option<CommandFunc> {
 fn query_virtual_command(interp: &Interp, svc: &str, args: &[Value]) -> Option<CommandFunc> {
     let first = args.first().map(Value::as_str).unwrap_or("");
     let second = args.get(1).map(Value::as_str).unwrap_or("");
-    let name = interp.module_table_value(svc, first, second)?;
+    if let Some(name) = interp.module_table_value(svc, first, second) {
+        return lookup_virtual_target(interp, &name);
+    }
+    let v = eval_isolated_query(interp, svc, args)?.ok()?;
+    let name = match v.as_list() {
+        Some(elems) if elems.first().and_then(|x| x.as_int()) == Some(1) => {
+            elems.get(1)?.as_str().to_string()
+        }
+        Some(elems) if elems.first().and_then(|x| x.as_int()) == Some(0) => return None,
+        _ => v.as_str().to_string(),
+    };
+    if name.is_empty() {
+        return None;
+    }
     lookup_virtual_target(interp, &name)
 }
 
@@ -123,7 +170,12 @@ pub fn fallback_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option
     query_virtual_command(interp, SVC_VIRTUAL_FALLBACK, &args)
 }
 pub fn helper_command_name(interp: &mut Interp, cur_ns: &str, name: &str) -> Option<String> {
-    interp.module_table_value(SVC_HELPER_COMMAND_NAME, cur_ns, name)
+    if let Some(helper) = interp.module_table_value(SVC_HELPER_COMMAND_NAME, cur_ns, name) {
+        return Some(helper);
+    }
+    let args = [Value::from_str(cur_ns), Value::from_str(name)];
+    let v = eval_isolated_query(interp, SVC_HELPER_COMMAND_NAME, &args)?.ok()?;
+    tagged_query_string(v)
 }
 const SVC_COMMAND_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const SVC_COMMAND_NAME_AUGMENT: &str = "ext.command.name_augment";
@@ -140,13 +192,26 @@ fn tagged_string_result(v: Value) -> Option<String> {
 }
 
 pub fn command_type_fallback(interp: &mut Interp, name: &str) -> Option<String> {
-    interp.module_table_value(SVC_COMMAND_TYPE_FALLBACK, name, "")
+    if let Some(kind) = interp.module_table_value(SVC_COMMAND_TYPE_FALLBACK, name, "") {
+        return Some(kind);
+    }
+    let args = [Value::from_str(name)];
+    let v = eval_isolated_query(interp, SVC_COMMAND_TYPE_FALLBACK, &args)?.ok()?;
+    tagged_query_string(v)
 }
 pub fn command_name_augment(interp: &mut Interp, ns: &str) -> Vec<String> {
-    interp
-        .module_table_value(SVC_COMMAND_NAME_AUGMENT, ns, "")
-        .map(|names| names.split_whitespace().map(str::to_string).collect())
+    if let Some(names) = interp.module_table_value(SVC_COMMAND_NAME_AUGMENT, ns, "") {
+        return names.split_whitespace().map(str::to_string).collect();
+    }
+    let args = [Value::from_str(ns)];
+    let Some(Ok(v)) = eval_isolated_query(interp, SVC_COMMAND_NAME_AUGMENT, &args) else {
+        return Vec::new();
+    };
+    v.as_list()
         .unwrap_or_default()
+        .iter()
+        .map(|x| x.as_str().to_string())
+        .collect()
 }
 pub fn family_target_override(fam: &str, sub: &str) -> Option<String> {
     // family rewrite has no &Interp at the pure formatting helper; see
@@ -489,4 +554,38 @@ pub fn coro_resume(interp: &mut Interp, frames_base: usize, state: Option<String
     let Some(tok) = state else { return };
     let args = [Value::from_int(frames_base as i64), Value::from_str(&tok)];
     let _ = interp.eval_module_bytecode_unit_with_args(SVC_CORO_RESUME, &args, "::");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    fn dummy_virtual(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
+        Ok(Value::from_str("dummy"))
+    }
+
+    #[test]
+    fn isolated_query_bytecode_unit_computes_result() {
+        let mut interp = Interp::new();
+        let source = "string equal [lindex $::rtcl_module_args 0] ::virt";
+        let mut unit = rtcl_parser::Compiler::compile_script(source).unwrap();
+        unit.source = Rc::from(source);
+        interp.register_module_bytecode_unit("ext.namespace.virtual", Rc::new(unit));
+        assert!(namespace_virtual(&interp, "::virt"));
+        assert!(!namespace_virtual(&interp, "::other"));
+        assert!(interp.get_var("::rtcl_module_args").is_err());
+    }
+
+    #[test]
+    fn isolated_virtual_query_returns_main_virtual_command_token() {
+        let mut interp = Interp::new();
+        interp.register_virtual_command("test.virtual", dummy_virtual);
+        let source = "list 1 test.virtual";
+        let mut unit = rtcl_parser::Compiler::compile_script(source).unwrap();
+        unit.source = Rc::from(source);
+        interp.register_module_bytecode_unit("ext.virtual.local", Rc::new(unit));
+        assert!(local_virtual_command(&interp, "::ns", "x").is_some());
+        assert!(interp.get_var("::rtcl_module_args").is_err());
+    }
 }

@@ -677,6 +677,7 @@ pub(crate) struct OoState {
     pub mutation_ctr: u64,
     pub fallback_live: std::cell::Cell<bool>,
     pub next_active_depth: std::cell::Cell<Option<usize>>,
+    pub define_active_depth: std::cell::Cell<Option<usize>>,
     pub has_any_class_filter: bool,
     pub filter_handling: bool,
     pub has_renamed_my: bool,

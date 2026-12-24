@@ -363,6 +363,11 @@ pub fn error_frame_label(interp: &mut Interp) -> Option<String> {
         .flatten()
 }
 pub fn define_body_active(interp: &mut Interp, frame_len: usize) -> bool {
+    if let Some(active) =
+        interp.module_table_value(SVC_DEFINE_BODY_ACTIVE, &frame_len.to_string(), "")
+    {
+        return active == "1";
+    }
     if !interp.has_dynamic_service(SVC_DEFINE_BODY_ACTIVE) {
         return false;
     }

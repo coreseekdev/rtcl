@@ -1137,6 +1137,7 @@ const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
 const TBL_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
 const TBL_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
 const TBL_SUSPENDED_BUSY: &str = "ext.coro.suspended_busy";
+const TBL_DEFINE_BODY_ACTIVE: &str = "ext.define.body_active";
 const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
 const TBL_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
@@ -1344,6 +1345,25 @@ fn sync_fallback_commands(interp: &mut Interp) {
     set_fallback_live(interp, live);
 }
 
+fn sync_define_body_active(interp: &mut Interp) {
+    let depth = oo!(interp).define_frame_depths.last().copied();
+    let old = oo!(interp).define_active_depth.get();
+    if old == depth {
+        return;
+    }
+    oo!(interp).define_active_depth.set(depth);
+    if let Some(old) = old {
+        interp.module_table_remove(TBL_DEFINE_BODY_ACTIVE, &(old.to_string(), String::new()));
+    }
+    if let Some(depth) = depth {
+        interp.module_table_insert(
+            TBL_DEFINE_BODY_ACTIVE,
+            (depth.to_string(), String::new()),
+            "1".to_string(),
+        );
+    }
+}
+
 fn sync_next_frame_active(interp: &mut Interp) {
     let depth = oo!(interp).active.last().map(|a| a.frame_depth);
     let old = oo!(interp).next_active_depth.get();
@@ -1435,6 +1455,7 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     interp.register_module_table(TBL_VIRTUAL_FALLBACK, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_NEXT_FRAME_ACTIVE, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_SUSPENDED_BUSY, std::collections::BTreeMap::new());
+    interp.register_module_table(TBL_DEFINE_BODY_ACTIVE, std::collections::BTreeMap::new());
 }
 
 fn set_suspended_busy_table(interp: &mut Interp, busy: bool) {
@@ -1592,10 +1613,6 @@ fn h_frame_metadata(
 }
 fn h_error_frame_label(interp: &Interp) -> Option<String> {
     oo_method_exit_tag(interp)
-}
-fn h_define_body_active(interp: &Interp, frame_len: usize) -> bool {
-    !oo!(interp).define_frame_depths.is_empty()
-        && oo!(interp).define_frame_depths.last() == Some(&frame_len)
 }
 fn h_define_prefix_active(interp: &Interp) -> bool {
     oo!(interp).define_cmd_prefix.is_some()
@@ -1941,17 +1958,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
                 None => vec![Value::from_int(0)],
             };
             Ok(Value::from_list(&out))
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.define.body_active".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let n = args.first().and_then(|v| v.as_int()).unwrap_or(0) as usize;
-            Ok(Value::from_bool(h_define_body_active(interp, n)))
         }),
     );
     interp.register_dynamic_service(

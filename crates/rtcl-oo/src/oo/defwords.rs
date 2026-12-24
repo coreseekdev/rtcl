@@ -65,6 +65,7 @@ pub(super) fn run_define_script(
     oo_mut!(interp).define_deleted.push(Default::default());
     let define_body_depth = interp.frames.len();
     oo_mut!(interp).define_frame_depths.push(define_body_depth);
+    sync_define_body_active(interp);
     let prev = interp.current_namespace;
     enter_namespace(interp, &ns_name);
     let ns_fid = interp.alloc_frame_id();
@@ -98,6 +99,7 @@ pub(super) fn run_define_script(
     interp.current_namespace = prev;
     interp.finish_deferred_ns_deletes();
     oo_mut!(interp).define_frame_depths.pop();
+    sync_define_body_active(interp);
     oo_mut!(interp).define_stack.pop();
     oo_mut!(interp).define_deleted.pop();
     if let Err(e) = &r {
@@ -258,6 +260,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     oo_mut!(interp)
         .define_frame_depths
         .push(interp.frames.len());
+    sync_define_body_active(interp);
     oo_mut!(interp).define_deleted.push(Default::default());
     let level0 = Value::from_list(&args[2..]).as_str().to_string();
     let saved_unknown = interp.ns.ns_unknown.get(&ns_name).cloned();
@@ -273,6 +276,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     }
     oo_mut!(interp).define_deleted.pop();
     oo_mut!(interp).define_frame_depths.pop();
+    sync_define_body_active(interp);
     if let Some(saved) = saved_srcs {
         interp.cur_cmd_word_srcs = saved;
     }

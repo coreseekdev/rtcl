@@ -1,43 +1,68 @@
-macro_rules! row_fns {
-    ($( $(#[$meta:meta])* $vis:vis fn $name:ident($($arg:tt)*) $(-> $ret:ty)? $body:block )*) => {
-        $( $(#[$meta])* $vis fn $name($($arg)*) $(-> $ret)? $body )*
-    };
-}
 use super::*;
 use rtcl_vm::interp::error_code as ec;
 
-oo_fn_table! {
-    pub(super) fn object_key_candidates_in(ns: &str, typed: &str) -> Vec<String> { if typed.starts_with("::") { vec![normalise(typed)] } else { vec![qualify(ns, typed), format!("::{typed}")] } }
-    pub(super) fn make_private_map(list: &[String], epoch: usize) -> Option<Rc<[(String, usize)]>> { if list.is_empty() { None } else { Some(Rc::from(list.iter().map(|n| (n.clone(), epoch)).collect::<Vec<_>>())) } }
-    pub(super) fn lookup_ns(interp: &Interp) -> String { interp.cmd_lookup_in.map(|id| interp.syms.borrow().get(id).to_string()).unwrap_or_else(|| interp.syms.borrow().get(interp.current_namespace).to_string()) }
-    pub(super) fn lookup_ns_sym(interp: &Interp) -> perf_guard::SymId { interp.cmd_lookup_in.unwrap_or(interp.current_namespace) }
-    pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32> {
-        // 快径避免每对象方法调用分配 namespace String：<=64B 名复制到栈缓冲，
-        // 与 lookup_ns 同源（cmd_lookup_in 优先，否则 current_namespace）。
-        let sym = lookup_ns_sym(interp);
-        let mut buf = [0u8; 64];
-        let len = {
-            let syms = interp.syms.borrow();
-            let s = syms.get(sym);
-            if s.len() <= buf.len() {
-                buf[..s.len()].copy_from_slice(s.as_bytes());
-                Some(s.len())
-            } else {
-                None
-            }
-        };
-        match len {
-            Some(n) => match core::str::from_utf8(&buf[..n]) {
-                Ok(ns) => resolve_object_key_id_in(interp, ns, typed),
-                Err(_) => {
-                    let ns = interp.syms.borrow().get(sym).to_string();
-                    resolve_object_key_id_in(interp, &ns, typed)
-                }
-            },
-            None => {
+#[inline]
+pub(super) fn object_key_candidates_in(ns: &str, typed: &str) -> Vec<String> {
+    if typed.starts_with("::") {
+        vec![normalise(typed)]
+    } else {
+        vec![qualify(ns, typed), format!("::{typed}")]
+    }
+}
+#[inline]
+pub(super) fn make_private_map(list: &[String], epoch: usize) -> Option<Rc<[(String, usize)]>> {
+    if list.is_empty() {
+        None
+    } else {
+        Some(Rc::from(
+            list.iter().map(|n| (n.clone(), epoch)).collect::<Vec<_>>(),
+        ))
+    }
+}
+#[inline]
+pub(super) fn lookup_ns(interp: &Interp) -> String {
+    interp
+        .cmd_lookup_in
+        .map(|id| interp.syms.borrow().get(id).to_string())
+        .unwrap_or_else(|| {
+            interp
+                .syms
+                .borrow()
+                .get(interp.current_namespace)
+                .to_string()
+        })
+}
+#[inline]
+pub(super) fn lookup_ns_sym(interp: &Interp) -> perf_guard::SymId {
+    interp.cmd_lookup_in.unwrap_or(interp.current_namespace)
+}
+#[inline]
+pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32> {
+    // 快径避免每对象方法调用分配 namespace String：<=64B 名复制到栈缓冲，
+    // 与 lookup_ns 同源（cmd_lookup_in 优先，否则 current_namespace）。
+    let sym = lookup_ns_sym(interp);
+    let mut buf = [0u8; 64];
+    let len = {
+        let syms = interp.syms.borrow();
+        let s = syms.get(sym);
+        if s.len() <= buf.len() {
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            Some(s.len())
+        } else {
+            None
+        }
+    };
+    match len {
+        Some(n) => match core::str::from_utf8(&buf[..n]) {
+            Ok(ns) => resolve_object_key_id_in(interp, ns, typed),
+            Err(_) => {
                 let ns = interp.syms.borrow().get(sym).to_string();
                 resolve_object_key_id_in(interp, &ns, typed)
             }
+        },
+        None => {
+            let ns = interp.syms.borrow().get(sym).to_string();
+            resolve_object_key_id_in(interp, &ns, typed)
         }
     }
 }
@@ -102,8 +127,18 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
     resolved
 }
 
-oo_fn_table! {
-    pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool { let bare = canonical.trim_start_matches(':'); interp.cmd.entries.contains_key(canonical) || interp.aliases.contains_key(canonical) || oo!(interp).resolve_virtual_my_owner(canonical).is_some() || oo!(interp).resolve_virtual_myclass_owner(canonical).is_some() || (!bare.contains("::") && bare != canonical && (interp.cmd.builtin_contains(bare) || interp.cmd.proc_contains(bare))) }
+#[inline]
+pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
+    let bare = canonical.trim_start_matches(':');
+    interp.cmd.entries.contains_key(canonical)
+        || interp.aliases.contains_key(canonical)
+        || oo!(interp).resolve_virtual_my_owner(canonical).is_some()
+        || oo!(interp)
+            .resolve_virtual_myclass_owner(canonical)
+            .is_some()
+        || (!bare.contains("::")
+            && bare != canonical
+            && (interp.cmd.builtin_contains(bare) || interp.cmd.proc_contains(bare)))
 }
 
 pub(super) fn linearize(interp: &Interp, class: &str) -> Vec<String> {
@@ -177,8 +212,9 @@ fn walk_class_tree(
     }
 }
 
-oo_fn_table! {
-    pub(super) fn class_walk_order(interp: &Interp, class: &str, depth: usize, out: &mut Vec<String>) { walk_class_tree(interp, class, depth, &mut |c, _| out.push(c.to_string())) }
+#[inline]
+pub(super) fn class_walk_order(interp: &Interp, class: &str, depth: usize, out: &mut Vec<String>) {
+    walk_class_tree(interp, class, depth, &mut |c, _| out.push(c.to_string()))
 }
 
 pub(super) fn collect_filter_names(
@@ -265,12 +301,32 @@ pub(super) fn push_class_entry(
     ));
 }
 
-row_fns! {
-    fn class_entry(cid: u32, def: &MethodDef, method: &str, vars: &Rc<[String]>, internal: bool, private_vars: Option<Rc<[(String, usize)]>>) -> ChainEntry { ChainEntry { internal, private_vars, ..ChainEntry::new(Owner::Class(cid), def.clone(), method, Some(Rc::clone(vars))) } }
+fn class_entry(
+    cid: u32,
+    def: &MethodDef,
+    method: &str,
+    vars: &Rc<[String]>,
+    internal: bool,
+    private_vars: Option<Rc<[(String, usize)]>>,
+) -> ChainEntry {
+    ChainEntry {
+        internal,
+        private_vars,
+        ..ChainEntry::new(
+            Owner::Class(cid),
+            def.clone(),
+            method,
+            Some(Rc::clone(vars)),
+        )
+    }
 }
 
-oo_fn_table! {
-    fn private_def(methods: &[(String, MethodDef)], method: &str) -> Option<MethodDef> { methods.iter().find(|(n, d)| n == method && d.private).map(|(_, d)| d.clone()) }
+#[inline]
+fn private_def(methods: &[(String, MethodDef)], method: &str) -> Option<MethodDef> {
+    methods
+        .iter()
+        .find(|(n, d)| n == method && d.private)
+        .map(|(_, d)| d.clone())
 }
 
 fn prepend_private_entry(
@@ -495,8 +551,14 @@ pub(super) fn top_active(interp: &mut Interp) -> Option<ActiveMethod> {
     }
 }
 
-oo_fn_table! {
-    pub(crate) fn method_context_live(interp: &Interp) -> bool { let len = interp.frames.len(); oo!(interp).active.iter().rev().any(|a| len > a.frame_depth || (a.virtual_frame && len >= a.frame_depth)) }
+#[inline]
+pub(crate) fn method_context_live(interp: &Interp) -> bool {
+    let len = interp.frames.len();
+    oo!(interp)
+        .active
+        .iter()
+        .rev()
+        .any(|a| len > a.frame_depth || (a.virtual_frame && len >= a.frame_depth))
 }
 
 pub(super) fn cleanup_active(interp: &mut Interp) {
@@ -510,10 +572,31 @@ pub(super) fn cleanup_active(interp: &mut Interp) {
     }
 }
 
-oo_fn_table! {
-    pub(super) fn render_or_list(items: &[String]) -> String { match items { [] => String::new(), [one] => one.clone(), [rest @ .., last] => format!("{} or {last}", rest.join(", ")) } }
-    pub(super) fn render_or_list_oxford(items: &[String]) -> String { match items { [] => String::new(), [one] => one.clone(), [a, b] => format!("{a} or {b}"), [rest @ .., last] => format!("{}, or {last}", rest.join(", ")) } }
-    pub(super) fn render_words_oxford(list: &str) -> String { render_or_list_oxford(&list.split_whitespace().map(str::to_string).collect::<Vec<_>>()) }
+#[inline]
+pub(super) fn render_or_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+#[inline]
+pub(super) fn render_or_list_oxford(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} or {b}"),
+        [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
+    }
+}
+#[inline]
+pub(super) fn render_words_oxford(list: &str) -> String {
+    render_or_list_oxford(
+        &list
+            .split_whitespace()
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+    )
 }
 
 pub(super) fn unknown_method_error(

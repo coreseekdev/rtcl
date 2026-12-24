@@ -13,14 +13,14 @@ type FxMapK<K, V> = rtcl_vm::interp::varmap::FxHashedMap<K, V>;
 
 use rtcl_vm::interp::varmap::FxHashedSet as HashSet;
 
-macro_rules! oo_fn_table {
-    ($( $(#[$meta:meta])* $vis:vis $(extern $abi:literal)? fn $name:ident ($($arg:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {
-        $( $(#[$meta])* #[inline] $vis $(extern $abi)? fn $name ($($arg)*) $(-> $ret)? { $($body)* } )*
-    };
-}
-
-oo_fn_table! {
-    pub(super) fn wrong_args(name: impl Into<String>, min: usize, got: usize, usage: impl Into<String>) -> Error { Error::wrong_args_with_usage(name, min, got, usage) }
+#[inline]
+pub(super) fn wrong_args(
+    name: impl Into<String>,
+    min: usize,
+    got: usize,
+    usage: impl Into<String>,
+) -> Error {
+    Error::wrong_args_with_usage(name, min, got, usage)
 }
 #[inline]
 pub(super) fn oo_error(interp: &mut Interp, code: &str, msg: impl Into<String>) -> Error {
@@ -28,10 +28,19 @@ pub(super) fn oo_error(interp: &mut Interp, code: &str, msg: impl Into<String>) 
     Error::Msg(msg.into())
 }
 
-oo_fn_table! {
-    pub(super) fn strs_value(items: &[String]) -> Value { Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()) }
-    pub(super) fn str_list(items: &[&str]) -> Value { Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()) }
-    pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) { oo_mut!(interp).slot_words.insert(key.to_string(), word.to_string()); }
+#[inline]
+pub(super) fn strs_value(items: &[String]) -> Value {
+    Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>())
+}
+#[inline]
+pub(super) fn str_list(items: &[&str]) -> Value {
+    Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>())
+}
+#[inline]
+pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) {
+    oo_mut!(interp)
+        .slot_words
+        .insert(key.to_string(), word.to_string());
 }
 
 pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
@@ -52,14 +61,13 @@ pub(super) fn push_unique(list: &mut Vec<String>, name: &str) {
     }
 }
 
-oo_fn_table! {
-    pub(super) fn canonical_name(k: &str) -> String { if k.starts_with("::") { k.to_string() } else { format!("::{k}") } }
-}
-
-macro_rules! oo_fn_table_g {
-    ($( $(#[$meta:meta])* $vis:vis fn $name:ident [ $($gen:tt)* ] ($($arg:tt)*) -> $ret:ty { $($body:tt)* } )*) => {
-        $( $(#[$meta])* #[inline] $vis fn $name <$($gen)*> ($($arg)*) -> $ret { $($body)* } )*
-    };
+#[inline]
+pub(super) fn canonical_name(k: &str) -> String {
+    if k.starts_with("::") {
+        k.to_string()
+    } else {
+        format!("::{k}")
+    }
 }
 
 macro_rules! oo_rows {
@@ -99,10 +107,21 @@ macro_rules! oo_reg_oo {
     };
 }
 
-oo_fn_table! {
-    pub(super) fn current_ns_str(interp: &Interp) -> String { interp.syms.borrow().get(interp.current_namespace).to_string() }
-    pub(super) fn class_delegate(interp: &Interp, class_key: &str) -> Option<u32> { oo!(interp).class_of(class_key).and_then(|c| c.delegate) }
-    pub(super) fn class_delegate_key(interp: &Interp, class_key: &str) -> Option<String> { class_delegate(interp, class_key).map(|id| oo!(interp).name_of(id).to_string()) }
+#[inline]
+pub(super) fn current_ns_str(interp: &Interp) -> String {
+    interp
+        .syms
+        .borrow()
+        .get(interp.current_namespace)
+        .to_string()
+}
+#[inline]
+pub(super) fn class_delegate(interp: &Interp, class_key: &str) -> Option<u32> {
+    oo!(interp).class_of(class_key).and_then(|c| c.delegate)
+}
+#[inline]
+pub(super) fn class_delegate_key(interp: &Interp, class_key: &str) -> Option<String> {
+    class_delegate(interp, class_key).map(|id| oo!(interp).name_of(id).to_string())
 }
 
 macro_rules! does_not_refer {
@@ -166,12 +185,25 @@ use lifecycle::*;
 use model::*;
 use resolve::*;
 
-oo_fn_table! {
-    fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef { MethodDef::builtin(interp, name, true) }
-    fn method_body_name(interp: &Interp, def: MethodDef) -> String { oo!(interp).name_of(def.body).to_string() }
-    pub(crate) fn bytecode_lookup_object(interp: &Interp, typed: &str) -> Option<String> { resolve::resolve_object_key(interp, typed).map(|s| s.to_string()) }
-    pub(crate) fn bytecode_lookup_class(interp: &mut Interp, typed: &str) -> Result<String> { info::resolve_class_arg(interp, typed) }
-    pub(crate) fn bytecode_class_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> { info::class_method_def(interp, key, meth).map(|d| method_body_name(interp, d)) }
+#[inline]
+fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
+    MethodDef::builtin(interp, name, true)
+}
+#[inline]
+fn method_body_name(interp: &Interp, def: MethodDef) -> String {
+    oo!(interp).name_of(def.body).to_string()
+}
+#[inline]
+pub(crate) fn bytecode_lookup_object(interp: &Interp, typed: &str) -> Option<String> {
+    resolve::resolve_object_key(interp, typed).map(|s| s.to_string())
+}
+#[inline]
+pub(crate) fn bytecode_lookup_class(interp: &mut Interp, typed: &str) -> Result<String> {
+    info::resolve_class_arg(interp, typed)
+}
+#[inline]
+pub(crate) fn bytecode_class_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> {
+    info::class_method_def(interp, key, meth).map(|d| method_body_name(interp, d))
 }
 
 pub(crate) fn bytecode_obj_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> {
@@ -512,8 +544,11 @@ pub(crate) fn init(interp: &mut Interp) {
     oo!(interp).ns_counter.set(base + 19);
 }
 
-oo_fn_table! {
-    fn builtin_methods(interp: &Interp, rows: &[(&'static str, bool)]) -> Vec<(String, MethodDef)> { rows.iter().map(|&(name, exported)| (name.to_string(), MethodDef::builtin(interp, name, exported))).collect() }
+#[inline]
+fn builtin_methods(interp: &Interp, rows: &[(&'static str, bool)]) -> Vec<(String, MethodDef)> {
+    rows.iter()
+        .map(|&(name, exported)| (name.to_string(), MethodDef::builtin(interp, name, exported)))
+        .collect()
 }
 
 fn init_info_words(interp: &mut Interp, prefix: &str, order: &str, func: CommandFunc) {

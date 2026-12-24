@@ -60,30 +60,147 @@ pub(crate) struct MethodDef {
 }
 
 impl MethodDef {
-    oo_fn_table! {
-        pub(super) fn new(params: Rc<[(String, Option<String>)]>, body: u32, exported: bool, private: bool, kind: MethodKind, src: Option<(Rc<str>, usize)>) -> Self { Self { params, body, exported, private, kind, src, proc_memo: Rc::new(RefCell::new(std::collections::VecDeque::new())), head_cache: RefCell::new(None) } }
-        pub(super) fn unexported(interp: &Interp, kind: MethodKind) -> Self { Self::new(Vec::new().into(), oo!(interp).empty_id, false, false, kind, None) }
-        pub(super) fn builtin(interp: &Interp, name: &'static str, exported: bool) -> Self { Self::new(Vec::new().into(), oo!(interp).empty_id, exported, false, MethodKind::Builtin(name), None) }
-        pub(super) fn tcl(params: Vec<(String, Option<String>)>, body: u32, exported: bool, private: bool) -> Self { Self::new(params.into(), body, exported, private, MethodKind::Tcl, None) }
-        pub(super) fn forward(interp: &Interp, cmd: String, prefix: Vec<String>, exported: bool, private: bool) -> Self { Self::new(Vec::new().into(), oo!(interp).empty_id, exported, private, MethodKind::Forward { cmd, prefix }, None) }
-        pub(super) fn slot(interp: &Interp, n: &'static str, exported: bool) -> Self { Self::new(Vec::new().into(), oo!(interp).empty_id, exported, false, MethodKind::Slot(n), None) }
-        pub(super) fn slot_accessor(interp: &Interp, slot: u32, word: &'static str, which: u8) -> Self { Self::unexported(interp, MethodKind::SlotAccessor { slot, word, which }) }
-        pub(super) fn slot_forward(interp: &Interp, target: &'static str) -> Self { Self::forward(interp, "my".to_string(), vec![target.to_string()], false, false) }
+    #[inline]
+    pub(super) fn new(
+        params: Rc<[(String, Option<String>)]>,
+        body: u32,
+        exported: bool,
+        private: bool,
+        kind: MethodKind,
+        src: Option<(Rc<str>, usize)>,
+    ) -> Self {
+        Self {
+            params,
+            body,
+            exported,
+            private,
+            kind,
+            src,
+            proc_memo: Rc::new(RefCell::new(std::collections::VecDeque::new())),
+            head_cache: RefCell::new(None),
+        }
+    }
+    #[inline]
+    pub(super) fn unexported(interp: &Interp, kind: MethodKind) -> Self {
+        Self::new(
+            Vec::new().into(),
+            oo!(interp).empty_id,
+            false,
+            false,
+            kind,
+            None,
+        )
+    }
+    #[inline]
+    pub(super) fn builtin(interp: &Interp, name: &'static str, exported: bool) -> Self {
+        Self::new(
+            Vec::new().into(),
+            oo!(interp).empty_id,
+            exported,
+            false,
+            MethodKind::Builtin(name),
+            None,
+        )
+    }
+    #[inline]
+    pub(super) fn tcl(
+        params: Vec<(String, Option<String>)>,
+        body: u32,
+        exported: bool,
+        private: bool,
+    ) -> Self {
+        Self::new(
+            params.into(),
+            body,
+            exported,
+            private,
+            MethodKind::Tcl,
+            None,
+        )
+    }
+    #[inline]
+    pub(super) fn forward(
+        interp: &Interp,
+        cmd: String,
+        prefix: Vec<String>,
+        exported: bool,
+        private: bool,
+    ) -> Self {
+        Self::new(
+            Vec::new().into(),
+            oo!(interp).empty_id,
+            exported,
+            private,
+            MethodKind::Forward { cmd, prefix },
+            None,
+        )
+    }
+    #[inline]
+    pub(super) fn slot(interp: &Interp, n: &'static str, exported: bool) -> Self {
+        Self::new(
+            Vec::new().into(),
+            oo!(interp).empty_id,
+            exported,
+            false,
+            MethodKind::Slot(n),
+            None,
+        )
+    }
+    #[inline]
+    pub(super) fn slot_accessor(interp: &Interp, slot: u32, word: &'static str, which: u8) -> Self {
+        Self::unexported(interp, MethodKind::SlotAccessor { slot, word, which })
+    }
+    #[inline]
+    pub(super) fn slot_forward(interp: &Interp, target: &'static str) -> Self {
+        Self::forward(
+            interp,
+            "my".to_string(),
+            vec![target.to_string()],
+            false,
+            false,
+        )
     }
 }
 
 // Pointer-identity comparison for optional `Rc` snapshots.
-oo_fn_table_g! {
-    pub(super) fn same_rc_opt[T: ?Sized](a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool { match (a, b) { (None, None) => true, (Some(a), Some(b)) => Rc::ptr_eq(a, b), _ => false } }
+#[inline]
+pub(super) fn same_rc_opt<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
 }
 
-oo_fn_table! {
-    pub(super) fn new_memo_entry(vars: Option<Rc<[String]>>, private: Option<Rc<[(String, usize)]>>, method: u32, def: Rc<ProcDef>, var_specs: Rc<[rtcl_vm::interp::MethodVarSpec]>, last_miss_ns: Option<u32>) -> ProcMemoEntry { ProcMemoEntry { vars, private, method, def, var_specs, hot_links: std::collections::VecDeque::new(), last_miss_ns } }
+#[inline]
+pub(super) fn new_memo_entry(
+    vars: Option<Rc<[String]>>,
+    private: Option<Rc<[(String, usize)]>>,
+    method: u32,
+    def: Rc<ProcDef>,
+    var_specs: Rc<[rtcl_vm::interp::MethodVarSpec]>,
+    last_miss_ns: Option<u32>,
+) -> ProcMemoEntry {
+    ProcMemoEntry {
+        vars,
+        private,
+        method,
+        def,
+        var_specs,
+        hot_links: std::collections::VecDeque::new(),
+        last_miss_ns,
+    }
 }
 
 // First-occurrence-order deduplication of strings.
-oo_fn_table! {
-    pub(super) fn dedup_in_order(items: Vec<String>) -> Vec<String> { items.into_iter().fold(Vec::new(), |mut uniq, item| { if !uniq.contains(&item) { uniq.push(item); } uniq }) }
+#[inline]
+pub(super) fn dedup_in_order(items: Vec<String>) -> Vec<String> {
+    items.into_iter().fold(Vec::new(), |mut uniq, item| {
+        if !uniq.contains(&item) {
+            uniq.push(item);
+        }
+        uniq
+    })
 }
 
 /// Whose definition a chain entry comes from.  `variable` linking and `self class` follow this.
@@ -116,21 +233,52 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
     }
 }
 
-oo_fn_table! {
-    fn frame_keys_for(interp: &Interp, a: &ActiveMethod) -> Option<(String, &'static str, String)> { match a.chain.get(a.index)?.owner { Owner::Class(cid) => Some((oo!(interp).name_of(a.method).to_string(), "class", oo!(interp).name_of(cid).to_string())), Owner::Object => Some((oo!(interp).name_of(a.method).to_string(), "object", oo!(interp).name_of(a.obj).to_string())) } }
-    pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, String)> {
-        let st = oo!(interp);
-        if !st.define_stack.is_empty() { return None; }
-        let a = st.active.last()?;
-        if a.frame_depth + 1 != interp.frames.len() { return None; }
-        frame_keys_for(interp, a)
+#[inline]
+fn frame_keys_for(interp: &Interp, a: &ActiveMethod) -> Option<(String, &'static str, String)> {
+    match a.chain.get(a.index)?.owner {
+        Owner::Class(cid) => Some((
+            oo!(interp).name_of(a.method).to_string(),
+            "class",
+            oo!(interp).name_of(cid).to_string(),
+        )),
+        Owner::Object => Some((
+            oo!(interp).name_of(a.method).to_string(),
+            "object",
+            oo!(interp).name_of(a.obj).to_string(),
+        )),
     }
-    pub(crate) fn oo_frame_keys_at(interp: &Interp, frames_idx: usize) -> Option<(String, &'static str, String)> {
-        let st = oo!(interp);
-        let a = st.active.iter().rev().find(|a| a.frame_depth == frames_idx)?;
-        frame_keys_for(interp, a)
+}
+#[inline]
+pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, String)> {
+    let st = oo!(interp);
+    if !st.define_stack.is_empty() {
+        return None;
     }
-    pub(crate) fn oo_method_frame(interp: &Interp) -> bool { let st = oo!(interp); st.active.last().is_some_and(|a| a.frame_depth + 1 == interp.frames.len()) }
+    let a = st.active.last()?;
+    if a.frame_depth + 1 != interp.frames.len() {
+        return None;
+    }
+    frame_keys_for(interp, a)
+}
+#[inline]
+pub(crate) fn oo_frame_keys_at(
+    interp: &Interp,
+    frames_idx: usize,
+) -> Option<(String, &'static str, String)> {
+    let st = oo!(interp);
+    let a = st
+        .active
+        .iter()
+        .rev()
+        .find(|a| a.frame_depth == frames_idx)?;
+    frame_keys_for(interp, a)
+}
+#[inline]
+pub(crate) fn oo_method_frame(interp: &Interp) -> bool {
+    let st = oo!(interp);
+    st.active
+        .last()
+        .is_some_and(|a| a.frame_depth + 1 == interp.frames.len())
 }
 
 /// 摘出 `frames_base` 之上的全部活跃方法语境（挂起边界）。返回底→顶序 的条目，frame_depth 已平移到记录坐标（0 = 记录帧链底）。
@@ -172,8 +320,23 @@ pub(crate) struct ChainEntry {
 }
 
 impl ChainEntry {
-    oo_fn_table! {
-        pub(super) fn new(owner: Owner, def: MethodDef, name: impl Into<String>, vars: Option<Rc<[String]>>) -> Self { Self { owner, name: name.into(), def, vars, internal: false, private_vars: None, is_filter: false, filter_declarer: None } }
+    #[inline]
+    pub(super) fn new(
+        owner: Owner,
+        def: MethodDef,
+        name: impl Into<String>,
+        vars: Option<Rc<[String]>>,
+    ) -> Self {
+        Self {
+            owner,
+            name: name.into(),
+            def,
+            vars,
+            internal: false,
+            private_vars: None,
+            is_filter: false,
+            filter_declarer: None,
+        }
     }
 }
 
@@ -228,13 +391,41 @@ macro_rules! extra_slice {
 }
 
 impl OoObject {
-    oo_fn_table! {
-        pub(crate) fn new(ns: u32, epoch: usize, class: u32) -> Self { Self { ns, class, epoch, extra: None, class_part: None } }
-        pub(crate) fn new_class(ns: u32, epoch: usize, class: u32, part: ClassPart) -> Self { Self { ns, class, epoch, extra: None, class_part: Some(Box::new(part)) } }
-        pub(crate) fn is_class(&self) -> bool { self.class_part.is_some() }
-        pub(crate) fn as_class(&self) -> Option<&ClassPart> { self.class_part.as_deref() }
-        pub(crate) fn as_class_mut(&mut self) -> Option<&mut ClassPart> { self.class_part.as_deref_mut() }
-        pub(crate) fn extra_mut(&mut self) -> &mut OoObjectExtra { self.extra.get_or_insert_with(Default::default) }
+    #[inline]
+    pub(crate) fn new(ns: u32, epoch: usize, class: u32) -> Self {
+        Self {
+            ns,
+            class,
+            epoch,
+            extra: None,
+            class_part: None,
+        }
+    }
+    #[inline]
+    pub(crate) fn new_class(ns: u32, epoch: usize, class: u32, part: ClassPart) -> Self {
+        Self {
+            ns,
+            class,
+            epoch,
+            extra: None,
+            class_part: Some(Box::new(part)),
+        }
+    }
+    #[inline]
+    pub(crate) fn is_class(&self) -> bool {
+        self.class_part.is_some()
+    }
+    #[inline]
+    pub(crate) fn as_class(&self) -> Option<&ClassPart> {
+        self.class_part.as_deref()
+    }
+    #[inline]
+    pub(crate) fn as_class_mut(&mut self) -> Option<&mut ClassPart> {
+        self.class_part.as_deref_mut()
+    }
+    #[inline]
+    pub(crate) fn extra_mut(&mut self) -> &mut OoObjectExtra {
+        self.extra.get_or_insert_with(Default::default)
     }
 
     #[inline]
@@ -250,15 +441,22 @@ impl OoObject {
     extra_slice!(exported_extra, exported_extra, String);
     extra_slice!(private_variables, private_variables, String);
 
-    oo_fn_table! {
-        pub(crate) fn properties(&self) -> Option<&PropertyStorage> { self.extra.as_deref().map(|e| &e.properties) }
-        pub(crate) fn is_plain_dispatch(&self) -> bool { self.extra.as_deref().map_or(true, |e| e.mixins.is_empty() && e.methods.is_empty() && e.hidden.is_empty()) }
+    #[inline]
+    pub(crate) fn properties(&self) -> Option<&PropertyStorage> {
+        self.extra.as_deref().map(|e| &e.properties)
+    }
+    #[inline]
+    pub(crate) fn is_plain_dispatch(&self) -> bool {
+        self.extra.as_deref().map_or(true, |e| {
+            e.mixins.is_empty() && e.methods.is_empty() && e.hidden.is_empty()
+        })
     }
 }
 
 // Convert a `u32` `NameId` into a `perf_guard::SymId` (all IDs are 1-based `NonZeroU32`).
-oo_fn_table! {
-    pub(super) fn to_sym_id(id: u32) -> perf_guard::SymId { perf_guard::SymId::from_u32(id).expect("valid non-zero OO NameId") }
+#[inline]
+pub(super) fn to_sym_id(id: u32) -> perf_guard::SymId {
+    perf_guard::SymId::from_u32(id).expect("valid non-zero OO NameId")
 }
 
 #[inline]
@@ -308,8 +506,13 @@ pub(crate) struct PropertyStorage {
 }
 
 impl PropertyStorage {
-    oo_fn_table! {
-        pub(crate) fn side(&self, writable: bool) -> &Vec<String> { if writable { &self.writable } else { &self.readable } }
+    #[inline]
+    pub(crate) fn side(&self, writable: bool) -> &Vec<String> {
+        if writable {
+            &self.writable
+        } else {
+            &self.readable
+        }
     }
 
     pub(crate) fn set_list(&mut self, readable: bool, items: Vec<String>) {
@@ -390,8 +593,12 @@ pub(crate) struct OoCaches {
 }
 
 impl OoCaches {
-    oo_fn_table! {
-        pub(crate) fn get_chain(&self, key: ChainCacheKey, gen: u64) -> Option<Rc<[ChainEntry]>> { self.chains.get(&key).filter(|(s, _)| *s == gen).map(|(_, c)| Rc::clone(c)) }
+    #[inline]
+    pub(crate) fn get_chain(&self, key: ChainCacheKey, gen: u64) -> Option<Rc<[ChainEntry]>> {
+        self.chains
+            .get(&key)
+            .filter(|(s, _)| *s == gen)
+            .map(|(_, c)| Rc::clone(c))
     }
 
     pub(crate) fn put_chain(&mut self, key: ChainCacheKey, gen: u64, chain: Rc<[ChainEntry]>) {
@@ -499,8 +706,9 @@ impl OoState {
         }
     }
 
-    oo_fn_table! {
-        pub(crate) fn alloc_obj_id(&self) -> usize { self.ns_counter.replace(self.ns_counter.get() + 1) + 1 }
+    #[inline]
+    pub(crate) fn alloc_obj_id(&self) -> usize {
+        self.ns_counter.replace(self.ns_counter.get() + 1) + 1
     }
 
     pub(crate) fn obj_insert(&mut self, key: &str, v: OoObject) -> Option<OoObject> {
@@ -508,34 +716,130 @@ impl OoState {
         self.objects.insert(id, v)
     }
 
-    oo_fn_table! {
-        pub(crate) fn ns_owner(&self, ns: &str) -> Option<&str> { self.lookup_name(ns).and_then(|id| if self.objects.get(&id).is_some_and(|o| o.ns == id) { Some(self.name_of(id)) } else { self.ns_to_owner.get(&id).map(|&v| self.name_of(v)) }) }
-        fn resolve_virtual_owner(&self, qualified_cmd: &str, suffix: &str, detached: &FxMapK<u32, ()>) -> Option<&str> { qualified_cmd.strip_suffix(suffix).filter(|ns| !self.lookup_name(ns).is_some_and(|id| detached.contains_key(&id))).and_then(|ns| self.ns_owner(ns)) }
-        pub(crate) fn cur_obj_id(&self) -> usize { self.ns_counter.get() }
-        pub(crate) fn obj_get(&self, key: &str) -> Option<&OoObject> { self.lookup_name(key).and_then(|id| self.objects.get(&id)) }
-        pub(crate) fn obj_get_mut(&mut self, key: &str) -> Option<&mut OoObject> { self.lookup_name(key).and_then(|id| self.objects.get_mut(&id)) }
-        pub(crate) fn record_ns_insert(&mut self, ns: &str) { if let Some(t) = ns.strip_prefix("::oo::").filter(|t| !t.contains("::")) { self.oo_ns_table.insert_find(t, ()); } }
-        pub(crate) fn record_ns_delete(&mut self, ns: &str) { if let Some(t) = ns.strip_prefix("::oo::").filter(|t| !t.contains("::")) { self.oo_ns_table.delete(t); } }
-        pub(crate) fn obj_contains(&self, key: &str) -> bool { self.lookup_name(key).is_some_and(|id| self.objects.contains_key(&id)) }
-        pub(crate) fn obj_remove(&mut self, key: &str) -> Option<OoObject> { self.lookup_name(key).and_then(|id| self.objects.remove(&id)) }
-        pub(crate) fn class_of(&self, key: &str) -> Option<&ClassPart> { self.obj_get(key).and_then(|o| o.as_class()) }
-        pub(crate) fn class_of_mut(&mut self, key: &str) -> Option<&mut ClassPart> { self.obj_get_mut(key).and_then(|o| o.as_class_mut()) }
-        pub(crate) fn is_class(&self, key: &str) -> bool { self.obj_get(key).is_some_and(|o| o.is_class()) }
-        pub(crate) fn name_of(&self, id: u32) -> &str { self.interner.get(to_sym_id(id)) }
-        pub(crate) fn lookup_name(&self, s: &str) -> Option<u32> { self.interner.lookup(s).map(perf_guard::SymId::as_u32) }
-        pub(crate) fn intern_name(&mut self, s: &str) -> u32 { self.interner.intern(s).as_u32() }
-        pub(crate) fn is_object_ns(&self, ns: &str) -> bool { self.ns_owner(ns).is_some() }
-        pub(crate) fn ns_has_delegate_child(&self, ns: &str) -> bool { self.ns_owner(ns).and_then(|o| self.class_of(o)).is_some_and(|c| c.delegate.is_some()) }
-        pub(crate) fn is_delegate_parent_ns(&self, ns: &str) -> bool { ns.strip_suffix(":: oo ").is_some_and(|p| self.ns_has_delegate_child(p)) }
-        pub(crate) fn has_virtual_my(&self, ns: &str) -> bool { self.is_object_ns(ns) && self.lookup_name(ns).map_or(true, |id| !self.my_detached.contains_key(&id)) }
-        pub(crate) fn resolve_virtual_my_owner(&self, qualified_cmd: &str) -> Option<&str> { self.resolve_virtual_owner(qualified_cmd, "::my", &self.my_detached) }
-        pub(crate) fn resolve_virtual_myclass_owner(&self, qualified_cmd: &str) -> Option<&str> { self.resolve_virtual_owner(qualified_cmd, "::myclass", &self.myclass_detached) }
+    #[inline]
+    pub(crate) fn ns_owner(&self, ns: &str) -> Option<&str> {
+        self.lookup_name(ns).and_then(|id| {
+            if self.objects.get(&id).is_some_and(|o| o.ns == id) {
+                Some(self.name_of(id))
+            } else {
+                self.ns_to_owner.get(&id).map(|&v| self.name_of(v))
+            }
+        })
+    }
+    #[inline]
+    fn resolve_virtual_owner(
+        &self,
+        qualified_cmd: &str,
+        suffix: &str,
+        detached: &FxMapK<u32, ()>,
+    ) -> Option<&str> {
+        qualified_cmd
+            .strip_suffix(suffix)
+            .filter(|ns| {
+                !self
+                    .lookup_name(ns)
+                    .is_some_and(|id| detached.contains_key(&id))
+            })
+            .and_then(|ns| self.ns_owner(ns))
+    }
+    #[inline]
+    pub(crate) fn cur_obj_id(&self) -> usize {
+        self.ns_counter.get()
+    }
+    #[inline]
+    pub(crate) fn obj_get(&self, key: &str) -> Option<&OoObject> {
+        self.lookup_name(key).and_then(|id| self.objects.get(&id))
+    }
+    #[inline]
+    pub(crate) fn obj_get_mut(&mut self, key: &str) -> Option<&mut OoObject> {
+        self.lookup_name(key)
+            .and_then(|id| self.objects.get_mut(&id))
+    }
+    #[inline]
+    pub(crate) fn record_ns_insert(&mut self, ns: &str) {
+        if let Some(t) = ns.strip_prefix("::oo::").filter(|t| !t.contains("::")) {
+            self.oo_ns_table.insert_find(t, ());
+        }
+    }
+    #[inline]
+    pub(crate) fn record_ns_delete(&mut self, ns: &str) {
+        if let Some(t) = ns.strip_prefix("::oo::").filter(|t| !t.contains("::")) {
+            self.oo_ns_table.delete(t);
+        }
+    }
+    #[inline]
+    pub(crate) fn obj_contains(&self, key: &str) -> bool {
+        self.lookup_name(key)
+            .is_some_and(|id| self.objects.contains_key(&id))
+    }
+    #[inline]
+    pub(crate) fn obj_remove(&mut self, key: &str) -> Option<OoObject> {
+        self.lookup_name(key)
+            .and_then(|id| self.objects.remove(&id))
+    }
+    #[inline]
+    pub(crate) fn class_of(&self, key: &str) -> Option<&ClassPart> {
+        self.obj_get(key).and_then(|o| o.as_class())
+    }
+    #[inline]
+    pub(crate) fn class_of_mut(&mut self, key: &str) -> Option<&mut ClassPart> {
+        self.obj_get_mut(key).and_then(|o| o.as_class_mut())
+    }
+    #[inline]
+    pub(crate) fn is_class(&self, key: &str) -> bool {
+        self.obj_get(key).is_some_and(|o| o.is_class())
+    }
+    #[inline]
+    pub(crate) fn name_of(&self, id: u32) -> &str {
+        self.interner.get(to_sym_id(id))
+    }
+    #[inline]
+    pub(crate) fn lookup_name(&self, s: &str) -> Option<u32> {
+        self.interner.lookup(s).map(perf_guard::SymId::as_u32)
+    }
+    #[inline]
+    pub(crate) fn intern_name(&mut self, s: &str) -> u32 {
+        self.interner.intern(s).as_u32()
+    }
+    #[inline]
+    pub(crate) fn is_object_ns(&self, ns: &str) -> bool {
+        self.ns_owner(ns).is_some()
+    }
+    #[inline]
+    pub(crate) fn ns_has_delegate_child(&self, ns: &str) -> bool {
+        self.ns_owner(ns)
+            .and_then(|o| self.class_of(o))
+            .is_some_and(|c| c.delegate.is_some())
+    }
+    #[inline]
+    pub(crate) fn is_delegate_parent_ns(&self, ns: &str) -> bool {
+        ns.strip_suffix(":: oo ")
+            .is_some_and(|p| self.ns_has_delegate_child(p))
+    }
+    #[inline]
+    pub(crate) fn has_virtual_my(&self, ns: &str) -> bool {
+        self.is_object_ns(ns)
+            && self
+                .lookup_name(ns)
+                .map_or(true, |id| !self.my_detached.contains_key(&id))
+    }
+    #[inline]
+    pub(crate) fn resolve_virtual_my_owner(&self, qualified_cmd: &str) -> Option<&str> {
+        self.resolve_virtual_owner(qualified_cmd, "::my", &self.my_detached)
+    }
+    #[inline]
+    pub(crate) fn resolve_virtual_myclass_owner(&self, qualified_cmd: &str) -> Option<&str> {
+        self.resolve_virtual_owner(qualified_cmd, "::myclass", &self.myclass_detached)
     }
 }
 
-oo_fn_table! {
-    pub(crate) fn cmd_oo_my_fn() -> rtcl_vm::command::CommandFunc { cmd_oo_my }
-    pub(crate) fn cmd_oo_myclass_fn() -> rtcl_vm::command::CommandFunc { cmd_oo_myclass }
+#[inline]
+pub(crate) fn cmd_oo_my_fn() -> rtcl_vm::command::CommandFunc {
+    cmd_oo_my
+}
+#[inline]
+pub(crate) fn cmd_oo_myclass_fn() -> rtcl_vm::command::CommandFunc {
+    cmd_oo_myclass
 }
 
 fn materialize_virtual(
@@ -593,8 +897,12 @@ fn materialize_virtual(
 }
 
 // Materialise a virtual `::oo::ObjN::my` before `rename` resolves it.
-oo_fn_table! {
-    pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) { materialize_virtual(interp, old_name, "my", "::my", false) }
-    /// Materialise a virtual `::oo::ObjN::myclass` before `rename` resolves it.
-    pub(crate) fn materialize_virtual_myclass(interp: &mut Interp, old_name: &str) { materialize_virtual(interp, old_name, "myclass", "::myclass", true) }
+#[inline]
+pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
+    materialize_virtual(interp, old_name, "my", "::my", false)
+}
+/// Materialise a virtual `::oo::ObjN::myclass` before `rename` resolves it.
+#[inline]
+pub(crate) fn materialize_virtual_myclass(interp: &mut Interp, old_name: &str) {
+    materialize_virtual(interp, old_name, "myclass", "::myclass", true)
 }

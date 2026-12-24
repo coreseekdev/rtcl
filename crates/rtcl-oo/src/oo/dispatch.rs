@@ -142,6 +142,7 @@ fn builtin_eval(
         ctx: None,
         unknown_chain: false,
     });
+    set_fallback_live(interp, true);
     let r = eval_namespace_body(
         interp,
         &ns_str,
@@ -152,6 +153,7 @@ fn builtin_eval(
         call_text,
     );
     oo_mut!(interp).active.pop();
+    sync_fallback_commands(interp);
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             let head = if private_view {
@@ -394,6 +396,7 @@ fn push_active(
         ctx,
         unknown_chain,
     });
+    set_fallback_live(interp, true);
 }
 
 fn exec_builtin(

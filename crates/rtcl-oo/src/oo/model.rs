@@ -675,6 +675,7 @@ pub(crate) struct OoState {
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub slot_words: FxMapK<String, String>,
     pub mutation_ctr: u64,
+    pub fallback_live: bool,
     pub has_any_class_filter: bool,
     pub filter_handling: bool,
     pub has_renamed_my: bool,

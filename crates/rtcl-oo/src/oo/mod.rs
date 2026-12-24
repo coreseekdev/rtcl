@@ -1134,6 +1134,7 @@ const TBL_NS_ALIAS_CHILD: &str = "ext.namespace.alias_child";
 const TBL_NS_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
 const TBL_VIRTUAL_LOCAL: &str = "ext.virtual.local";
 const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
+const TBL_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
 const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
 const TBL_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
@@ -1308,6 +1309,39 @@ fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
     }
 }
 
+fn set_fallback_live(interp: &mut Interp, live: bool) {
+    if oo!(interp).fallback_live == live {
+        return;
+    }
+    oo_mut!(interp).fallback_live = live;
+    for name in [
+        "callback",
+        "classvariable",
+        "link",
+        "mymethod",
+        "next",
+        "nextto",
+        "self",
+    ] {
+        let key = (name.to_string(), String::new());
+        if live {
+            let helper = format!("::oo::Helpers::{name}");
+            if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
+                interp.module_table_insert(TBL_VIRTUAL_FALLBACK, key, helper);
+            } else {
+                interp.module_table_remove(TBL_VIRTUAL_FALLBACK, &key);
+            }
+        } else {
+            interp.module_table_remove(TBL_VIRTUAL_FALLBACK, &key);
+        }
+    }
+}
+
+fn sync_fallback_commands(interp: &mut Interp) {
+    let live = method_context_live(interp);
+    set_fallback_live(interp, live);
+}
+
 fn refresh_virtual_commands(interp: &mut Interp) {
     let namespaces: Vec<String> = {
         let st = oo!(interp);
@@ -1377,6 +1411,7 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     interp.register_module_table(TBL_CMD_TYPE_FALLBACK, type_fallback_table);
     interp.register_module_table(TBL_CMD_NAME_AUGMENT, name_augment_table);
     interp.register_module_table(TBL_HELPER_COMMAND_NAME, helper_command_table);
+    interp.register_module_table(TBL_VIRTUAL_FALLBACK, std::collections::BTreeMap::new());
 }
 
 fn refresh_namespace_predicates(interp: &mut Interp) {
@@ -1430,20 +1465,6 @@ fn refresh_namespace_predicates(interp: &mut Interp) {
     interp.register_module_table(TBL_NS_ALIAS_CHILD, child_table);
     interp.register_module_table(TBL_NS_ALIAS_PARENT, parent_table);
     interp.register_module_table(TBL_NS_CHILDREN, children_table);
-}
-
-fn h_fallback_command(interp: &Interp, _cur_ns: &str, cmd_name: &str) -> Option<String> {
-    if rtcl_vm::interp::util::has_double_colon(cmd_name)
-        || !matches!(
-            cmd_name,
-            "callback" | "classvariable" | "link" | "mymethod" | "next" | "nextto" | "self"
-        )
-        || !method_context_live(interp)
-    {
-        return None;
-    }
-    let helper = format!("::oo::Helpers::{}", cmd_name);
-    interp.cmd.builtin_contains(&helper).then_some(helper)
 }
 
 fn h_rename_prepare(interp: &mut Interp, old_name: &str) {
@@ -1688,22 +1709,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     interp.register_virtual_command("oo.my", cmd_oo_my_fn());
     interp.register_virtual_command("oo.myclass", cmd_oo_myclass_fn());
 
-    interp.register_dynamic_query_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.virtual.fallback".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let cur = args.first().map(Value::as_str).unwrap_or("");
-            let name = args.get(1).map(Value::as_str).unwrap_or("");
-            let out = match h_fallback_command(interp, cur, name) {
-                Some(target) => vec![Value::from_int(1), Value::from_str(&target)],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
-    );
     interp.register_dynamic_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {
             name: "ext.coro.take".to_string(),

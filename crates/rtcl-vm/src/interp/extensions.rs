@@ -172,6 +172,9 @@ pub fn qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<Comm
     query_virtual_command(interp, SVC_VIRTUAL_QUALIFIED, &args)
 }
 pub fn fallback_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option<CommandFunc> {
+    if let Some(target) = interp.module_table_value(SVC_VIRTUAL_FALLBACK, cmd_name, "") {
+        return lookup_virtual_target(interp, &target);
+    }
     let args = [Value::from_str(cur_ns), Value::from_str(cmd_name)];
     query_virtual_command(interp, SVC_VIRTUAL_FALLBACK, &args)
 }

@@ -1107,6 +1107,7 @@ const TBL_VIRTUAL_LOCAL: &str = "ext.virtual.local";
 const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
 const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
+const TBL_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
 
 fn predicate_key(ns: &str) -> (String, String) {
     (ns.to_string(), String::new())
@@ -1208,6 +1209,25 @@ fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
         String::new(),
         augment,
     );
+    for name in ["self", "next", "nextto", "classvariable"] {
+        let helper = if is_object_ns {
+            let helper = format!("::oo::Helpers::{name}");
+            if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
+                Some(helper)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        set_virtual_entry(
+            interp,
+            TBL_HELPER_COMMAND_NAME,
+            ns.to_string(),
+            name.to_string(),
+            helper.as_deref(),
+        );
+    }
 }
 
 fn refresh_virtual_commands(interp: &mut Interp) {
@@ -1229,6 +1249,7 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     let mut qualified_table = std::collections::BTreeMap::new();
     let mut type_fallback_table = std::collections::BTreeMap::new();
     let mut name_augment_table = std::collections::BTreeMap::new();
+    let mut helper_command_table = std::collections::BTreeMap::new();
     for ns in namespaces {
         let (is_object_ns, has_my) = {
             let st = oo!(interp);
@@ -1265,12 +1286,19 @@ fn refresh_virtual_commands(interp: &mut Interp) {
         if is_object_ns {
             let augment = if has_my { "my myclass" } else { "myclass" };
             name_augment_table.insert((ns.clone(), String::new()), augment.to_string());
+            for name in ["self", "next", "nextto", "classvariable"] {
+                let helper = format!("::oo::Helpers::{name}");
+                if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
+                    helper_command_table.insert((ns.clone(), name.to_string()), helper);
+                }
+            }
         }
     }
     interp.register_module_table(TBL_VIRTUAL_LOCAL, local_table);
     interp.register_module_table(TBL_VIRTUAL_QUALIFIED, qualified_table);
     interp.register_module_table(TBL_CMD_TYPE_FALLBACK, type_fallback_table);
     interp.register_module_table(TBL_CMD_NAME_AUGMENT, name_augment_table);
+    interp.register_module_table(TBL_HELPER_COMMAND_NAME, helper_command_table);
 }
 
 fn refresh_namespace_predicates(interp: &mut Interp) {
@@ -1356,17 +1384,6 @@ fn h_fallback_command(interp: &Interp, _cur_ns: &str, cmd_name: &str) -> Option<
     }
     let helper = format!("::oo::Helpers::{}", cmd_name);
     interp.cmd.builtin_contains(&helper).then_some(helper)
-}
-
-fn h_helper_command_name(interp: &Interp, cur_ns: &str, name: &str) -> Option<String> {
-    if name.contains("::")
-        || !matches!(name, "self" | "next" | "nextto" | "classvariable")
-        || !oo!(interp).is_object_ns(cur_ns)
-    {
-        return None;
-    }
-    let helper = format!("::oo::Helpers::{}", name);
-    (interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper)).then_some(helper)
 }
 
 fn h_rename_prepare(interp: &mut Interp, old_name: &str) {
@@ -1579,22 +1596,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             Ok(Value::empty())
         }),
     );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.namespace.helper_command_name".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let cur = args.first().map(Value::as_str).unwrap_or("");
-            let name = args.get(1).map(Value::as_str).unwrap_or("");
-            let out = match h_helper_command_name(interp, cur, name) {
-                Some(helper) => vec![Value::from_int(1), Value::from_str(&helper)],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
-    );
+
     interp.register_dynamic_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {
             name: "ext.namespace.children".to_string(),

@@ -158,6 +158,9 @@ pub fn fallback_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option
     query_virtual_command(interp, SVC_VIRTUAL_FALLBACK, &args)
 }
 pub fn helper_command_name(interp: &mut Interp, cur_ns: &str, name: &str) -> Option<String> {
+    if let Some(helper) = interp.module_table_value(SVC_HELPER_COMMAND_NAME, cur_ns, name) {
+        return Some(helper);
+    }
     if !interp.has_dynamic_service(SVC_HELPER_COMMAND_NAME) {
         return None;
     }

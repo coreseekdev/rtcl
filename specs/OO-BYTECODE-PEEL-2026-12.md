@@ -30,6 +30,24 @@
   `borrow_mut()` 运行时 panic；JIT/wasm 宿主状态使用 `try_borrow*` +
   显式 fallback 或三段式 detached 调用（见 `tools/panic-surface-audit.sh`）。
 
+### 0.1 寄存器文件（x64 / RISC-V / Wasm 类比）
+
+模块调用不是 Tcl 全局变量裸奔，而是一次带寄存器窗口的 VM 调用：
+
+| 类别 | 寄存器 | 含义 |
+|---|---|---|
+| 输入 | `::rtcl_module_args` | 命令词/实参列表（RISC-V `a0..` / x64 `RDI,RSI` 的角色） |
+| 输入 | `::rtcl_module_command` | 当前命令词（首词） |
+| 输入 | `::rtcl_module_ns` | 当前命名空间 |
+| 输入 | `::rtcl_module_frame_depth` | 当前 VM frame 深度（frame push/pop 后的栈指针） |
+| 控制 | `Return(Value)` / `Error(Error)` | 命令终止（对应 `ret` / trap） |
+| 控制 | `EmitByteCode(Rc<ByteCode>)` / `InvokeUnit` | 把后续执行交回同一 VM（类似 `call`/间接跳转） |
+
+调用边界保存并恢复整个寄存器窗口（成功/错误都恢复），模块不能看到宿主
+的旧寄存器；这也让嵌套/重入调用不会串寄存器。frame push/pop 的深度变化
+通过 `frame_depth` 暴露，后续 frame tick/active-method 查询以它和模块自己的
+数据表为准，而不是读取核心内部栈。
+
 ## 1. 问题：为什么现在还不能在字节码层剥掉 OO
 
 TclOO 已经作为独立 crate（`crates/rtcl-oo`）和运行时模块存在，但核心仍被

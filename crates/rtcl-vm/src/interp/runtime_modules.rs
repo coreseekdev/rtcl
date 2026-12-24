@@ -1250,10 +1250,24 @@ impl Interp {
         Some(crate::interp::vm_exec::exec_bytecode(self, &unit))
     }
 
-    /// Execute a module bytecode unit with input registers: the current
-    /// command arguments and namespace.  Modules read them through the
-    /// reserved globals `::rtcl_module_args` / `::rtcl_module_ns`; the
-    /// previous values are restored on success and on error.
+    fn restore_module_registers(&mut self, regs: &[(&'static str, Option<Value>)]) {
+        for (name, previous) in regs {
+            match previous {
+                Some(v) => {
+                    let _ = self.set_var(name, v.clone());
+                }
+                None => {
+                    let _ = self.unset_var(name);
+                }
+            }
+        }
+    }
+
+    /// Execute a module bytecode unit with the input register file:
+    /// `::rtcl_module_args`, `::rtcl_module_ns`, `::rtcl_module_command`,
+    /// and `::rtcl_module_frame_depth`.  The previous register values are
+    /// restored on success and on error (the module sees a saved/restored
+    /// register window, not interpreter globals).
     pub fn eval_module_bytecode_unit_with_args(
         &mut self,
         name: &str,
@@ -1261,41 +1275,31 @@ impl Interp {
         namespace: &str,
     ) -> Option<Result<Value>> {
         let unit = self.runtime_modules.bytecode_unit(name)?;
-        const ARGS_REG: &str = "::rtcl_module_args";
-        const NS_REG: &str = "::rtcl_module_ns";
-        let previous_args = self.get_var(ARGS_REG).ok().cloned();
-        let previous_ns = self.get_var(NS_REG).ok().cloned();
-        if let Err(e) = self.set_var(ARGS_REG, Value::from_list(args)) {
-            return Some(Err(e));
-        }
-        if let Err(e) = self.set_var(NS_REG, Value::from_str(namespace)) {
-            match previous_args {
-                Some(v) => {
-                    let _ = self.set_var(ARGS_REG, v);
-                }
-                None => {
-                    let _ = self.unset_var(ARGS_REG);
-                }
+        const ARGS_REG: &'static str = "::rtcl_module_args";
+        const NS_REG: &'static str = "::rtcl_module_ns";
+        const CMD_REG: &'static str = "::rtcl_module_command";
+        const FRAME_REG: &'static str = "::rtcl_module_frame_depth";
+        let previous = [
+            (ARGS_REG, self.get_var(ARGS_REG).ok().cloned()),
+            (NS_REG, self.get_var(NS_REG).ok().cloned()),
+            (CMD_REG, self.get_var(CMD_REG).ok().cloned()),
+            (FRAME_REG, self.get_var(FRAME_REG).ok().cloned()),
+        ];
+        let command = args.first().map(Value::as_str).unwrap_or("");
+        let values = [
+            (ARGS_REG, Value::from_list(args)),
+            (NS_REG, Value::from_str(namespace)),
+            (CMD_REG, Value::from_str(command)),
+            (FRAME_REG, Value::from_int(self.frames.len() as i64)),
+        ];
+        for (reg, value) in values {
+            if let Err(e) = self.set_var(reg, value) {
+                self.restore_module_registers(&previous);
+                return Some(Err(e));
             }
-            return Some(Err(e));
         }
         let out = crate::interp::vm_exec::exec_bytecode(self, &unit);
-        match previous_args {
-            Some(v) => {
-                let _ = self.set_var(ARGS_REG, v);
-            }
-            None => {
-                let _ = self.unset_var(ARGS_REG);
-            }
-        }
-        match previous_ns {
-            Some(v) => {
-                let _ = self.set_var(NS_REG, v);
-            }
-            None => {
-                let _ = self.unset_var(NS_REG);
-            }
-        }
+        self.restore_module_registers(&previous);
         Some(out)
     }
 

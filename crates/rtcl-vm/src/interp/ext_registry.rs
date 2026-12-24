@@ -119,7 +119,8 @@ mod tests {
     #[test]
     fn module_unit_receives_input_registers() {
         let mut interp = Interp::new();
-        let source = "list $::rtcl_module_ns [lindex $::rtcl_module_args 1]";
+        let source =
+            "list $::rtcl_module_ns [lindex $::rtcl_module_args 1] $::rtcl_module_command $::rtcl_module_frame_depth";
         let mut unit = rtcl_parser::Compiler::compile_script(source).unwrap();
         unit.source = Rc::from(source);
         interp.register_module_bytecode_unit("test.module.args", Rc::new(unit));
@@ -134,8 +135,12 @@ mod tests {
         let words = out.as_list().expect("list result");
         assert_eq!(words[0].as_str(), "::demo");
         assert_eq!(words[1].as_str(), "b");
+        assert_eq!(words[2].as_str(), "a");
+        assert_eq!(words[3].as_str(), "0");
         assert!(interp.get_var("::rtcl_module_args").is_err());
         assert!(interp.get_var("::rtcl_module_ns").is_err());
+        assert!(interp.get_var("::rtcl_module_command").is_err());
+        assert!(interp.get_var("::rtcl_module_frame_depth").is_err());
     }
 
     fn install_demo(interp: &mut Interp) -> std::result::Result<(), String> {

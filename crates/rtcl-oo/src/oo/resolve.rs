@@ -132,10 +132,8 @@ pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
     let bare = canonical.trim_start_matches(':');
     interp.cmd.entries.contains_key(canonical)
         || interp.aliases.contains_key(canonical)
-        || oo!(interp).resolve_virtual_my_owner(canonical).is_some()
-        || oo!(interp)
-            .resolve_virtual_myclass_owner(canonical)
-            .is_some()
+        || resolve_virtual_my_owner(interp, canonical).is_some()
+        || resolve_virtual_myclass_owner(interp, canonical).is_some()
         || (!bare.contains("::")
             && bare != canonical
             && (interp.cmd.builtin_contains(bare) || interp.cmd.proc_contains(bare)))

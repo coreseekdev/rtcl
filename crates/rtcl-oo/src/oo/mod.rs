@@ -105,6 +105,87 @@ pub(super) fn linked_cmds_owners(interp: &Interp) -> Vec<String> {
         .map(|((owner, _), _)| owner)
         .collect()
 }
+const TBL_NS_OWNER: &str = "ext.oo.ns_owner";
+fn ns_owner_key(ns: &str) -> (String, String) {
+    (ns.to_string(), String::new())
+}
+pub(super) fn ns_owner(interp: &Interp, ns: &str) -> Option<String> {
+    {
+        let st = oo!(interp);
+        if let Some(id) = st.lookup_name(ns) {
+            if st.objects.get(&id).is_some_and(|o| o.ns == id) {
+                return Some(st.name_of(id).to_string());
+            }
+        }
+    }
+    interp.module_table_value(TBL_NS_OWNER, ns, "")
+}
+fn ns_owner_set(interp: &mut Interp, ns: &str, owner: &str) {
+    interp.module_table_insert(TBL_NS_OWNER, ns_owner_key(ns), owner.to_string());
+}
+fn ns_owner_remove(interp: &mut Interp, ns: &str) {
+    interp.module_table_remove(TBL_NS_OWNER, &ns_owner_key(ns));
+}
+fn ns_owner_namespaces(interp: &Interp) -> Vec<String> {
+    interp
+        .module_table_entries(TBL_NS_OWNER)
+        .into_iter()
+        .map(|((ns, _), _)| ns)
+        .collect()
+}
+pub(super) fn oo_is_object_ns(interp: &Interp, ns: &str) -> bool {
+    ns_owner(interp, ns).is_some()
+}
+pub(super) fn oo_ns_has_delegate_child(interp: &Interp, ns: &str) -> bool {
+    let Some(owner) = ns_owner(interp, ns) else {
+        return false;
+    };
+    oo!(interp)
+        .class_of(&owner)
+        .is_some_and(|c| c.delegate.is_some())
+}
+pub(super) fn oo_is_delegate_parent_ns(interp: &Interp, ns: &str) -> bool {
+    ns.strip_suffix(":: oo ")
+        .is_some_and(|p| oo_ns_has_delegate_child(interp, p))
+}
+pub(super) fn oo_has_virtual_my(interp: &Interp, ns: &str) -> bool {
+    if !oo_is_object_ns(interp, ns) {
+        return false;
+    }
+    let st = oo!(interp);
+    st.lookup_name(ns)
+        .map_or(true, |id| !st.my_detached.contains_key(&id))
+}
+fn resolve_virtual_owner(
+    interp: &Interp,
+    qualified_cmd: &str,
+    suffix: &str,
+    myclass: bool,
+) -> Option<String> {
+    let ns = qualified_cmd.strip_suffix(suffix)?;
+    {
+        let st = oo!(interp);
+        if st.lookup_name(ns).is_some_and(|id| {
+            if myclass {
+                st.myclass_detached.contains_key(&id)
+            } else {
+                st.my_detached.contains_key(&id)
+            }
+        }) {
+            return None;
+        }
+    }
+    ns_owner(interp, ns)
+}
+pub(super) fn resolve_virtual_my_owner(interp: &Interp, qualified_cmd: &str) -> Option<String> {
+    resolve_virtual_owner(interp, qualified_cmd, "::my", false)
+}
+pub(super) fn resolve_virtual_myclass_owner(
+    interp: &Interp,
+    qualified_cmd: &str,
+) -> Option<String> {
+    resolve_virtual_owner(interp, qualified_cmd, "::myclass", true)
+}
 #[inline]
 pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) {
     interp.module_table_insert(TBL_SLOT_WORDS, linked_key(key), word.to_string());
@@ -363,7 +444,7 @@ fn register_boot_class(
     oo_mut!(interp).obj_insert(key, OoObject::new_class(ns, base + offset, class, part));
     oo_mut!(interp).creation_order.push(kid);
 
-    oo_mut!(interp).ns_to_owner.insert(ns, kid);
+    ns_owner_set(interp, &ns_str, key);
 }
 
 const DEFINE_WORDS: &str = "classmethod constructor definitionnamespace deletemethod destructor export forward initialise initialize method private renamemethod self unexport filter mixin superclass variable";
@@ -493,7 +574,7 @@ pub(crate) fn init(interp: &mut Interp) {
         }
         obj.extra_mut().methods = methods;
         oo_mut!(interp).obj_insert(key, obj);
-        oo_mut!(interp).ns_to_owner.insert(nid, kid);
+        ns_owner_set(interp, &ns_str, key);
         oo_mut!(interp).creation_order.push(kid);
 
         map_slot_word(interp, key, word);
@@ -1332,14 +1413,11 @@ fn set_namespace_predicate(interp: &mut Interp, table: &str, ns: &str, present: 
 }
 
 fn sync_namespace_predicates(interp: &mut Interp, ns: &str) {
-    let (is_virtual, has_delegate_child, is_delegate_parent) = {
-        let st = oo!(interp);
-        (
-            st.is_object_ns(ns),
-            st.ns_has_delegate_child(ns),
-            st.is_delegate_parent_ns(ns),
-        )
-    };
+    let (is_virtual, has_delegate_child, is_delegate_parent) = (
+        oo_is_object_ns(interp, ns),
+        oo_ns_has_delegate_child(interp, ns),
+        oo_is_delegate_parent_ns(interp, ns),
+    );
     set_namespace_predicate(interp, TBL_NS_VIRTUAL, ns, is_virtual);
     set_namespace_predicate(interp, TBL_NS_ALIAS_PARENT, ns, is_delegate_parent);
     let derived = format!("{ns}:: oo ");
@@ -1375,7 +1453,7 @@ fn oo_children_list(interp: &Interp) -> String {
 }
 
 fn sync_namespace_children(interp: &mut Interp, ns: &str) {
-    let has_delegate_child = oo!(interp).ns_has_delegate_child(ns);
+    let has_delegate_child = oo_ns_has_delegate_child(interp, ns);
     let oo_children = ns.starts_with("::oo::").then(|| oo_children_list(interp));
     if let Some(children) = oo_children {
         interp.module_table_insert(
@@ -1410,10 +1488,7 @@ fn set_virtual_entry(
 }
 
 fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
-    let (is_object_ns, has_my) = {
-        let st = oo!(interp);
-        (st.is_object_ns(ns), st.has_virtual_my(ns))
-    };
+    let (is_object_ns, has_my) = (oo_is_object_ns(interp, ns), oo_has_virtual_my(interp, ns));
     let local = [
         ("my", has_my.then_some("oo.my")),
         ("myclass", is_object_ns.then_some("oo.myclass")),
@@ -1691,30 +1766,22 @@ fn sync_next_frame_active(interp: &mut Interp) {
 }
 
 fn refresh_virtual_commands(interp: &mut Interp) {
-    let namespaces: Vec<String> = {
+    let mut namespaces: std::collections::BTreeSet<String> = {
         let st = oo!(interp);
-        let mut ids = std::collections::BTreeSet::new();
-        for obj in st.objects.values() {
-            ids.insert(obj.ns);
-        }
-        ids.extend(st.ns_to_owner.keys().copied());
-        ids.into_iter()
-            .filter_map(|id| {
-                let sym = perf_guard::SymId::from_u32(id)?;
-                Some(st.interner.get(sym).to_string())
-            })
+        st.objects
+            .values()
+            .map(|obj| st.name_of(obj.ns).to_string())
             .collect()
     };
+    namespaces.extend(ns_owner_namespaces(interp));
+    let namespaces: Vec<String> = namespaces.into_iter().collect();
     let mut local_table = std::collections::BTreeMap::new();
     let mut qualified_table = std::collections::BTreeMap::new();
     let mut type_fallback_table = std::collections::BTreeMap::new();
     let mut name_augment_table = std::collections::BTreeMap::new();
     let mut helper_command_table = std::collections::BTreeMap::new();
     for ns in namespaces {
-        let (is_object_ns, has_my) = {
-            let st = oo!(interp);
-            (st.is_object_ns(&ns), st.has_virtual_my(&ns))
-        };
+        let (is_object_ns, has_my) = (oo_is_object_ns(interp, &ns), oo_has_virtual_my(interp, &ns));
         let local = [
             ("my", has_my.then_some("oo.my")),
             ("myclass", is_object_ns.then_some("oo.myclass")),
@@ -1782,26 +1849,23 @@ fn set_suspended_busy_table(interp: &mut Interp, busy: bool) {
 }
 
 fn refresh_namespace_predicates(interp: &mut Interp) {
-    let rows: Vec<(String, bool, bool, bool)> = {
+    let mut namespaces: std::collections::BTreeSet<String> = {
         let st = oo!(interp);
-        let mut ids = std::collections::BTreeSet::new();
-        for obj in st.objects.values() {
-            ids.insert(obj.ns);
-        }
-        ids.extend(st.ns_to_owner.keys().copied());
-        ids.into_iter()
-            .filter_map(|id| {
-                let sym = perf_guard::SymId::from_u32(id)?;
-                let ns = st.interner.get(sym).to_string();
-                Some((
-                    ns.clone(),
-                    st.is_object_ns(&ns),
-                    st.ns_has_delegate_child(&ns),
-                    st.is_delegate_parent_ns(&ns),
-                ))
-            })
+        st.objects
+            .values()
+            .map(|obj| st.name_of(obj.ns).to_string())
             .collect()
     };
+    namespaces.extend(ns_owner_namespaces(interp));
+    let rows: Vec<(String, bool, bool, bool)> = namespaces
+        .into_iter()
+        .map(|ns| {
+            let is_virtual = oo_is_object_ns(interp, &ns);
+            let has_child = oo_ns_has_delegate_child(interp, &ns);
+            let is_parent = oo_is_delegate_parent_ns(interp, &ns);
+            (ns, is_virtual, has_child, is_parent)
+        })
+        .collect();
     let mut virtual_table = std::collections::BTreeMap::new();
     let mut parent_table = std::collections::BTreeMap::new();
     let mut children_table = std::collections::BTreeMap::new();
@@ -2146,6 +2210,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         TBL_MY_COMMANDS,
         TBL_MYCLASS_COMMANDS,
         TBL_LINKED_CMDS,
+        TBL_NS_OWNER,
     ] {
         interp.register_module_table(table, std::collections::BTreeMap::new());
     }

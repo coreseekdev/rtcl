@@ -123,13 +123,11 @@ pub(super) fn run_define_script(
 }
 #[inline]
 fn current_key_of_ns(interp: &Interp, ns_id: u32) -> Option<String> {
-    if let Some(&owner) = oo!(interp).ns_to_owner.get(&ns_id) {
-        return Some(oo!(interp).name_of(owner).to_string());
+    let ns = oo!(interp).name_of(ns_id).to_string();
+    if let Some(owner) = ns_owner(interp, &ns) {
+        return Some(owner);
     }
-    oo!(interp)
-        .objects
-        .contains_key(&ns_id)
-        .then(|| oo!(interp).name_of(ns_id).to_string())
+    oo!(interp).objects.contains_key(&ns_id).then(|| ns)
 }
 
 #[inline]

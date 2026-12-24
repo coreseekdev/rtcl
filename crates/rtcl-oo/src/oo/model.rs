@@ -643,7 +643,6 @@ pub(crate) struct OoState {
     pub has_any_class_filter: std::cell::Cell<bool>,
     pub filter_handling: std::cell::Cell<bool>,
     pub has_renamed_my: std::cell::Cell<bool>,
-    pub ns_to_owner: FxMapK<u32, u32>,
     pub my_detached: FxMapK<u32, ()>,
     pub myclass_detached: FxMapK<u32, ()>,
     pub caches: OoCaches,
@@ -680,32 +679,6 @@ impl OoState {
         self.objects.insert(id, v)
     }
 
-    #[inline]
-    pub(crate) fn ns_owner(&self, ns: &str) -> Option<&str> {
-        self.lookup_name(ns).and_then(|id| {
-            if self.objects.get(&id).is_some_and(|o| o.ns == id) {
-                Some(self.name_of(id))
-            } else {
-                self.ns_to_owner.get(&id).map(|&v| self.name_of(v))
-            }
-        })
-    }
-    #[inline]
-    fn resolve_virtual_owner(
-        &self,
-        qualified_cmd: &str,
-        suffix: &str,
-        detached: &FxMapK<u32, ()>,
-    ) -> Option<&str> {
-        qualified_cmd
-            .strip_suffix(suffix)
-            .filter(|ns| {
-                !self
-                    .lookup_name(ns)
-                    .is_some_and(|id| detached.contains_key(&id))
-            })
-            .and_then(|ns| self.ns_owner(ns))
-    }
     #[inline]
     pub(crate) fn cur_obj_id(&self) -> usize {
         self.ns_counter.get()
@@ -753,36 +726,6 @@ impl OoState {
     pub(crate) fn intern_name(&mut self, s: &str) -> u32 {
         self.interner.intern(s).as_u32()
     }
-    #[inline]
-    pub(crate) fn is_object_ns(&self, ns: &str) -> bool {
-        self.ns_owner(ns).is_some()
-    }
-    #[inline]
-    pub(crate) fn ns_has_delegate_child(&self, ns: &str) -> bool {
-        self.ns_owner(ns)
-            .and_then(|o| self.class_of(o))
-            .is_some_and(|c| c.delegate.is_some())
-    }
-    #[inline]
-    pub(crate) fn is_delegate_parent_ns(&self, ns: &str) -> bool {
-        ns.strip_suffix(":: oo ")
-            .is_some_and(|p| self.ns_has_delegate_child(p))
-    }
-    #[inline]
-    pub(crate) fn has_virtual_my(&self, ns: &str) -> bool {
-        self.is_object_ns(ns)
-            && self
-                .lookup_name(ns)
-                .map_or(true, |id| !self.my_detached.contains_key(&id))
-    }
-    #[inline]
-    pub(crate) fn resolve_virtual_my_owner(&self, qualified_cmd: &str) -> Option<&str> {
-        self.resolve_virtual_owner(qualified_cmd, "::my", &self.my_detached)
-    }
-    #[inline]
-    pub(crate) fn resolve_virtual_myclass_owner(&self, qualified_cmd: &str) -> Option<&str> {
-        self.resolve_virtual_owner(qualified_cmd, "::myclass", &self.myclass_detached)
-    }
 }
 
 #[inline]
@@ -803,13 +746,9 @@ fn materialize_virtual(
 ) {
     let resolve = |interp: &Interp, cmd: &str| -> Option<String> {
         if myclass {
-            oo!(interp)
-                .resolve_virtual_myclass_owner(cmd)
-                .map(str::to_string)
+            resolve_virtual_myclass_owner(interp, cmd)
         } else {
-            oo!(interp)
-                .resolve_virtual_my_owner(cmd)
-                .map(str::to_string)
+            resolve_virtual_my_owner(interp, cmd)
         }
     };
     let cand = if old_name.starts_with("::") {

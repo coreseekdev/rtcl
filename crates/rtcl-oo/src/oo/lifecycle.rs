@@ -62,9 +62,9 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     oo_mut!(interp).caches.on_detach(kid, was_class);
     interp.cmd.object_remove(key);
     interp.note_delete_command(key);
+    ns_owner_remove(interp, ns);
     let nid = oo!(interp).lookup_name(ns);
     if let Some(nid) = nid {
-        oo_mut!(interp).ns_to_owner.remove(&nid);
         oo_mut!(interp).my_detached.remove(&nid);
         oo_mut!(interp).myclass_detached.remove(&nid);
     }
@@ -117,9 +117,9 @@ pub(super) fn purge_ns_storage(interp: &mut Interp, ns: &str, keep_ns: bool) {
     let var_prefix = format!("{}::", ns.trim_start_matches(':'));
     interp.materialize_frame_links(&var_prefix);
     if !keep_ns {
+        ns_owner_remove(interp, ns);
         let nid = oo!(interp).lookup_name(ns);
         if let Some(nid) = nid {
-            oo_mut!(interp).ns_to_owner.remove(&nid);
             oo_mut!(interp).my_detached.remove(&nid);
             oo_mut!(interp).myclass_detached.remove(&nid);
         }
@@ -145,9 +145,7 @@ pub(super) fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_g
     }
     super::register_object_emitter(interp, key);
     if key != ns {
-        let nid = oo_mut!(interp).intern_name(ns);
-        let kid = oo_mut!(interp).intern_name(key);
-        oo_mut!(interp).ns_to_owner.insert(nid, kid);
+        ns_owner_set(interp, ns, key);
     }
     if !ns.starts_with("::oo::Obj") {
         interp.ensure_ns_path(ns);
@@ -1049,16 +1047,14 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     if let Some(o) = removed_obj {
         let is_class = o.is_class();
         let ns_id = o.ns;
+        let ns_str = oo!(interp).name_of(ns_id).to_string();
         let old_id = oo_mut!(interp).intern_name(oo_old.as_str());
         let new_id = oo_mut!(interp).intern_name(oo_new.as_str());
-        let ns_matches_new = {
-            let st = oo!(interp);
-            oo_new.as_str() == st.name_of(ns_id)
-        };
+        let ns_matches_new = oo_new.as_str() == ns_str.as_str();
         if !is_class && ns_matches_new {
-            oo_mut!(interp).ns_to_owner.remove(&ns_id);
+            ns_owner_remove(interp, &ns_str);
         } else {
-            oo_mut!(interp).ns_to_owner.insert(ns_id, new_id);
+            ns_owner_set(interp, &ns_str, oo_new.as_str());
         }
         oo_mut!(interp).obj_insert(oo_new.as_str(), o);
         for ent in oo_mut!(interp).objects.values_mut() {

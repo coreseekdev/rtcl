@@ -66,6 +66,7 @@ pub(super) fn run_define_script(
     let define_body_depth = interp.frames.len();
     oo_mut!(interp).define_frame_depths.push(define_body_depth);
     sync_define_body_active(interp);
+    sync_frame_metadata(interp, false);
     let prev = interp.current_namespace;
     enter_namespace(interp, &ns_name);
     let ns_fid = interp.alloc_frame_id();
@@ -99,8 +100,9 @@ pub(super) fn run_define_script(
     interp.current_namespace = prev;
     interp.finish_deferred_ns_deletes();
     oo_mut!(interp).define_frame_depths.pop();
-    sync_define_body_active(interp);
     oo_mut!(interp).define_stack.pop();
+    sync_define_body_active(interp);
+    sync_frame_metadata(interp, false);
     oo_mut!(interp).define_deleted.pop();
     if let Err(e) = &r {
         if interp.err_is_error(e) {
@@ -259,6 +261,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
         .define_frame_depths
         .push(interp.frames.len());
     sync_define_body_active(interp);
+    sync_frame_metadata(interp, false);
     oo_mut!(interp).define_deleted.push(Default::default());
     let level0 = Value::from_list(&args[2..]).as_str().to_string();
     let saved_unknown = interp.ns.ns_unknown.get(&ns_name).cloned();
@@ -274,14 +277,15 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     }
     oo_mut!(interp).define_deleted.pop();
     oo_mut!(interp).define_frame_depths.pop();
+    oo_mut!(interp).define_stack.pop();
     sync_define_body_active(interp);
+    sync_frame_metadata(interp, false);
     if let Some(saved) = saved_srcs {
         interp.cur_cmd_word_srcs = saved;
     }
     oo_mut!(interp).define_caller_ns = prev_caller;
     interp.current_namespace = prev;
     set_define_cmd_prefix(interp, prev_prefix);
-    oo_mut!(interp).define_stack.pop();
     r
 }
 pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -1060,19 +1064,23 @@ fn arm_self(interp: &mut Interp, target: DefineTarget, rest: &[Value]) -> Result
         let r = run_define_script(interp, obj_target, &rest[0], "class object", 1, 2, None);
         set_define_cmd_prefix(interp, prev_prefix);
         oo_mut!(interp).define_stack.push(outer_target);
+        sync_frame_metadata(interp, false);
         return r;
     }
     let Some(ns_name) = resolve_defns_ns(interp, &cname, false) else {
         oo_mut!(interp).define_stack.push(outer_target);
+        sync_frame_metadata(interp, false);
         oo_bail!(interp; ec::TCL_OO_MONKEY_BUSINESS; "no definition namespace available");
     };
     oo_mut!(interp).define_stack.push(obj_target);
+    sync_frame_metadata(interp, false);
     let prev = enter_namespace(interp, &ns_name);
     let r = interp.dispatch_values(rest);
     interp.current_namespace = prev;
     oo_mut!(interp).define_stack.pop();
     set_define_cmd_prefix(interp, prev_prefix);
     oo_mut!(interp).define_stack.push(outer_target);
+    sync_frame_metadata(interp, false);
     r
 }
 

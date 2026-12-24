@@ -302,35 +302,52 @@ pub fn command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
         .map(|_| ())
 }
 
-const SVC_FRAME_METADATA: &str = "ext.frame.metadata";
+const TBL_FRAME_METADATA: &str = "ext.frame.metadata";
 const SVC_ERROR_FRAME_LABEL: &str = "ext.error.frame_label";
 const SVC_DEFINE_BODY_ACTIVE: &str = "ext.define.body_active";
 const SVC_SUSPENDED_BUSY: &str = "ext.coro.suspended_busy";
 
+fn decode_frame_metadata(raw: &str) -> Option<(String, &'static str, String)> {
+    let (len_part, rest) = raw.split_once(':')?;
+    let method_len: usize = len_part.parse().ok()?;
+    let method = rest.get(..method_len)?;
+    let rest = rest.get(method_len..)?.strip_prefix(':')?;
+    let (kind, owner) = rest.split_once(':')?;
+    let kind = match kind {
+        "class" => "class",
+        "object" => "object",
+        _ => return None,
+    };
+    Some((method.to_string(), kind, owner.to_string()))
+}
+
 pub fn frame_metadata(
-    interp: &mut Interp,
+    interp: &Interp,
     frame_idx: Option<usize>,
 ) -> Option<(String, &'static str, String)> {
-    if !interp.has_dynamic_service(SVC_FRAME_METADATA) {
-        return None;
+    match frame_idx {
+        None => {
+            let depth: usize = interp
+                .module_table_value(TBL_FRAME_METADATA, "top", "")?
+                .parse()
+                .ok()?;
+            if depth + 1 != interp.frames.len() {
+                return None;
+            }
+            if interp
+                .module_table_value(TBL_FRAME_METADATA, "define", "")
+                .is_some()
+            {
+                return None;
+            }
+            let raw = interp.module_table_value(TBL_FRAME_METADATA, &depth.to_string(), "meta")?;
+            decode_frame_metadata(&raw)
+        }
+        Some(idx) => {
+            let raw = interp.module_table_value(TBL_FRAME_METADATA, &idx.to_string(), "meta")?;
+            decode_frame_metadata(&raw)
+        }
     }
-    let args = match frame_idx {
-        Some(idx) => vec![Value::from_int(1), Value::from_int(idx as i64)],
-        None => vec![Value::from_int(0)],
-    };
-    let v = interp
-        .call_dynamic_service(SVC_FRAME_METADATA, &args)
-        .ok()?;
-    let elems = v.as_list()?;
-    if elems.first().and_then(|x| x.as_int()) != Some(1) {
-        return None;
-    }
-    let method = elems.get(1)?.as_str().to_string();
-    let kind = match elems.get(2)?.as_str() {
-        "class" => "class",
-        _ => "object",
-    };
-    Some((method, kind, elems.get(3)?.as_str().to_string()))
 }
 pub fn error_frame_label(interp: &mut Interp) -> Option<String> {
     if let Some(depth) = interp.frames.len().checked_sub(1) {

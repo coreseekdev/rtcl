@@ -173,7 +173,7 @@ pub(crate) use info::cmd_info_entry;
 pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use model::{
     cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, materialize_virtual_myclass,
-    oo_ctx_resume, oo_ctx_suspend, oo_frame_keys, oo_frame_keys_at, ActiveMethod, OoState,
+    oo_ctx_resume, oo_ctx_suspend, ActiveMethod, OoState,
 };
 pub(crate) use resolve::method_context_live;
 
@@ -1125,6 +1125,52 @@ mod tests {
             .to_string()
             .contains("class"));
     }
+
+    #[test]
+    fn frame_metadata_is_projected_for_oo_methods() {
+        let mut interp = new_interp();
+        assert_eq!(
+            interp
+                .eval(
+                    "oo::class create C {
+                        method m {} {
+                            list [dict get [info frame 0] method] [dict get [info frame 0] class]
+                        }
+                    }
+                    [C new] m"
+                )
+                .unwrap()
+                .as_str(),
+            "m ::C"
+        );
+        assert_eq!(
+            interp
+                .eval(
+                    "proc helper {} { dict get [info frame 2] method }
+                    oo::class create D {
+                        method m {} { helper }
+                    }
+                    [D new] m"
+                )
+                .unwrap()
+                .as_str(),
+            "m"
+        );
+        assert_eq!(
+            interp
+                .eval(
+                    "oo::class create E {
+                        method m {} {
+                            oo::define C { dict exists [info frame 0] method }
+                        }
+                    }
+                    [E new] m"
+                )
+                .unwrap()
+                .as_str(),
+            "0"
+        );
+    }
 }
 // ── 通用扩展点钩子实现（模块装载时由 install 注册）────────────────────
 
@@ -1133,6 +1179,7 @@ const TBL_NS_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
 const TBL_VIRTUAL_LOCAL: &str = "ext.virtual.local";
 const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
 const TBL_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
+const TBL_FRAME_METADATA: &str = "ext.frame.metadata";
 const TBL_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
 const TBL_SUSPENDED_BUSY: &str = "ext.coro.suspended_busy";
 const TBL_DEFINE_BODY_ACTIVE: &str = "ext.define.body_active";
@@ -1364,6 +1411,9 @@ fn sync_frame_label(interp: &mut Interp) {
     let old = oo!(interp).frame_label_depth.get();
     if let Some(old) = old {
         interp.module_table_remove(TBL_ERROR_FRAME_LABEL, &(old.to_string(), String::new()));
+        if old != depth.unwrap_or(usize::MAX) {
+            interp.module_table_remove(TBL_FRAME_METADATA, &("top".to_string(), String::new()));
+        }
     }
     oo!(interp).frame_label_depth.set(depth);
     if let (Some(depth), Some(active)) = (depth, top) {
@@ -1374,6 +1424,94 @@ fn sync_frame_label(interp: &mut Interp) {
                 tag,
             );
         }
+        if old != Some(depth) {
+            interp.module_table_insert(
+                TBL_FRAME_METADATA,
+                ("top".to_string(), String::new()),
+                depth.to_string(),
+            );
+        }
+    } else if old.is_some() {
+        interp.module_table_remove(TBL_FRAME_METADATA, &("top".to_string(), String::new()));
+    }
+    sync_frame_metadata(interp, false);
+}
+
+fn encode_frame_meta((method, kind, owner): &(String, &'static str, String)) -> String {
+    format!("{}:{}:{}:{}", method.len(), method, kind, owner)
+}
+
+fn set_frame_meta(interp: &mut Interp, depth: usize, meta: Option<(String, &'static str, String)>) {
+    let key = (depth.to_string(), "meta".to_string());
+    match meta {
+        Some(meta) => interp.module_table_insert(TBL_FRAME_METADATA, key, encode_frame_meta(&meta)),
+        None => interp.module_table_remove(TBL_FRAME_METADATA, &key),
+    }
+}
+
+fn frame_active_meta(
+    interp: &Interp,
+    index: usize,
+) -> (usize, Option<(String, &'static str, String)>) {
+    let st = oo!(interp);
+    let active = &st.active[index];
+    (active.frame_depth, frame_keys_for(interp, active))
+}
+
+fn sync_frame_metadata(interp: &mut Interp, force_full: bool) {
+    let new_len = oo!(interp).active.len();
+    let old_len = oo!(interp).frame_meta_depths.len();
+    let prefix_ok = !force_full && {
+        let st = oo!(interp);
+        (0..new_len.min(old_len)).all(|i| st.frame_meta_depths[i] == st.active[i].frame_depth)
+    };
+    if !prefix_ok {
+        let old_depths = std::mem::take(&mut oo_mut!(interp).frame_meta_depths);
+        for depth in old_depths {
+            set_frame_meta(interp, depth, None);
+        }
+        for i in 0..new_len {
+            let (depth, meta) = frame_active_meta(interp, i);
+            oo_mut!(interp).frame_meta_depths.push(depth);
+            set_frame_meta(interp, depth, meta);
+        }
+    } else if new_len > old_len {
+        for i in old_len..new_len {
+            let (depth, meta) = frame_active_meta(interp, i);
+            oo_mut!(interp).frame_meta_depths.push(depth);
+            set_frame_meta(interp, depth, meta);
+        }
+    } else if new_len < old_len {
+        let removed = oo_mut!(interp).frame_meta_depths.split_off(new_len);
+        let mut seen = Vec::new();
+        for depth in removed {
+            if seen.contains(&depth) {
+                continue;
+            }
+            seen.push(depth);
+            let mut found = None;
+            {
+                let st = oo!(interp);
+                for i in (0..st.active.len()).rev() {
+                    if st.active[i].frame_depth == depth {
+                        found = Some(i);
+                        break;
+                    }
+                }
+            }
+            let meta = found.and_then(|i| frame_active_meta(interp, i).1);
+            set_frame_meta(interp, depth, meta);
+        }
+    }
+    let define_active = !oo!(interp).define_stack.is_empty();
+    let define_key = ("define".to_string(), String::new());
+    let has_define = interp
+        .module_table_value(TBL_FRAME_METADATA, "define", "")
+        .is_some();
+    if define_active && !has_define {
+        interp.module_table_insert(TBL_FRAME_METADATA, define_key, "1".to_string());
+    } else if !define_active && has_define {
+        interp.module_table_remove(TBL_FRAME_METADATA, &define_key);
     }
 }
 
@@ -1393,6 +1531,15 @@ fn sync_define_body_active(interp: &mut Interp) {
             (depth.to_string(), String::new()),
             "1".to_string(),
         );
+    }
+}
+
+fn sync_active_tables(interp: &mut Interp, force_meta: bool) {
+    sync_fallback_commands(interp);
+    sync_next_frame_active(interp);
+    sync_frame_label(interp);
+    if force_meta {
+        sync_frame_metadata(interp, true);
     }
 }
 
@@ -1485,6 +1632,7 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     interp.register_module_table(TBL_CMD_NAME_AUGMENT, name_augment_table);
     interp.register_module_table(TBL_HELPER_COMMAND_NAME, helper_command_table);
     interp.register_module_table(TBL_VIRTUAL_FALLBACK, std::collections::BTreeMap::new());
+    interp.register_module_table(TBL_FRAME_METADATA, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_NEXT_FRAME_ACTIVE, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_SUSPENDED_BUSY, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_DEFINE_BODY_ACTIVE, std::collections::BTreeMap::new());
@@ -1633,15 +1781,6 @@ fn h_command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
     }
     Ok(())
 }
-fn h_frame_metadata(
-    interp: &Interp,
-    frame_idx: Option<usize>,
-) -> Option<(String, &'static str, String)> {
-    match frame_idx {
-        None => oo_frame_keys(interp),
-        Some(idx) => oo_frame_keys_at(interp, idx),
-    }
-}
 fn h_bytecode_resolve_type(interp: &mut Interp, typed: &str, on_object: bool) -> Result<String> {
     if on_object {
         bytecode_lookup_object(interp, typed)
@@ -1778,6 +1917,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         },
         std::rc::Rc::new(|interp, _args| {
             let state = std::mem::take(&mut oo_mut!(interp).active);
+            sync_active_tables(interp, false);
             let token = coro_store(interp, state);
             Ok(Value::from_list(&[
                 Value::from_int(1),
@@ -1795,6 +1935,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             let token = args.first().map(Value::as_str).unwrap_or("");
             if let Some(state) = coro_take_state(interp, token) {
                 oo_mut!(interp).active = state;
+                sync_active_tables(interp, true);
             }
             Ok(Value::empty())
         }),
@@ -1808,6 +1949,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         std::rc::Rc::new(|interp, args| {
             let base = args.first().and_then(Value::as_int).unwrap_or(0).max(0) as usize;
             let state = oo_ctx_suspend(interp, base);
+            sync_active_tables(interp, false);
             let token = coro_store(interp, state);
             Ok(Value::from_list(&[
                 Value::from_int(1),
@@ -1826,6 +1968,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             let token = args.get(1).map(Value::as_str).unwrap_or("");
             if let Some(state) = coro_take_state(interp, token) {
                 oo_ctx_resume(interp, base, state);
+                sync_active_tables(interp, false);
             }
             Ok(Value::empty())
         }),
@@ -1945,27 +2088,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         std::rc::Rc::new(|interp, args| {
             let q = args.first().map(Value::as_str).unwrap_or("");
             h_command_replaced(interp, q).map(|_| Value::empty())
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.frame.metadata".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let want = args.first().and_then(|v| v.as_int()) == Some(1);
-            let idx = args.get(1).and_then(|v| v.as_int()).map(|i| i as usize);
-            let out = match h_frame_metadata(interp, if want { idx } else { None }) {
-                Some((method, kind, owner)) => vec![
-                    Value::from_int(1),
-                    Value::from_str(&method),
-                    Value::from_str(kind),
-                    Value::from_str(&owner),
-                ],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
         }),
     );
     interp.register_dynamic_service(

@@ -230,7 +230,10 @@ pub(crate) fn method_exit_tag_for(interp: &Interp, a: &ActiveMethod) -> Option<S
 }
 
 #[inline]
-fn frame_keys_for(interp: &Interp, a: &ActiveMethod) -> Option<(String, &'static str, String)> {
+pub(crate) fn frame_keys_for(
+    interp: &Interp,
+    a: &ActiveMethod,
+) -> Option<(String, &'static str, String)> {
     match a.chain.get(a.index)?.owner {
         Owner::Class(cid) => Some((
             oo!(interp).name_of(a.method).to_string(),
@@ -244,39 +247,6 @@ fn frame_keys_for(interp: &Interp, a: &ActiveMethod) -> Option<(String, &'static
         )),
     }
 }
-#[inline]
-pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, String)> {
-    let st = oo!(interp);
-    if !st.define_stack.is_empty() {
-        return None;
-    }
-    let a = st.active.last()?;
-    if a.frame_depth + 1 != interp.frames.len() {
-        return None;
-    }
-    frame_keys_for(interp, a)
-}
-#[inline]
-pub(crate) fn oo_frame_keys_at(
-    interp: &Interp,
-    frames_idx: usize,
-) -> Option<(String, &'static str, String)> {
-    let st = oo!(interp);
-    let a = st
-        .active
-        .iter()
-        .rev()
-        .find(|a| a.frame_depth == frames_idx)?;
-    frame_keys_for(interp, a)
-}
-#[inline]
-pub(crate) fn oo_method_frame(interp: &Interp) -> bool {
-    let st = oo!(interp);
-    st.active
-        .last()
-        .is_some_and(|a| a.frame_depth + 1 == interp.frames.len())
-}
-
 /// 摘出 `frames_base` 之上的全部活跃方法语境（挂起边界）。返回底→顶序 的条目，frame_depth 已平移到记录坐标（0 = 记录帧链底）。
 pub(crate) fn oo_ctx_suspend(interp: &mut Interp, frames_base: usize) -> Vec<ActiveMethod> {
     let idx = oo!(interp)
@@ -675,6 +645,7 @@ pub(crate) struct OoState {
     pub next_active_depth: std::cell::Cell<Option<usize>>,
     pub define_active_depth: std::cell::Cell<Option<usize>>,
     pub frame_label_depth: std::cell::Cell<Option<usize>>,
+    pub frame_meta_depths: Vec<usize>,
     pub has_any_class_filter: bool,
     pub filter_handling: bool,
     pub has_renamed_my: bool,

@@ -1108,6 +1108,7 @@ const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
 const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
 const TBL_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
+const TBL_NS_CHILDREN: &str = "ext.namespace.children";
 
 fn predicate_key(ns: &str) -> (String, String) {
     (ns.to_string(), String::new())
@@ -1137,6 +1138,40 @@ fn sync_namespace_predicates(interp: &mut Interp, ns: &str) {
     let derived = format!("{ns}:: oo ");
     set_namespace_predicate(interp, TBL_NS_ALIAS_PARENT, &derived, has_delegate_child);
     sync_virtual_commands(interp, ns);
+    sync_namespace_children(interp, ns);
+}
+
+fn sync_namespace_children(interp: &mut Interp, ns: &str) {
+    let (has_delegate_child, oo_children) = {
+        let st = oo!(interp);
+        let has_delegate_child = st.ns_has_delegate_child(ns);
+        let oo_children = ns.starts_with("::oo::").then(|| {
+            let words: Vec<Value> = st
+                .oo_ns_table
+                .iteration_order_keys()
+                .into_iter()
+                .map(Value::from_str)
+                .collect();
+            Value::from_list(&words).as_str().to_string()
+        });
+        (has_delegate_child, oo_children)
+    };
+    if let Some(children) = oo_children {
+        interp.module_table_insert(
+            TBL_NS_CHILDREN,
+            ("::oo".to_string(), String::new()),
+            children,
+        );
+    }
+    let key = (ns.to_string(), "extra".to_string());
+    if has_delegate_child {
+        let extra = Value::from_list(&[Value::from_str(" oo ")])
+            .as_str()
+            .to_string();
+        interp.module_table_insert(TBL_NS_CHILDREN, key, extra);
+    } else {
+        interp.module_table_remove(TBL_NS_CHILDREN, &key);
+    }
 }
 
 fn set_virtual_entry(
@@ -1325,6 +1360,7 @@ fn refresh_namespace_predicates(interp: &mut Interp) {
     let mut virtual_table = std::collections::BTreeMap::new();
     let mut child_table = std::collections::BTreeMap::new();
     let mut parent_table = std::collections::BTreeMap::new();
+    let mut children_table = std::collections::BTreeMap::new();
     for (ns, is_virtual, has_child, is_parent) in rows {
         if is_virtual {
             virtual_table.insert(predicate_key(&ns), "1".to_string());
@@ -1332,44 +1368,34 @@ fn refresh_namespace_predicates(interp: &mut Interp) {
         if has_child {
             child_table.insert(predicate_key(&ns), "1".to_string());
             parent_table.insert(predicate_key(&format!("{ns}:: oo ")), "1".to_string());
+            children_table.insert(
+                (ns.clone(), "extra".to_string()),
+                Value::from_list(&[Value::from_str(" oo ")])
+                    .as_str()
+                    .to_string(),
+            );
         }
         if is_parent {
             parent_table.insert(predicate_key(&ns), "1".to_string());
         }
     }
+    let oo_children = {
+        let st = oo!(interp);
+        let words: Vec<Value> = st
+            .oo_ns_table
+            .iteration_order_keys()
+            .into_iter()
+            .map(Value::from_str)
+            .collect();
+        Value::from_list(&words).as_str().to_string()
+    };
+    if !oo_children.is_empty() {
+        children_table.insert(("::oo".to_string(), String::new()), oo_children);
+    }
     interp.register_module_table(TBL_NS_VIRTUAL, virtual_table);
     interp.register_module_table(TBL_NS_ALIAS_CHILD, child_table);
     interp.register_module_table(TBL_NS_ALIAS_PARENT, parent_table);
-}
-
-fn h_namespace_children_override(
-    interp: &Interp,
-    ns: &str,
-    normal: &[String],
-) -> Option<Vec<String>> {
-    if ns == "::oo" {
-        return Some(
-            oo!(interp)
-                .oo_ns_table
-                .iteration_order_keys()
-                .into_iter()
-                .map(String::from)
-                .collect(),
-        );
-    }
-    if oo!(interp).ns_has_delegate_child(ns) {
-        let mut v = normal.to_vec();
-        if !v.iter().any(|x| x == " oo ") {
-            v.push(" oo ".to_string());
-        }
-        return Some(
-            rtcl_vm::interp::tclhash::tcl_order(v.iter().map(|s| s.as_str()))
-                .into_iter()
-                .map(String::from)
-                .collect(),
-        );
-    }
-    None
+    interp.register_module_table(TBL_NS_CHILDREN, children_table);
 }
 
 fn h_fallback_command(interp: &Interp, _cur_ns: &str, cmd_name: &str) -> Option<String> {
@@ -1597,31 +1623,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         }),
     );
 
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.namespace.children".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let ns = args.first().map(Value::as_str).unwrap_or("");
-            let normal: Vec<String> = args
-                .get(1)
-                .and_then(|v| v.as_list())
-                .unwrap_or_default()
-                .iter()
-                .map(|v| v.as_str().to_string())
-                .collect();
-            let out = match h_namespace_children_override(interp, ns, &normal) {
-                Some(list) => vec![
-                    Value::from_int(1),
-                    Value::from_list(&list.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()),
-                ],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
-    );
     interp.register_dynamic_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {
             name: "ext.info.entry".to_string(),

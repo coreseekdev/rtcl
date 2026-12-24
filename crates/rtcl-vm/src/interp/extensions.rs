@@ -62,6 +62,24 @@ pub fn namespace_children_override(
     ns: &str,
     normal: &[String],
 ) -> Option<Vec<String>> {
+    if let Some(children) = interp.module_table_value(SVC_NAMESPACE_CHILDREN, ns, "") {
+        let out = Value::from_str(&children).as_list().unwrap_or_default();
+        return Some(out.iter().map(|x| x.as_str().to_string()).collect());
+    }
+    if let Some(extra) = interp.module_table_value(SVC_NAMESPACE_CHILDREN, ns, "extra") {
+        let mut v = normal.to_vec();
+        if let Some(list) = Value::from_str(&extra).as_list() {
+            for x in list {
+                v.push(x.as_str().to_string());
+            }
+        }
+        return Some(
+            crate::interp::tclhash::tcl_order(v.iter().map(|s| s.as_str()))
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        );
+    }
     if !interp.has_dynamic_service(SVC_NAMESPACE_CHILDREN) {
         return None;
     }

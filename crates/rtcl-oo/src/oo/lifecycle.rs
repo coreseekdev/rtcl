@@ -70,7 +70,7 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     }
     sweep_owned_commands(interp, key, false);
     sweep_owned_commands(interp, key, true);
-    let has_renamed_my = oo!(interp).has_renamed_my;
+    let has_renamed_my = oo!(interp).has_renamed_my.get();
     if has_renamed_my {
         let orphans: Vec<String> = interp
             .cmd
@@ -761,7 +761,7 @@ pub(super) fn bump_mutation_stamp(interp: &mut Interp) {
         .objects
         .values()
         .any(|o| o.as_class().is_some_and(|c| !c.filters.is_empty()));
-    oo_mut!(interp).has_any_class_filter = any_cf;
+    oo!(interp).has_any_class_filter.set(any_cf);
 }
 #[inline]
 pub(super) fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {

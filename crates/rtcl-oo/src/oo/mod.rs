@@ -39,6 +39,7 @@ pub(super) fn str_list(items: &[&str]) -> Value {
 pub(super) const TBL_SLOT_WORDS: &str = "ext.oo.slot_words";
 pub(super) const TBL_MY_COMMANDS: &str = "ext.oo.my_commands";
 pub(super) const TBL_MYCLASS_COMMANDS: &str = "ext.oo.myclass_commands";
+const TBL_LINKED_CMDS: &str = "ext.oo.linked_cmds";
 
 fn linked_key(key: &str) -> (String, String) {
     (key.to_string(), String::new())
@@ -64,6 +65,45 @@ fn linked_keys_for_owner(interp: &Interp, table: &str, owner: &str) -> Vec<Strin
 }
 pub(super) fn slot_word(interp: &Interp, key: &str) -> Option<String> {
     interp.module_table_value(TBL_SLOT_WORDS, key, "")
+}
+pub(super) fn linked_cmds_get(interp: &Interp, owner: &str) -> Vec<String> {
+    interp
+        .module_table_value(TBL_LINKED_CMDS, owner, "")
+        .and_then(|raw| Value::from_str(&raw).as_list())
+        .map(|items| items.iter().map(|v| v.as_str().to_string()).collect())
+        .unwrap_or_default()
+}
+fn linked_cmds_set(interp: &mut Interp, owner: &str, cmds: &[String]) {
+    let key = linked_key(owner);
+    if cmds.is_empty() {
+        interp.module_table_remove(TBL_LINKED_CMDS, &key);
+    } else {
+        let vals: Vec<Value> = cmds.iter().map(|s| Value::from_str(s)).collect();
+        interp.module_table_insert(
+            TBL_LINKED_CMDS,
+            key,
+            Value::from_list(&vals).as_str().to_string(),
+        );
+    }
+}
+pub(super) fn linked_cmds_add(interp: &mut Interp, owner: &str, cmd: &str) {
+    let mut cmds = linked_cmds_get(interp, owner);
+    if !cmds.iter().any(|x| x == cmd) {
+        cmds.push(cmd.to_string());
+        linked_cmds_set(interp, owner, &cmds);
+    }
+}
+pub(super) fn linked_cmds_take(interp: &mut Interp, owner: &str) -> Vec<String> {
+    let cmds = linked_cmds_get(interp, owner);
+    linked_cmds_set(interp, owner, &[]);
+    cmds
+}
+pub(super) fn linked_cmds_owners(interp: &Interp) -> Vec<String> {
+    interp
+        .module_table_entries(TBL_LINKED_CMDS)
+        .into_iter()
+        .map(|((owner, _), _)| owner)
+        .collect()
 }
 #[inline]
 pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) {
@@ -1810,7 +1850,7 @@ fn h_rename_detach_aux(interp: &mut Interp, old_key: &str, alt_key: &str, deleti
     let myclass_owner = linked_remove(interp, TBL_MYCLASS_COMMANDS, old_key)
         .or_else(|| linked_remove(interp, TBL_MYCLASS_COMMANDS, alt_key));
     if my_owner.is_some() || myclass_owner.is_some() {
-        oo_mut!(interp).has_renamed_my = true;
+        oo!(interp).has_renamed_my.set(true);
     }
     if deleting {
         if let Some(owner) = &my_owner {
@@ -2101,7 +2141,12 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         "oo",
         std::cell::RefCell::new(OoState::new_with_counter(counter)),
     );
-    for table in [TBL_SLOT_WORDS, TBL_MY_COMMANDS, TBL_MYCLASS_COMMANDS] {
+    for table in [
+        TBL_SLOT_WORDS,
+        TBL_MY_COMMANDS,
+        TBL_MYCLASS_COMMANDS,
+        TBL_LINKED_CMDS,
+    ] {
         interp.register_module_table(table, std::collections::BTreeMap::new());
     }
     let ext_id = interp
@@ -2205,8 +2250,7 @@ pub(crate) fn uninstall(interp: &mut Interp) {
     use std::collections::BTreeSet;
 
     // 1. Remove method-link aliases owned by active/current objects.
-    let owners: Vec<String> = oo!(interp).linked_cmds.keys().cloned().collect();
-    for owner in owners {
+    for owner in linked_cmds_owners(interp) {
         cleanup_linked_cmds(interp, &owner);
     }
 

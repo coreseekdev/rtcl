@@ -620,7 +620,7 @@ pub(crate) struct OoState {
     pub interner: perf_guard::StringArena,
     pub root_ns_id: u32,
     pub empty_id: u32,
-    pub define_private: bool,
+    pub define_private: std::cell::Cell<bool>,
     pub define_caller_ns: Option<u32>,
     pub destroying: rtcl_vm::interp::varmap::FxHashedSet<String>,
     pub constructing: rtcl_vm::interp::varmap::FxHashedSet<String>,
@@ -629,7 +629,6 @@ pub(crate) struct OoState {
     pub objects: FxMapK<u32, OoObject>,
     pub creation_order: Vec<u32>,
     pub active: Vec<ActiveMethod>,
-    pub linked_cmds: std::collections::HashMap<String, Vec<String>>,
     pub args_pool: Vec<Vec<Value>>,
     pub define_stack: Vec<DefineTarget>,
     pub define_deleted: Vec<rtcl_vm::interp::varmap::FxHashedSet<String>>,
@@ -641,9 +640,9 @@ pub(crate) struct OoState {
     pub define_active_depth: std::cell::Cell<Option<usize>>,
     pub frame_label_depth: std::cell::Cell<Option<usize>>,
     pub frame_meta_depths: Vec<usize>,
-    pub has_any_class_filter: bool,
-    pub filter_handling: bool,
-    pub has_renamed_my: bool,
+    pub has_any_class_filter: std::cell::Cell<bool>,
+    pub filter_handling: std::cell::Cell<bool>,
+    pub has_renamed_my: std::cell::Cell<bool>,
     pub ns_to_owner: FxMapK<u32, u32>,
     pub my_detached: FxMapK<u32, ()>,
     pub myclass_detached: FxMapK<u32, ()>,
@@ -846,7 +845,7 @@ fn materialize_virtual(
         interp.cmd.builtin_insert(cand.clone(), cmd_oo_my);
         linked_insert(interp, TBL_MY_COMMANDS, &cand, &owner);
     }
-    oo_mut!(interp).has_renamed_my = true;
+    oo!(interp).has_renamed_my.set(true);
 }
 
 // Materialise a virtual `::oo::ObjN::my` before `rename` resolves it.

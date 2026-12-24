@@ -26,10 +26,17 @@ macro_rules! row_fns {
 }
 pub(crate) use row_fns;
 
-row_fns! {
-    fn expected_number(v: &Value) -> Error { crate::error::Error::Msg(format!("expected number but got \"{}\"", v.as_str())) }
-    fn big_value(b: num_bigint::BigInt) -> Value { match i64::try_from(b.clone()) { Ok(i) => Value::from_int(i), Err(_) => to_value(IntRep::Big(b)) } }
-    fn divide_by_zero() -> Error { Error::runtime("divide by zero", ErrorCode::InvalidOp) }
+fn expected_number(v: &Value) -> Error {
+    crate::error::Error::Msg(format!("expected number but got \"{}\"", v.as_str()))
+}
+fn big_value(b: num_bigint::BigInt) -> Value {
+    match i64::try_from(b.clone()) {
+        Ok(i) => Value::from_int(i),
+        Err(_) => to_value(IntRep::Big(b)),
+    }
+}
+fn divide_by_zero() -> Error {
+    Error::runtime("divide by zero", ErrorCode::InvalidOp)
 }
 
 fn unary_arg<'a>(args: &'a [Value], name: &str) -> Result<&'a Value> {
@@ -51,8 +58,8 @@ fn binary_args<'a>(args: &'a [Value], name: &str, usage: &str) -> Result<(&'a Va
 }
 
 // `fpclassify value` — 返回 zero/subnormal/normal/infinite/nan。
-row_fns! {
-    pub fn cmd_fpclassify(_interp: &mut Interp, args: &[Value]) -> Result<Value> { unary_arg(args, "fpclassify").and_then(|v| fp_classify_word(v).map(Value::from_str)) }
+pub fn cmd_fpclassify(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    unary_arg(args, "fpclassify").and_then(|v| fp_classify_word(v).map(Value::from_str))
 }
 
 /// `frexp floatValue` — {fraction exponent}（frexp.n）。

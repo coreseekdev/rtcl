@@ -85,10 +85,159 @@ struct Checker<'a> {
 /// A leaf-construct scan error: (reason, term offset, incomplete flag).
 type ScanErr = (String, usize, usize);
 
-fn_rows! {
-    /// Validate an expression with the opt-in raw-string parser mode,
-    /// returning the complete tclsh-style error message on syntax errors.
-    pub fn check_expr_with_options(expr: &str, raw_strings: bool) -> Result<(), String> { let mut c = Checker { e: expr.as_bytes(), pos: 0, raw_strings, stack: vec![Lx::Start], complete: Complete::Leaf, last_operand: false, }; loop {       loop { while c.pos < c.e.len() && is_tcl_ws(c.e[c.pos]) { c.pos += 1; } if c.pos < c.e.len() && c.e[c.pos] == b'#' { while c.pos < c.e.len() && c.e[c.pos] != b'\n' { c.pos += 1; } continue; } break; } let (lex0, scanned, start) = match c.scan_lexeme() { Ok(v) => v,     Err((reason, term, inc)) => return Err(c.fail(&reason, term, inc)), };   if lex0 == Lx::Invalid { let text = c.slice(start, start + scanned); return Err(c.fail(&format!("invalid character \"{text}\""), start, scanned)); } if lex0 == Lx::Incomplete { return Err(c.fail("incomplete operator \"=\"", start, scanned)); }   let lex = match lex0 { Lx::Plus if !c.last_operand => Lx::UnaryPlus, Lx::Minus if !c.last_operand => Lx::UnaryMinus, l => l, };     let lex = if lex == Lx::Bareword { match c.resolve_bareword(start, scanned) { BarewordResolve::Function => Lx::Function, BarewordResolve::Bool => Lx::BoolLit, BarewordResolve::Numeric => Lx::Number, BarewordResolve::Error(msg) => return Err(msg), } } else { lex }; match lex.cat() { cat @ (Cat::Leaf | Cat::Unary) => { ensure!(!c.last_operand, c.missing_op(start)); c.complete = Complete::Leaf; if cat == Cat::Unary { c.stack.push(lex); } c.last_operand = cat == Cat::Leaf; c.pos = start + scanned; } Cat::Binary => {     if !c.last_operand && lex == Lx::CloseParen && *c.stack.last().unwrap() == Lx::OpenParen && c.stack.len() >= 2 && c.stack[c.stack.len() - 2] == Lx::Function { c.complete = Complete::Leaf; c.last_operand = true; continue; } ensure!(c.last_operand, c.arrival_error(lex, start, scanned));     let mut popped; loop { popped = *c.stack.last().unwrap(); let tp = popped.prec(); if tp < lex.prec() { break; } if tp == lex.prec() { if lex == Lx::Expon { break;   }   if popped == Lx::Question && c.complete != Complete::Colon { break; } if popped == Lx::Colon && lex == Lx::Question { break; } } ensure!( popped != Lx::OpenParen || lex == Lx::CloseParen, c.fail("unbalanced open paren", start, scanned) ); ensure!( popped != Lx::Question || c.complete == Complete::Colon, c.fail_mark("missing operator \":\" at _@_", start) ); ensure!( c.complete != Complete::Colon || popped == Lx::Question, c.fail( "unexpected operator \":\" without preceding \"?\"", start, scanned ) );   c.complete = if popped == Lx::Colon { Complete::Colon } else { Complete::Other }; c.stack.pop(); if popped == Lx::Start {     return Ok(()); } if popped == Lx::OpenParen { break; } } ensure!( lex != Lx::CloseParen || popped == Lx::OpenParen, c.fail("unbalanced close paren", start, scanned) ); ensure!( lex != Lx::Comma || (popped == Lx::OpenParen && c.stack.len() >= 2 && c.stack[c.stack.len() - 2] == Lx::Function), c.fail( "unexpected \",\" outside function argument list", start, scanned ) ); ensure!( c.complete != Complete::Colon, c.fail( "unexpected operator \":\" without preceding \"?\"", start, scanned ) );   if lex == Lx::CloseParen { c.pos = start + scanned; continue; }   c.complete = Complete::Leaf; c.stack.push(lex); c.last_operand = false; c.pos = start + scanned; } } } }
+/// Validate an expression with the opt-in raw-string parser mode,
+/// returning the complete tclsh-style error message on syntax errors.
+pub fn check_expr_with_options(expr: &str, raw_strings: bool) -> Result<(), String> {
+    let mut c = Checker {
+        e: expr.as_bytes(),
+        pos: 0,
+        raw_strings,
+        stack: vec![Lx::Start],
+        complete: Complete::Leaf,
+        last_operand: false,
+    };
+    loop {
+        loop {
+            while c.pos < c.e.len() && is_tcl_ws(c.e[c.pos]) {
+                c.pos += 1;
+            }
+            if c.pos < c.e.len() && c.e[c.pos] == b'#' {
+                while c.pos < c.e.len() && c.e[c.pos] != b'\n' {
+                    c.pos += 1;
+                }
+                continue;
+            }
+            break;
+        }
+        let (lex0, scanned, start) = match c.scan_lexeme() {
+            Ok(v) => v,
+            Err((reason, term, inc)) => return Err(c.fail(&reason, term, inc)),
+        };
+        if lex0 == Lx::Invalid {
+            let text = c.slice(start, start + scanned);
+            return Err(c.fail(&format!("invalid character \"{text}\""), start, scanned));
+        }
+        if lex0 == Lx::Incomplete {
+            return Err(c.fail("incomplete operator \"=\"", start, scanned));
+        }
+        let lex = match lex0 {
+            Lx::Plus if !c.last_operand => Lx::UnaryPlus,
+            Lx::Minus if !c.last_operand => Lx::UnaryMinus,
+            l => l,
+        };
+        let lex = if lex == Lx::Bareword {
+            match c.resolve_bareword(start, scanned) {
+                BarewordResolve::Function => Lx::Function,
+                BarewordResolve::Bool => Lx::BoolLit,
+                BarewordResolve::Numeric => Lx::Number,
+                BarewordResolve::Error(msg) => return Err(msg),
+            }
+        } else {
+            lex
+        };
+        match lex.cat() {
+            cat @ (Cat::Leaf | Cat::Unary) => {
+                ensure!(!c.last_operand, c.missing_op(start));
+                c.complete = Complete::Leaf;
+                if cat == Cat::Unary {
+                    c.stack.push(lex);
+                }
+                c.last_operand = cat == Cat::Leaf;
+                c.pos = start + scanned;
+            }
+            Cat::Binary => {
+                if !c.last_operand
+                    && lex == Lx::CloseParen
+                    && *c.stack.last().unwrap() == Lx::OpenParen
+                    && c.stack.len() >= 2
+                    && c.stack[c.stack.len() - 2] == Lx::Function
+                {
+                    c.complete = Complete::Leaf;
+                    c.last_operand = true;
+                    continue;
+                }
+                ensure!(c.last_operand, c.arrival_error(lex, start, scanned));
+                let mut popped;
+                loop {
+                    popped = *c.stack.last().unwrap();
+                    let tp = popped.prec();
+                    if tp < lex.prec() {
+                        break;
+                    }
+                    if tp == lex.prec() {
+                        if lex == Lx::Expon {
+                            break;
+                        }
+                        if popped == Lx::Question && c.complete != Complete::Colon {
+                            break;
+                        }
+                        if popped == Lx::Colon && lex == Lx::Question {
+                            break;
+                        }
+                    }
+                    ensure!(
+                        popped != Lx::OpenParen || lex == Lx::CloseParen,
+                        c.fail("unbalanced open paren", start, scanned)
+                    );
+                    ensure!(
+                        popped != Lx::Question || c.complete == Complete::Colon,
+                        c.fail_mark("missing operator \":\" at _@_", start)
+                    );
+                    ensure!(
+                        c.complete != Complete::Colon || popped == Lx::Question,
+                        c.fail(
+                            "unexpected operator \":\" without preceding \"?\"",
+                            start,
+                            scanned
+                        )
+                    );
+                    c.complete = if popped == Lx::Colon {
+                        Complete::Colon
+                    } else {
+                        Complete::Other
+                    };
+                    c.stack.pop();
+                    if popped == Lx::Start {
+                        return Ok(());
+                    }
+                    if popped == Lx::OpenParen {
+                        break;
+                    }
+                }
+                ensure!(
+                    lex != Lx::CloseParen || popped == Lx::OpenParen,
+                    c.fail("unbalanced close paren", start, scanned)
+                );
+                ensure!(
+                    lex != Lx::Comma
+                        || (popped == Lx::OpenParen
+                            && c.stack.len() >= 2
+                            && c.stack[c.stack.len() - 2] == Lx::Function),
+                    c.fail(
+                        "unexpected \",\" outside function argument list",
+                        start,
+                        scanned
+                    )
+                );
+                ensure!(
+                    c.complete != Complete::Colon,
+                    c.fail(
+                        "unexpected operator \":\" without preceding \"?\"",
+                        start,
+                        scanned
+                    )
+                );
+                if lex == Lx::CloseParen {
+                    c.pos = start + scanned;
+                    continue;
+                }
+                c.complete = Complete::Leaf;
+                c.stack.push(lex);
+                c.last_operand = false;
+                c.pos = start + scanned;
+            }
+        }
+    }
 }
 
 enum BarewordResolve {
@@ -99,13 +248,23 @@ enum BarewordResolve {
 }
 
 impl<'a> Checker<'a> {
-    fn_rows! {
-        /// `e[a..b]` with the byte offsets tclsh's layout computes. They can
-        /// fall inside a multi-byte character; both offsets back up to a
-        /// character start, so the quote never shows half a character (the
-        /// same rule tclsh applies: its 22-byte window over CJK text keeps
-        /// the 7 whole characters that fit).
-         fn slice(&self, a: usize, b: usize) -> String { let e = self.e;   let opens_char = |i: usize| i >= e.len() || e[i] & 0xC0 != 0x80; let mut a = a.min(e.len()); let mut b = b.min(e.len()); while a > 0 && !opens_char(a) { a -= 1; } while b > a && !opens_char(b) { b -= 1; } String::from_utf8_lossy(&e[a..b]).into_owned() }
+    /// `e[a..b]` with the byte offsets tclsh's layout computes. They can
+    /// fall inside a multi-byte character; both offsets back up to a
+    /// character start, so the quote never shows half a character (the
+    /// same rule tclsh applies: its 22-byte window over CJK text keeps
+    /// the 7 whole characters that fit).
+    fn slice(&self, a: usize, b: usize) -> String {
+        let e = self.e;
+        let opens_char = |i: usize| i >= e.len() || e[i] & 0xC0 != 0x80;
+        let mut a = a.min(e.len());
+        let mut b = b.min(e.len());
+        while a > 0 && !opens_char(a) {
+            a -= 1;
+        }
+        while b > a && !opens_char(b) {
+            b -= 1;
+        }
+        String::from_utf8_lossy(&e[a..b]).into_owned()
     }
 
     ref_methods! {
@@ -113,40 +272,222 @@ impl<'a> Checker<'a> {
         fn fail_mark(s, reason: &str, start: usize) -> String { s.build(reason, start, 0, true, None) }
     }
 
-    fn_rows! {
-        /// The annotated `in expression "..."` message.  Layout follows the
-        /// C: `[...][head 22][mid 22+...][_@_][tail 22+...][...]` with an
-        /// optional postscript after `;\n`.
-         fn build(&self,
-           reason: &str,
-           start: usize,
-           scanned: usize,
-           mark: bool,
-           post: Option<&str>,) -> String { let n = self.e.len(); let head_dots = start >= LIMIT; let head_start = if head_dots { start - HEAD } else { 0 };   let mid_dots = scanned >= LIMIT; let mid_end = start + if mid_dots { scanned.min(HEAD) } else { scanned }; let tail_dots = start + scanned + LIMIT <= n; let tail_end = if tail_dots { start + scanned + HEAD } else { n }; let mut msg = format!("{reason}\nin expression \""); if head_dots { msg.push_str("..."); } msg.push_str(&self.slice(head_start, start)); msg.push_str(&self.slice(start, mid_end)); if mid_dots { msg.push_str("..."); } if mark { msg.push_str("_@_"); } msg.push_str(&self.slice(start + scanned, tail_end)); if tail_dots { msg.push_str("..."); } msg.push('"'); if let Some(p) = post { msg.push_str(";\n"); msg.push_str(p); } msg }
+    /// The annotated `in expression "..."` message.  Layout follows the
+    /// C: `[...][head 22][mid 22+...][_@_][tail 22+...][...]` with an
+    /// optional postscript after `;\n`.
+    fn build(
+        &self,
+        reason: &str,
+        start: usize,
+        scanned: usize,
+        mark: bool,
+        post: Option<&str>,
+    ) -> String {
+        let n = self.e.len();
+        let head_dots = start >= LIMIT;
+        let head_start = if head_dots { start - HEAD } else { 0 };
+        let mid_dots = scanned >= LIMIT;
+        let mid_end = start + if mid_dots { scanned.min(HEAD) } else { scanned };
+        let tail_dots = start + scanned + LIMIT <= n;
+        let tail_end = if tail_dots { start + scanned + HEAD } else { n };
+        let mut msg = format!("{reason}\nin expression \"");
+        if head_dots {
+            msg.push_str("...");
+        }
+        msg.push_str(&self.slice(head_start, start));
+        msg.push_str(&self.slice(start, mid_end));
+        if mid_dots {
+            msg.push_str("...");
+        }
+        if mark {
+            msg.push_str("_@_");
+        }
+        msg.push_str(&self.slice(start + scanned, tail_end));
+        if tail_dots {
+            msg.push_str("...");
+        }
+        msg.push('"');
+        if let Some(p) = post {
+            msg.push_str(";\n");
+            msg.push_str(p);
+        }
+        msg
     }
 
     ref_methods! {
         fn missing_op(s, start: usize) -> String { s.fail_mark("missing operator at _@_", start) }
     }
 
-    fn_rows! {
-        /// The 1100-block: an operator arriving while the previous item is
-        /// another operator.  `scanned` is the arriving lexeme's width.
-         fn arrival_error(&self, lex: Lx, start: usize, scanned: usize) -> String { let top = *self.stack.last().unwrap(); if lex == Lx::CloseParen && top == Lx::OpenParen { return self.fail_mark("empty subexpression at _@_", start); } if top.prec() > lex.prec() { if top == Lx::OpenParen { return self.fail("unbalanced open paren", start, scanned); } if top == Lx::Comma { return self.fail_mark("missing function argument at _@_", start); } if top == Lx::Start { return self.fail("empty expression", start, scanned); } } else if lex == Lx::CloseParen { return self.fail("unbalanced close paren", start, scanned); } else if lex == Lx::Comma && top == Lx::OpenParen && self.stack.len() >= 2 && self.stack[self.stack.len() - 2] == Lx::Function { return self.fail_mark("missing function argument at _@_", start); } self.fail_mark("missing operand at _@_", start) }
+    /// The 1100-block: an operator arriving while the previous item is
+    /// another operator.  `scanned` is the arriving lexeme's width.
+    fn arrival_error(&self, lex: Lx, start: usize, scanned: usize) -> String {
+        let top = *self.stack.last().unwrap();
+        if lex == Lx::CloseParen && top == Lx::OpenParen {
+            return self.fail_mark("empty subexpression at _@_", start);
+        }
+        if top.prec() > lex.prec() {
+            if top == Lx::OpenParen {
+                return self.fail("unbalanced open paren", start, scanned);
+            }
+            if top == Lx::Comma {
+                return self.fail_mark("missing function argument at _@_", start);
+            }
+            if top == Lx::Start {
+                return self.fail("empty expression", start, scanned);
+            }
+        } else if lex == Lx::CloseParen {
+            return self.fail("unbalanced close paren", start, scanned);
+        } else if lex == Lx::Comma
+            && top == Lx::OpenParen
+            && self.stack.len() >= 2
+            && self.stack[self.stack.len() - 2] == Lx::Function
+        {
+            return self.fail_mark("missing function argument at _@_", start);
+        }
+        self.fail_mark("missing operand at _@_", start)
     }
 
-    fn_rows! {
-        /// Resolve a BAREWORD lexeme at `start`: FUNCTION if followed (over
-        /// whitespace) by `(`, BOOL if a boolean word, NUMERIC if the word
-        /// parses fully as a number (tclsh: `expr inf` → Inf, `expr nan` →
-        /// NaN — letter-led numbers; `Influence` is no number), else the
-        /// invalid-bareword error.
-         fn resolve_bareword(&self, start: usize, scanned: usize) -> BarewordResolve { let word = self.slice(start, start + scanned); let mut j = start + scanned;   loop { while j < self.e.len() && is_tcl_ws(self.e[j]) { j += 1; } if j >= self.e.len() || self.e[j] != b'#' { break; } while j < self.e.len() && self.e[j] != b'\n' { j += 1; } } if self.e.get(j) == Some(&b'(') { return BarewordResolve::Function; } if crate::types::expr_funcs::bool_from_string(&word).is_some() { return BarewordResolve::Bool; } if scan_number(word.as_bytes()).is_some_and(|(len, _)| len == word.len()) { return BarewordResolve::Numeric; }     let (w, d): (&str, &str) = if word.len() >= LIMIT { let mut cut = HEAD; while !word.is_char_boundary(cut) { cut -= 1; } (&word[..cut], "...") } else { (word.as_str(), "") }; let post = format!( "should be \"${w}{d}\" or \"{{{w}{d}}}\" or \"{w}{d}(...)\" or ...{}", crate::types::bignum::bareword_hint(&word) ); let reason = format!("invalid bareword \"{w}{d}\""); BarewordResolve::Error(self.build(&reason, start, scanned, false, Some(&post))) }
+    /// Resolve a BAREWORD lexeme at `start`: FUNCTION if followed (over
+    /// whitespace) by `(`, BOOL if a boolean word, NUMERIC if the word
+    /// parses fully as a number (tclsh: `expr inf` → Inf, `expr nan` →
+    /// NaN — letter-led numbers; `Influence` is no number), else the
+    /// invalid-bareword error.
+    fn resolve_bareword(&self, start: usize, scanned: usize) -> BarewordResolve {
+        let word = self.slice(start, start + scanned);
+        let mut j = start + scanned;
+        loop {
+            while j < self.e.len() && is_tcl_ws(self.e[j]) {
+                j += 1;
+            }
+            if j >= self.e.len() || self.e[j] != b'#' {
+                break;
+            }
+            while j < self.e.len() && self.e[j] != b'\n' {
+                j += 1;
+            }
+        }
+        if self.e.get(j) == Some(&b'(') {
+            return BarewordResolve::Function;
+        }
+        if crate::types::expr_funcs::bool_from_string(&word).is_some() {
+            return BarewordResolve::Bool;
+        }
+        if scan_number(word.as_bytes()).is_some_and(|(len, _)| len == word.len()) {
+            return BarewordResolve::Numeric;
+        }
+        let (w, d): (&str, &str) = if word.len() >= LIMIT {
+            let mut cut = HEAD;
+            while !word.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            (&word[..cut], "...")
+        } else {
+            (word.as_str(), "")
+        };
+        let post = format!(
+            "should be \"${w}{d}\" or \"{{{w}{d}}}\" or \"{w}{d}(...)\" or ...{}",
+            crate::types::bignum::bareword_hint(&word)
+        );
+        let reason = format!("invalid bareword \"{w}{d}\"");
+        BarewordResolve::Error(self.build(&reason, start, scanned, false, Some(&post)))
     }
 
-    fn_rows! {
-        /// Scan one lexeme at `self.pos`.  Returns (lexeme, scanned, start).
-         fn scan_lexeme(&mut self) -> Result<(Lx, usize, usize), ScanErr> { let start = self.pos; let e = self.e; let n = e.len(); if start >= n { return Ok((Lx::End, 0, start)); } let rest = &e[start..]; let b = rest[0]; if b == b'"' && self.raw_strings { if let Some((hashes, open_len)) = scan::raw_opener_at(e, start) { let end = scan::skip_raw_string(e, start, hashes, open_len).map_err(scan_fail_err)?; return Ok((Lx::Quoted, end - start, start)); } } match b { b'"' => scan_quoted(e, start, self.raw_strings) .map(|end| (Lx::Quoted, end + 1 - start, start)), b'{' => scan_braced(e, start).map(|end| (Lx::Braced, end + 1 - start, start)), b'[' => scan_script(e, start, self.raw_strings) .map(|end| (Lx::Script, end + 1 - start, start)), b'$' => scan_variable(e, start, self.raw_strings) .map(|end| (Lx::Variable, end - start, start)), b'*' if rest.len() > 1 && rest[1] == b'*' => Ok((Lx::Expon, 2, start)), b'*' => Ok((Lx::Mult, 1, start)), b'=' if rest.len() > 1 && rest[1] == b'=' => Ok((Lx::Equal, 2, start)),     b'=' if rest.len() > 1 && rest[1] == b'*' => Ok((Lx::GlobMatch, 2, start)), b'=' if rest.len() > 1 && rest[1] == b'~' => Ok((Lx::ReMatch, 2, start)), b'=' => Ok((Lx::Incomplete, 1, start)), b'!' if rest.len() > 1 && rest[1] == b'=' => Ok((Lx::Neq, 2, start)), b'!' => Ok((Lx::Not, 1, start)), b'&' if rest.len() > 1 && rest[1] == b'&' => Ok((Lx::And, 2, start)), b'&' => Ok((Lx::BitAnd, 1, start)), b'|' if rest.len() > 1 && rest[1] == b'|' => Ok((Lx::Or, 2, start)), b'|' => Ok((Lx::BitOr, 1, start)),     b'<' if rest.len() > 1 && rest[1] == b'<' => Ok((Lx::LeftShift, 2, start)), b'<' if rest.len() > 1 && rest[1] == b'=' => Ok((Lx::Leq, 2, start)), b'<' => Ok((Lx::Less, 1, start)), b'>' if rest.len() > 1 && rest[1] == b'>' => Ok((Lx::RightShift, 2, start)), b'>' if rest.len() > 1 && rest[1] == b'=' => Ok((Lx::Geq, 2, start)), b'>' => Ok((Lx::Greater, 1, start)), b'(' => Ok((Lx::OpenParen, 1, start)), b')' => Ok((Lx::CloseParen, 1, start)), b'+' => Ok((Lx::Plus, 1, start)), b'-' => Ok((Lx::Minus, 1, start)), b',' => Ok((Lx::Comma, 1, start)), b'/' => Ok((Lx::Div, 1, start)), b'%' => Ok((Lx::Mod, 1, start)), b'^' => Ok((Lx::BitXor, 1, start)), b'~' => Ok((Lx::BitNot, 1, start)), b'?' => Ok((Lx::Question, 1, start)), b':' => Ok((Lx::Colon, 1, start)), _ => {     if let Some(op) = word_op(rest) { return Ok((op, 2, start)); }         if b.is_ascii_digit() || b == b'.' { if let Some((len, dbl)) = scan_number(rest) { let end = start + len; if end >= n || !is_bareword(e[end]) { return Ok((Lx::Number, len, start)); }                   if matches!( word_op(&e[end..]), Some(Lx::Streq) | Some(Lx::Strneq) | Some(Lx::In) | Some(Lx::Ni) | Some(Lx::StrLt) | Some(Lx::StrLe) | Some(Lx::StrGt) | Some(Lx::StrGe) ) { return Ok((Lx::Number, len, start)); } if dbl { return Ok((Lx::Number, len, start)); } } } if !is_bareword(b) || b == b'_' {   let mut i = 1; while i < rest.len() && (rest[i] & 0xC0) == 0x80 { i += 1; } return Ok((Lx::Invalid, i, start)); } let mut i = 0; while i < rest.len() && is_bareword(rest[i]) { i += 1; } Ok((Lx::Bareword, i, start)) } } }
+    /// Scan one lexeme at `self.pos`.  Returns (lexeme, scanned, start).
+    fn scan_lexeme(&mut self) -> Result<(Lx, usize, usize), ScanErr> {
+        let start = self.pos;
+        let e = self.e;
+        let n = e.len();
+        if start >= n {
+            return Ok((Lx::End, 0, start));
+        }
+        let rest = &e[start..];
+        let b = rest[0];
+        if b == b'"' && self.raw_strings {
+            if let Some((hashes, open_len)) = scan::raw_opener_at(e, start) {
+                let end =
+                    scan::skip_raw_string(e, start, hashes, open_len).map_err(scan_fail_err)?;
+                return Ok((Lx::Quoted, end - start, start));
+            }
+        }
+        match b {
+            b'"' => scan_quoted(e, start, self.raw_strings)
+                .map(|end| (Lx::Quoted, end + 1 - start, start)),
+            b'{' => scan_braced(e, start).map(|end| (Lx::Braced, end + 1 - start, start)),
+            b'[' => scan_script(e, start, self.raw_strings)
+                .map(|end| (Lx::Script, end + 1 - start, start)),
+            b'$' => scan_variable(e, start, self.raw_strings)
+                .map(|end| (Lx::Variable, end - start, start)),
+            b'*' if rest.len() > 1 && rest[1] == b'*' => Ok((Lx::Expon, 2, start)),
+            b'*' => Ok((Lx::Mult, 1, start)),
+            b'=' if rest.len() > 1 && rest[1] == b'=' => Ok((Lx::Equal, 2, start)),
+            b'=' if rest.len() > 1 && rest[1] == b'*' => Ok((Lx::GlobMatch, 2, start)),
+            b'=' if rest.len() > 1 && rest[1] == b'~' => Ok((Lx::ReMatch, 2, start)),
+            b'=' => Ok((Lx::Incomplete, 1, start)),
+            b'!' if rest.len() > 1 && rest[1] == b'=' => Ok((Lx::Neq, 2, start)),
+            b'!' => Ok((Lx::Not, 1, start)),
+            b'&' if rest.len() > 1 && rest[1] == b'&' => Ok((Lx::And, 2, start)),
+            b'&' => Ok((Lx::BitAnd, 1, start)),
+            b'|' if rest.len() > 1 && rest[1] == b'|' => Ok((Lx::Or, 2, start)),
+            b'|' => Ok((Lx::BitOr, 1, start)),
+            b'<' if rest.len() > 1 && rest[1] == b'<' => Ok((Lx::LeftShift, 2, start)),
+            b'<' if rest.len() > 1 && rest[1] == b'=' => Ok((Lx::Leq, 2, start)),
+            b'<' => Ok((Lx::Less, 1, start)),
+            b'>' if rest.len() > 1 && rest[1] == b'>' => Ok((Lx::RightShift, 2, start)),
+            b'>' if rest.len() > 1 && rest[1] == b'=' => Ok((Lx::Geq, 2, start)),
+            b'>' => Ok((Lx::Greater, 1, start)),
+            b'(' => Ok((Lx::OpenParen, 1, start)),
+            b')' => Ok((Lx::CloseParen, 1, start)),
+            b'+' => Ok((Lx::Plus, 1, start)),
+            b'-' => Ok((Lx::Minus, 1, start)),
+            b',' => Ok((Lx::Comma, 1, start)),
+            b'/' => Ok((Lx::Div, 1, start)),
+            b'%' => Ok((Lx::Mod, 1, start)),
+            b'^' => Ok((Lx::BitXor, 1, start)),
+            b'~' => Ok((Lx::BitNot, 1, start)),
+            b'?' => Ok((Lx::Question, 1, start)),
+            b':' => Ok((Lx::Colon, 1, start)),
+            _ => {
+                if let Some(op) = word_op(rest) {
+                    return Ok((op, 2, start));
+                }
+                if b.is_ascii_digit() || b == b'.' {
+                    if let Some((len, dbl)) = scan_number(rest) {
+                        let end = start + len;
+                        if end >= n || !is_bareword(e[end]) {
+                            return Ok((Lx::Number, len, start));
+                        }
+                        if matches!(
+                            word_op(&e[end..]),
+                            Some(Lx::Streq)
+                                | Some(Lx::Strneq)
+                                | Some(Lx::In)
+                                | Some(Lx::Ni)
+                                | Some(Lx::StrLt)
+                                | Some(Lx::StrLe)
+                                | Some(Lx::StrGt)
+                                | Some(Lx::StrGe)
+                        ) {
+                            return Ok((Lx::Number, len, start));
+                        }
+                        if dbl {
+                            return Ok((Lx::Number, len, start));
+                        }
+                    }
+                }
+                if !is_bareword(b) || b == b'_' {
+                    let mut i = 1;
+                    while i < rest.len() && (rest[i] & 0xC0) == 0x80 {
+                        i += 1;
+                    }
+                    return Ok((Lx::Invalid, i, start));
+                }
+                let mut i = 0;
+                while i < rest.len() && is_bareword(rest[i]) {
+                    i += 1;
+                }
+                Ok((Lx::Bareword, i, start))
+            }
+        }
     }
 }
 
@@ -284,25 +625,147 @@ fn word_trailer(e: &[u8], i: usize) -> bool {
     }
 }
 
-fn_rows! {
-    /// Scan a `[` script with Tcl word rules inside: quoted and braced words
-    /// start only at word boundaries (mid-word quotes/braces are literal),
-    /// with the extra-characters rule after their close; `$` references and
-    /// nested `[` scripts work anywhere.  `{*}` at a word start followed by
-    /// non-whitespace that isn't a command end is word expansion (tclParse.c
-    /// Tcl_ParseCommand): the rest of the word re-parses fresh.  Returns the
-    /// index of the matching `]`.
-     fn scan_script(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> { let (mut i, mut word_start, mut cmd_start) = (open + 1, true, true); while i < e.len() { let c = e[i]; if c == b']' { return Ok(i); } if word_boundary(c) { word_start = true; cmd_start |= matches!(c, b'\n' | b';'); i += 1; continue; } match c { b'#' if cmd_start => { i = scan::skip_comment(e, i); continue; } b'\\' => { i += 2; let was_nl = i >= 1 && e[i - 1] == b'\n'; let was_crlf = i >= 2 && e[i - 2] == b'\r' && e[i - 1] == b'\n'; word_start = was_nl || was_crlf; cmd_start = false; } b'[' => { i = skip_bracket(e, i, raw)?; word_start = false; cmd_start = false; } b'"' | b'{' if word_start => { cmd_start = false; if e[i] == b'"' && raw { if let Some((hashes, open_len)) = scan::raw_opener_at(e, i) { let after = scan::skip_raw_string(e, i, hashes, open_len).map_err(scan_fail_err)?; if !word_trailer(e, after) { return Err(( "extra characters after close-raw-string".to_string(), after, 0, )); } i = after; continue; } } let (closed, reason) = if e[i] == b'"' { ( scan_nested(e, i, raw, scan_quoted)?, "extra characters after close-quote", ) } else { (scan_braced(e, i)?, "extra characters after close-brace") }; let after = closed + 1; let expands = e[i] == b'{' && closed == i + 2 && e[i + 1] == b'*' && e.get(after) .is_some_and(|&c| !word_boundary(c) && c != b';'); if !expands && !word_trailer(e, after) { return Err((reason.to_string(), after, 0)); } word_start = expands; i = after; } b'$' => { i = scan::skip_var_ref_with_options( e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw, ) .map_err(scan_fail_err)?; word_start = false; cmd_start = false; } _ => { i += 1; word_start = false; cmd_start = false; } } } Err(("missing close-bracket".to_string(), open, 1)) }
+/// Scan a `[` script with Tcl word rules inside: quoted and braced words
+/// start only at word boundaries (mid-word quotes/braces are literal),
+/// with the extra-characters rule after their close; `$` references and
+/// nested `[` scripts work anywhere.  `{*}` at a word start followed by
+/// non-whitespace that isn't a command end is word expansion (tclParse.c
+/// Tcl_ParseCommand): the rest of the word re-parses fresh.  Returns the
+/// index of the matching `]`.
+fn scan_script(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> {
+    let (mut i, mut word_start, mut cmd_start) = (open + 1, true, true);
+    while i < e.len() {
+        let c = e[i];
+        if c == b']' {
+            return Ok(i);
+        }
+        if word_boundary(c) {
+            word_start = true;
+            cmd_start |= matches!(c, b'\n' | b';');
+            i += 1;
+            continue;
+        }
+        match c {
+            b'#' if cmd_start => {
+                i = scan::skip_comment(e, i);
+                continue;
+            }
+            b'\\' => {
+                i += 2;
+                let was_nl = i >= 1 && e[i - 1] == b'\n';
+                let was_crlf = i >= 2 && e[i - 2] == b'\r' && e[i - 1] == b'\n';
+                word_start = was_nl || was_crlf;
+                cmd_start = false;
+            }
+            b'[' => {
+                i = skip_bracket(e, i, raw)?;
+                word_start = false;
+                cmd_start = false;
+            }
+            b'"' | b'{' if word_start => {
+                cmd_start = false;
+                if e[i] == b'"' && raw {
+                    if let Some((hashes, open_len)) = scan::raw_opener_at(e, i) {
+                        let after =
+                            scan::skip_raw_string(e, i, hashes, open_len).map_err(scan_fail_err)?;
+                        if !word_trailer(e, after) {
+                            return Err((
+                                "extra characters after close-raw-string".to_string(),
+                                after,
+                                0,
+                            ));
+                        }
+                        i = after;
+                        continue;
+                    }
+                }
+                let (closed, reason) = if e[i] == b'"' {
+                    (
+                        scan_nested(e, i, raw, scan_quoted)?,
+                        "extra characters after close-quote",
+                    )
+                } else {
+                    (scan_braced(e, i)?, "extra characters after close-brace")
+                };
+                let after = closed + 1;
+                let expands = e[i] == b'{'
+                    && closed == i + 2
+                    && e[i + 1] == b'*'
+                    && e.get(after)
+                        .is_some_and(|&c| !word_boundary(c) && c != b';');
+                if !expands && !word_trailer(e, after) {
+                    return Err((reason.to_string(), after, 0));
+                }
+                word_start = expands;
+                i = after;
+            }
+            b'$' => {
+                i = scan::skip_var_ref_with_options(
+                    e,
+                    i,
+                    SCAN_DEPTH.with(|d| d.get() as usize),
+                    raw,
+                )
+                .map_err(scan_fail_err)?;
+                word_start = false;
+                cmd_start = false;
+            }
+            _ => {
+                i += 1;
+                word_start = false;
+                cmd_start = false;
+            }
+        }
+    }
+    Err(("missing close-bracket".to_string(), open, 1))
 }
 
-fn_rows! {
-    /// Scan a `$` variable reference: `$name`, `${...}`, or `$name(index)`.
-    /// Returns the end offset.  `$` with no name raises `invalid
-    /// character "$"`; an unterminated array index raises `missing )`
-    /// blaming the `(`.  Index text follows tclsh 8.6 rules: only `)`
-    /// terminates it, quotes and braces are plain text, while `$`
-    /// references, `[` scripts, and backslash escapes substitute.
-     fn scan_variable(e: &[u8], dollar: usize, raw: bool) -> Result<usize, ScanErr> { let mut i = dollar + 1; if i >= e.len() { return Err(("invalid character \"$\"".to_string(), dollar, 1)); } if e[i] == b'{' { return scan::skip_braced(e, i, "missing close-brace for variable name") .map_err(scan_fail_err); } while i < e.len() && (e[i].is_ascii_alphanumeric() || matches!(e[i], b'_' | b':') || e[i] >= 0x80) { i += 1; } if e.get(i) != Some(&b'(') { return if i == dollar + 1 { Err(("invalid character \"$\"".to_string(), dollar, 1)) } else { Ok(i) }; } let open = i; i += 1; while i < e.len() { match e[i] { b')' => return Ok(i + 1), b'\\' => i += 2, b'[' => i = skip_bracket(e, i, raw)?, b'$' => i = scan_nested(e, i, raw, scan_variable)?, b'(' | b'"' | b'{' | b'}' => { return Err(( "invalid character in array index".to_string(), open, i - open + 1, )) } _ => i += 1, } } Err(("missing )".to_string(), open, 1)) }
+/// Scan a `$` variable reference: `$name`, `${...}`, or `$name(index)`.
+/// Returns the end offset.  `$` with no name raises `invalid
+/// character "$"`; an unterminated array index raises `missing )`
+/// blaming the `(`.  Index text follows tclsh 8.6 rules: only `)`
+/// terminates it, quotes and braces are plain text, while `$`
+/// references, `[` scripts, and backslash escapes substitute.
+fn scan_variable(e: &[u8], dollar: usize, raw: bool) -> Result<usize, ScanErr> {
+    let mut i = dollar + 1;
+    if i >= e.len() {
+        return Err(("invalid character \"$\"".to_string(), dollar, 1));
+    }
+    if e[i] == b'{' {
+        return scan::skip_braced(e, i, "missing close-brace for variable name")
+            .map_err(scan_fail_err);
+    }
+    while i < e.len()
+        && (e[i].is_ascii_alphanumeric() || matches!(e[i], b'_' | b':') || e[i] >= 0x80)
+    {
+        i += 1;
+    }
+    if e.get(i) != Some(&b'(') {
+        return if i == dollar + 1 {
+            Err(("invalid character \"$\"".to_string(), dollar, 1))
+        } else {
+            Ok(i)
+        };
+    }
+    let open = i;
+    i += 1;
+    while i < e.len() {
+        match e[i] {
+            b')' => return Ok(i + 1),
+            b'\\' => i += 2,
+            b'[' => i = skip_bracket(e, i, raw)?,
+            b'$' => i = scan_nested(e, i, raw, scan_variable)?,
+            b'(' | b'"' | b'{' | b'}' => {
+                return Err((
+                    "invalid character in array index".to_string(),
+                    open,
+                    i - open + 1,
+                ))
+            }
+            _ => i += 1,
+        }
+    }
+    Err(("missing )".to_string(), open, 1))
 }
 
 // TclParseNumber subset: recognize a numeric token at the start of
@@ -378,15 +841,68 @@ mod scan_consistency {
         }
     }
 
-    fn_rows! {
-        /// 语料装载：judge/corpus/*.tcl + judge/probes/*.tcl（总字节上限
-        /// 4MB）；语料缺席（如打包环境）时退回内置种子——测试仍验证
-        /// 变异空间，只是少了 oracle 钉过的输入.
-         fn load_seeds() -> Vec<String> { let mut seeds: Vec<String> = include_str!("../../data/expr_check_seed_words.txt") .lines() .map(String::from) .collect(); seeds.push(SCAN_DIVERGE_SEED.trim().to_string()); let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../judge"); let mut total = 0usize; for dir in ["corpus", "probes"] { let mut paths: Vec<_> = std::fs::read_dir(base.join(dir)) .into_iter() .flatten() .flatten() .map(|e| e.path()) .filter(|p| p.extension().is_some_and(|e| e == "tcl")) .collect(); paths.sort(); for p in paths { let Ok(text) = std::fs::read_to_string(&p) else { continue; }; if total + text.len() > 4_000_000 { break; } total += text.len(); seeds.push(text); } } seeds }
+    /// 语料装载：judge/corpus/*.tcl + judge/probes/*.tcl（总字节上限
+    /// 4MB）；语料缺席（如打包环境）时退回内置种子——测试仍验证
+    /// 变异空间，只是少了 oracle 钉过的输入.
+    fn load_seeds() -> Vec<String> {
+        let mut seeds: Vec<String> = include_str!("../../data/expr_check_seed_words.txt")
+            .lines()
+            .map(String::from)
+            .collect();
+        seeds.push(SCAN_DIVERGE_SEED.trim().to_string());
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../judge");
+        let mut total = 0usize;
+        for dir in ["corpus", "probes"] {
+            let mut paths: Vec<_> = std::fs::read_dir(base.join(dir))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "tcl"))
+                .collect();
+            paths.sort();
+            for p in paths {
+                let Ok(text) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
+                if total + text.len() > 4_000_000 {
+                    break;
+                }
+                total += text.len();
+                seeds.push(text);
+            }
+        }
+        seeds
     }
 
-    fn_rows! {
-         fn mutate(s: &str, rng: &mut XorShift) -> String { let mut v = s.as_bytes().to_vec(); const SPECIAL: &[u8] = b"[]{}\"$;\\#\n\r ab"; match rng.next() % 5 { 0 => v.truncate(rng.below(v.len() + 1)), 1 if !v.is_empty() => { let n = v.len(); let (a, b) = (rng.below(n), rng.below(n)); let seg = v[a.min(b)..a.max(b) + 1].to_vec(); let at = rng.below(n + 1); let tail = v.split_off(at); v.extend_from_slice(&seg); v.extend(tail); } 2 => { let c = SPECIAL[rng.below(SPECIAL.len())]; v.insert(rng.below(v.len() + 1), c); } 3 if !v.is_empty() => { v.remove(rng.below(v.len())); } 4 if !v.is_empty() => { let i = rng.below(v.len()); v[i] = SPECIAL[rng.below(SPECIAL.len())]; } _ => {} } String::from_utf8_lossy(&v).into_owned() }
+    fn mutate(s: &str, rng: &mut XorShift) -> String {
+        let mut v = s.as_bytes().to_vec();
+        const SPECIAL: &[u8] = b"[]{}\"$;\\#\n\r ab";
+        match rng.next() % 5 {
+            0 => v.truncate(rng.below(v.len() + 1)),
+            1 if !v.is_empty() => {
+                let n = v.len();
+                let (a, b) = (rng.below(n), rng.below(n));
+                let seg = v[a.min(b)..a.max(b) + 1].to_vec();
+                let at = rng.below(n + 1);
+                let tail = v.split_off(at);
+                v.extend_from_slice(&seg);
+                v.extend(tail);
+            }
+            2 => {
+                let c = SPECIAL[rng.below(SPECIAL.len())];
+                v.insert(rng.below(v.len() + 1), c);
+            }
+            3 if !v.is_empty() => {
+                v.remove(rng.below(v.len()));
+            }
+            4 if !v.is_empty() => {
+                let i = rng.below(v.len());
+                v[i] = SPECIAL[rng.below(SPECIAL.len())];
+            }
+            _ => {}
+        }
+        String::from_utf8_lossy(&v).into_owned()
     }
 
     // 不变量：expr 预检与共享原语在同一 `[...]` 上——(a) 双 Ok 端点

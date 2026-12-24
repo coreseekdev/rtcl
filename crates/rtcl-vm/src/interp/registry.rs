@@ -458,8 +458,10 @@ impl Interp {
         self.register_table(CMD_TABLE_TEST_SUPPORT_PKG);
     }
 
-    short_unit_methods! {
-        fn register_table(&mut self, table: &[CmdEntry]) { for entry in table { self.register_entry(entry); } }
+    fn register_table(&mut self, table: &[CmdEntry]) {
+        for entry in table {
+            self.register_entry(entry);
+        }
     }
 
     /// Insert a `CmdEntry` into the interpreter tables.
@@ -804,8 +806,8 @@ impl Interp {
         }
         None
     }
-    short_ret_methods! {
-        pub fn command_exists(&self, name: &str) -> bool { self.cmd.builtin_contains(name) || self.cmd.proc_contains(name) }
+    pub fn command_exists(&self, name: &str) -> bool {
+        self.cmd.builtin_contains(name) || self.cmd.proc_contains(name)
     }
 }
 

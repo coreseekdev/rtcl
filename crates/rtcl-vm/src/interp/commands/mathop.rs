@@ -19,8 +19,12 @@ use crate::interp::Interp;
 use crate::types::expr_ops;
 use crate::value::Value;
 
-row_fns! {
-    fn check_arity(args: &[Value], cond: bool, sig: &str) -> Result<()> { if cond { Err(arity_invoked(&args[0], sig)) } else { Ok(()) } }
+fn check_arity(args: &[Value], cond: bool, sig: &str) -> Result<()> {
+    if cond {
+        Err(arity_invoked(&args[0], sig))
+    } else {
+        Ok(())
+    }
 }
 
 pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -119,12 +123,20 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-row_fns! {
-    fn arity_invoked(invoked: &Value, sig: &str) -> Error { Error::wrong_args_msg(format!("wrong # args: should be \"{} {}\"", invoked.as_str(), sig)) }
+fn arity_invoked(invoked: &Value, sig: &str) -> Error {
+    Error::wrong_args_msg(format!(
+        "wrong # args: should be \"{} {}\"",
+        invoked.as_str(),
+        sig
+    ))
 }
 
-row_fns! {
-    fn fold_identity(op: &str) -> i64 { match op { "&" => -1, "*" | "**" => 1, _ => 0 } }
+fn fold_identity(op: &str) -> i64 {
+    match op {
+        "&" => -1,
+        "*" | "**" => 1,
+        _ => 0,
+    }
 }
 
 fn fold(op: &str, rest: &[Value]) -> Result<Value> {
@@ -159,8 +171,10 @@ fn fold(op: &str, rest: &[Value]) -> Result<Value> {
     Ok(acc)
 }
 
-row_fns! {
-    fn chain(rest: &[Value], f: impl Fn(&Value, &Value) -> bool) -> Result<Value> { Ok(Value::from_int(rest.windows(2).all(|w| f(&w[0], &w[1])) as i64)) }
+fn chain(rest: &[Value], f: impl Fn(&Value, &Value) -> bool) -> Result<Value> {
+    Ok(Value::from_int(
+        rest.windows(2).all(|w| f(&w[0], &w[1])) as i64
+    ))
 }
 
 #[cfg(test)]

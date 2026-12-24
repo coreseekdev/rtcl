@@ -68,9 +68,18 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 // ---------- pwd ----------
 
-row_fns! {
-    #[cfg(feature = "file")]
-    pub fn cmd_pwd(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 1 { Err(wa(args.len(), "pwd", 1, "")) } else { Ok(Value::from_str(&interp.zip_cwd.clone().unwrap_or_else(|| interp.host.host_fs.pwd()))) } }
+#[cfg(feature = "file")]
+pub fn cmd_pwd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 1 {
+        Err(wa(args.len(), "pwd", 1, ""))
+    } else {
+        Ok(Value::from_str(
+            &interp
+                .zip_cwd
+                .clone()
+                .unwrap_or_else(|| interp.host.host_fs.pwd()),
+        ))
+    }
 }
 
 // ---------- sleep ----------
@@ -124,9 +133,10 @@ pub fn cmd_kill(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     kill_process(parse_pid(pid_str)?, signal)
 }
 
-row_fns! {
-    #[cfg(any(feature = "signal", feature = "exec"))]
-    fn parse_pid(s: &str) -> Result<u32> { s.parse::<u32>().map_err(|_| err!("expected integer but got \"{}\"", s)) }
+#[cfg(any(feature = "signal", feature = "exec"))]
+fn parse_pid(s: &str) -> Result<u32> {
+    s.parse::<u32>()
+        .map_err(|_| err!("expected integer but got \"{}\"", s))
 }
 
 #[cfg(all(feature = "signal", unix))]
@@ -255,9 +265,11 @@ fn wait_process(interp: &mut Interp, pid: u32, nohang: bool) -> Result<Value> {
     Ok(Value::from_str(&format!("{pid} NONE 0")))
 }
 
-row_fns! {
-    #[cfg(all(feature = "exec", not(unix)))]
-    fn wait_process(_interp: &mut Interp, pid: u32, _nohang: bool) -> Result<Value> { Err(err!("wait is not fully supported on this platform for pid {pid}")) }
+#[cfg(all(feature = "exec", not(unix)))]
+fn wait_process(_interp: &mut Interp, pid: u32, _nohang: bool) -> Result<Value> {
+    Err(err!(
+        "wait is not fully supported on this platform for pid {pid}"
+    ))
 }
 
 #[cfg(test)]

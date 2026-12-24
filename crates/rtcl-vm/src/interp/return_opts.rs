@@ -166,7 +166,53 @@ impl ReturnOptions {
         self
     }
 
-    fn_rows! {
-        pub fn render(&self) -> Value { let q = |s: &str| tcl_quote(s); let ec = self.error_code.as_deref().unwrap_or("NONE"); let ei = self.error_info.as_deref().unwrap_or(""); let es = self.error_stack.as_deref().unwrap_or(""); let keys = match self.layout { OptionsLayout::Plain => KEYS_PLAIN, OptionsLayout::ErrorRaise => KEYS_RAISE, OptionsLayout::ErrorPayloadFirst => KEYS_PAYLOAD_FIRST, OptionsLayout::ErrorParseStackLast => KEYS_PARSE_STACK_LAST, OptionsLayout::ReturnWithEc => KEYS_RETURN_WITH_EC, OptionsLayout::ReturnErrorNoEc => KEYS_RETURN_ERROR_NO_EC, }; let val = |k: &str| -> String { match k { "-code" => self.code.to_string(), "-level" => self.level.to_string(), "-errorstack" => q(es), "-errorcode" => q(ec), "-errorinfo" => q(ei), _ => self.error_line.to_string(), } }; let pairs: Vec<(String, String)> = keys.split(' ').map(|k| (k.to_string(), val(k))).collect();               let mut out_pairs: Vec<(String, String)> = self .extra .iter() .map(|(k, v)| (k.clone(), q(v.as_str()))) .collect(); for (k, v) in pairs { if let Some(slot) = out_pairs.iter_mut().find(|(ek, _)| ek == &k) { slot.1 = v; } else { out_pairs.push((k, v)); } } let mut out = out_pairs .into_iter() .map(|(k, v)| format!("{k} {v}")) .collect::<Vec<_>>() .join(" "); for (tag, val) in [("-data", &self.data), ("-during", &self.during)] { if let Some(d) = val { out.push_str(&format!(" {tag} {}", q(d))); } } Value::from_str(&out) }
+    pub fn render(&self) -> Value {
+        let q = |s: &str| tcl_quote(s);
+        let ec = self.error_code.as_deref().unwrap_or("NONE");
+        let ei = self.error_info.as_deref().unwrap_or("");
+        let es = self.error_stack.as_deref().unwrap_or("");
+        let keys = match self.layout {
+            OptionsLayout::Plain => KEYS_PLAIN,
+            OptionsLayout::ErrorRaise => KEYS_RAISE,
+            OptionsLayout::ErrorPayloadFirst => KEYS_PAYLOAD_FIRST,
+            OptionsLayout::ErrorParseStackLast => KEYS_PARSE_STACK_LAST,
+            OptionsLayout::ReturnWithEc => KEYS_RETURN_WITH_EC,
+            OptionsLayout::ReturnErrorNoEc => KEYS_RETURN_ERROR_NO_EC,
+        };
+        let val = |k: &str| -> String {
+            match k {
+                "-code" => self.code.to_string(),
+                "-level" => self.level.to_string(),
+                "-errorstack" => q(es),
+                "-errorcode" => q(ec),
+                "-errorinfo" => q(ei),
+                _ => self.error_line.to_string(),
+            }
+        };
+        let pairs: Vec<(String, String)> =
+            keys.split(' ').map(|k| (k.to_string(), val(k))).collect();
+        let mut out_pairs: Vec<(String, String)> = self
+            .extra
+            .iter()
+            .map(|(k, v)| (k.clone(), q(v.as_str())))
+            .collect();
+        for (k, v) in pairs {
+            if let Some(slot) = out_pairs.iter_mut().find(|(ek, _)| ek == &k) {
+                slot.1 = v;
+            } else {
+                out_pairs.push((k, v));
+            }
+        }
+        let mut out = out_pairs
+            .into_iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for (tag, val) in [("-data", &self.data), ("-during", &self.during)] {
+            if let Some(d) = val {
+                out.push_str(&format!(" {tag} {}", q(d)));
+            }
+        }
+        Value::from_str(&out)
     }
 }

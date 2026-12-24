@@ -450,20 +450,37 @@ impl Channel for ZlibTransformChannel {
     }
 
     // 用户级 EOF 由下一次读触发（与 pipeline 通道同律，zlib-8.5）。
-    delegate_channel_methods! {
-        /// EOF 视图：真 EOF（stream_done/底层尽）——**瞬态 blocked 面不视
-        /// EOF**（reader 在空表上预置 at_eof；blocked 位在席 = 让回泵程——
-        /// iocmd-8.3 的 fcopy 源 pending 裁决 = blocked && !eof）。
-        fn set_transform_buffering(&mut self, b: crate::channel::Buffering) { self.buffering = b }
-        fn clear_at_eof(&mut self) { self.at_eof = false }
-        // oracle：变换通道 seek → `error during seek on "x": invalid argument`（EINVAL）。
-        fn seek(&mut self, _whence: io::SeekFrom) -> io::Result<u64> { Err(io::Error::from_raw_os_error(22)) }
-        // oracle：`chan tell` 恒 -1（cmd_tell 把 Err 映射为 -1）。
-        fn tell(&mut self) -> io::Result<u64> { Err(io::Error::new(io::ErrorKind::Unsupported, "no position on transform channel")) }
-        fn eof(&self) -> bool { self.at_eof && !self.would_block }
-        fn buf_consume(&mut self, n: usize) { self.consume(n) }
-        fn input_blocked(&self) -> bool { self.would_block }
-        fn set_input_blocked(&mut self, blocked: bool) { self.would_block = blocked }
+    /// EOF 视图：真 EOF（stream_done/底层尽）——**瞬态 blocked 面不视
+    /// EOF**（reader 在空表上预置 at_eof；blocked 位在席 = 让回泵程——
+    /// iocmd-8.3 的 fcopy 源 pending 裁决 = blocked && !eof）。
+    fn set_transform_buffering(&mut self, b: crate::channel::Buffering) {
+        self.buffering = b
+    }
+    fn clear_at_eof(&mut self) {
+        self.at_eof = false
+    }
+    // oracle：变换通道 seek → `error during seek on "x": invalid argument`（EINVAL）。
+    fn seek(&mut self, _whence: io::SeekFrom) -> io::Result<u64> {
+        Err(io::Error::from_raw_os_error(22))
+    }
+    // oracle：`chan tell` 恒 -1（cmd_tell 把 Err 映射为 -1）。
+    fn tell(&mut self) -> io::Result<u64> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no position on transform channel",
+        ))
+    }
+    fn eof(&self) -> bool {
+        self.at_eof && !self.would_block
+    }
+    fn buf_consume(&mut self, n: usize) {
+        self.consume(n)
+    }
+    fn input_blocked(&self) -> bool {
+        self.would_block
+    }
+    fn set_input_blocked(&mut self, blocked: bool) {
+        self.would_block = blocked
     }
 
     fn set_at_eof(&mut self) {
@@ -505,29 +522,59 @@ impl Channel for ZlibTransformChannel {
         self.inner.configure(cfg);
     }
 
-    delegate_channel_methods! {
-        fn is_readable(&self) -> bool { self.inner.is_readable() }
-        fn is_writable(&self) -> bool { self.inner.is_writable() }
-        fn channel_type(&self) -> &'static str { self.inner.channel_type() }
-        fn pids(&self) -> Vec<u32> { self.inner.pids() }
-        fn sock_peer_addr(&mut self) -> Option<io::Result<crate::host::NetAddr>> { self.inner.sock_peer_addr() }
-        fn sock_local_addr(&self) -> Option<io::Result<crate::host::NetAddr>> { self.inner.sock_local_addr() }
-        fn sock_connecting(&mut self) -> Option<bool> { self.inner.sock_connecting() }
-        fn sock_error(&mut self) -> Option<Option<io::Error>> { self.inner.sock_error() }
-        fn sock_keepalive(&self) -> Option<io::Result<bool>> { self.inner.sock_keepalive() }
-        fn set_sock_keepalive(&mut self, enable: bool) -> Option<io::Result<()>> { self.inner.set_sock_keepalive(enable) }
-        fn sock_nodelay(&self) -> Option<io::Result<bool>> { self.inner.sock_nodelay() }
-        fn set_sock_nodelay(&mut self, enable: bool) -> Option<io::Result<()>> { self.inner.set_sock_nodelay(enable) }
-        fn accept_pending(&mut self) -> Vec<io::Result<(Box<dyn crate::host::NetStream>, crate::host::NetAddr)>> { self.inner.accept_pending() }
-        fn sock_local_addrs(&self) -> Option<io::Result<Vec<crate::host::NetAddr>>> { self.inner.sock_local_addrs() }
-        #[cfg(feature = "net")]
-        fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> { self.inner.watch_handles() }
+    fn is_readable(&self) -> bool {
+        self.inner.is_readable()
+    }
+    fn is_writable(&self) -> bool {
+        self.inner.is_writable()
+    }
+    fn channel_type(&self) -> &'static str {
+        self.inner.channel_type()
+    }
+    fn pids(&self) -> Vec<u32> {
+        self.inner.pids()
+    }
+    fn sock_peer_addr(&mut self) -> Option<io::Result<crate::host::NetAddr>> {
+        self.inner.sock_peer_addr()
+    }
+    fn sock_local_addr(&self) -> Option<io::Result<crate::host::NetAddr>> {
+        self.inner.sock_local_addr()
+    }
+    fn sock_connecting(&mut self) -> Option<bool> {
+        self.inner.sock_connecting()
+    }
+    fn sock_error(&mut self) -> Option<Option<io::Error>> {
+        self.inner.sock_error()
+    }
+    fn sock_keepalive(&self) -> Option<io::Result<bool>> {
+        self.inner.sock_keepalive()
+    }
+    fn set_sock_keepalive(&mut self, enable: bool) -> Option<io::Result<()>> {
+        self.inner.set_sock_keepalive(enable)
+    }
+    fn sock_nodelay(&self) -> Option<io::Result<bool>> {
+        self.inner.sock_nodelay()
+    }
+    fn set_sock_nodelay(&mut self, enable: bool) -> Option<io::Result<()>> {
+        self.inner.set_sock_nodelay(enable)
+    }
+    fn accept_pending(
+        &mut self,
+    ) -> Vec<io::Result<(Box<dyn crate::host::NetStream>, crate::host::NetAddr)>> {
+        self.inner.accept_pending()
+    }
+    fn sock_local_addrs(&self) -> Option<io::Result<Vec<crate::host::NetAddr>>> {
+        self.inner.sock_local_addrs()
+    }
+    #[cfg(feature = "net")]
+    fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
+        self.inner.watch_handles()
     }
 
     // full/line 缓冲下 puts 的自动 flush 不喂引擎（full 留到显式 flush；
     // line 由 write_bytes 见 '\n' 喂引擎；none 即写即喂）。
-    delegate_channel_methods! {
-        fn flush_deferred(&self) -> bool { self.buffering != crate::channel::Buffering::None || self.inner.flush_deferred() }
+    fn flush_deferred(&self) -> bool {
+        self.buffering != crate::channel::Buffering::None || self.inner.flush_deferred()
     }
 
     #[cfg(feature = "net")]

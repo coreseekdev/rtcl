@@ -29,8 +29,8 @@ use crate::value::Value;
 // dlopen 后端能力谓词单源（同 icu_ffi 门形：unix 且非 wasm32）。
 // c99.rs 数学面、compat.rs stub、icu_ffi.rs 与本仓 dlopen 后端的
 // FFI 门全部取此单一 cfg 形——wasm 组合编译期即落统一错误臂。
-row_fns! {
-    pub fn native_dlopen_available() -> bool { cfg!(all(any(unix, windows), not(target_arch = "wasm32"))) }
+pub fn native_dlopen_available() -> bool {
+    cfg!(all(any(unix, windows), not(target_arch = "wasm32")))
 }
 
 /// path 形装载的统一后端（`load /x.so` 错误臂单源）：native dlopen
@@ -77,16 +77,45 @@ fn parse_option_window(
     Ok((i, nocomplain))
 }
 
-row_fns! {
-    fn load_option_window(interp: &mut Interp, args: &[Value]) -> Result<usize> { parse_option_window(interp, args, ["-global", "-lazy"], "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?", "load", true).map(|(i, _)| i) }
-    fn unload_option_window(interp: &mut Interp, args: &[Value]) -> Result<(usize, bool)> { parse_option_window(interp, args, ["-nocomplain", "-keeplibrary"], "?-switch ...? fileName ?prefix? ?interp?", "unload", false) }
-    fn nonempty_arg(args: &[Value], idx: usize) -> Option<&str> { args.get(idx).map(Value::as_str).filter(|s| !s.is_empty()) }
+fn load_option_window(interp: &mut Interp, args: &[Value]) -> Result<usize> {
+    parse_option_window(
+        interp,
+        args,
+        ["-global", "-lazy"],
+        "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?",
+        "load",
+        true,
+    )
+    .map(|(i, _)| i)
+}
+fn unload_option_window(interp: &mut Interp, args: &[Value]) -> Result<(usize, bool)> {
+    parse_option_window(
+        interp,
+        args,
+        ["-nocomplain", "-keeplibrary"],
+        "?-switch ...? fileName ?prefix? ?interp?",
+        "unload",
+        false,
+    )
+}
+fn nonempty_arg(args: &[Value], idx: usize) -> Option<&str> {
+    args.get(idx).map(Value::as_str).filter(|s| !s.is_empty())
 }
 
 // Run `f` on the child interp named by the third argument when present,
 // else on `interp` itself; failed child lookup raises in `interp`.
-row_fns! {
-    fn with_child_or(interp: &mut Interp, path: Option<&str>, f: impl FnOnce(&mut Interp) -> Result<Value>) -> Result<Value> { match path { Some(path) => match super::interp_cmd::with_child(interp, path, f) { Ok(inner) => inner, Err(e) => Err(e.raise(interp)) }, None => f(interp) } }
+fn with_child_or(
+    interp: &mut Interp,
+    path: Option<&str>,
+    f: impl FnOnce(&mut Interp) -> Result<Value>,
+) -> Result<Value> {
+    match path {
+        Some(path) => match super::interp_cmd::with_child(interp, path, f) {
+            Ok(inner) => inner,
+            Err(e) => Err(e.raise(interp)),
+        },
+        None => f(interp),
+    }
 }
 
 pub fn path_load_unavailable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -380,9 +409,34 @@ mod tests {
 
     const CASES: &str = include_str!("data/dynmod_cases.txt");
 
-    row_fns! {
-        fn new_module_interp() -> Interp { let mut interp = Interp::new(); interp.eval(include_str!("data/dynmod_setup.tcl")).unwrap(); let commands = ["add", "version"].into_iter().map(|c| (format!("::myext::{c}"), vec!["fake_bridge".to_string(), "myext".to_string(), c.to_string()])).collect(); interp.register_runtime_module(RuntimeModuleCommands { name: "myext".to_string(), commands }); interp }
-        fn ev(script: &str) -> String { new_module_interp().eval(script).unwrap().as_str().to_string() }
+    fn new_module_interp() -> Interp {
+        let mut interp = Interp::new();
+        interp.eval(include_str!("data/dynmod_setup.tcl")).unwrap();
+        let commands = ["add", "version"]
+            .into_iter()
+            .map(|c| {
+                (
+                    format!("::myext::{c}"),
+                    vec![
+                        "fake_bridge".to_string(),
+                        "myext".to_string(),
+                        c.to_string(),
+                    ],
+                )
+            })
+            .collect();
+        interp.register_runtime_module(RuntimeModuleCommands {
+            name: "myext".to_string(),
+            commands,
+        });
+        interp
+    }
+    fn ev(script: &str) -> String {
+        new_module_interp()
+            .eval(script)
+            .unwrap()
+            .as_str()
+            .to_string()
     }
 
     macro_rules! dyn_case_tests {

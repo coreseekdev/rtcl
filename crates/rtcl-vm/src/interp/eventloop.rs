@@ -79,9 +79,9 @@ pub struct OwnedEvent {
 }
 
 impl OwnedEvent {
-    short_ret_methods! {
-        /// `after info` 可见性：只有排程面事件入列（通道事件是内部面）。
-        fn visible(&self) -> bool { self.kind == EventKind::After }
+    /// `after info` 可见性：只有排程面事件入列（通道事件是内部面）。
+    fn visible(&self) -> bool {
+        self.kind == EventKind::After
     }
 }
 
@@ -201,37 +201,54 @@ fn resolve_owner(current: &Interp, owner: &OwnerHandle) -> Option<*mut Interp> {
 
 // ── 排程 / 取消 / info（AfterAssocData 每 interp 视图）──────────
 
-short_ret_methods! {
-    fn now_ms(interp: &Interp) -> u64 { interp.host.clock.now_ms() as u64 }
+fn now_ms(interp: &Interp) -> u64 {
+    interp.host.clock.now_ms() as u64
 }
 
-fn_block! {
-    /// 排程一个事件（所有者 = 调用 interp）。返回事件 id。
-    /// - After 类：id = 线程级 afterId（oracle tsdPtr->afterId 律），
-    ///   fire_at = now + delay（idle = 0）。
-    /// - Channel 类：id = CHAN_ID_BASE 段独立序（**不占 afterId**——oracle
-    ///   的 accept/fileevent 回调不在 after 号空间）；fire_at = 0——入队
-    ///   事件在本泵程的分派单点先于计时器批求值（旧「泵送先于计时器」
-    ///   的序律保持）。
-    pub fn schedule_event(interp: &mut Interp, delay_ms: u64, script: String, is_idle: bool, info_domain: u8, info_abs_us: i64, kind: EventKind,) -> u64 {
-        let owner = owner_handle(interp);
-        with_loop(|el| {
-            let (id, fire_at_ms) = if matches!(&kind, EventKind::After) {
-                let id = el.next_event_id;
-                el.next_event_id += 1;
-                let fire = if is_idle { 0 } else { now_ms(interp) + delay_ms };
-                (id, fire)
+/// 排程一个事件（所有者 = 调用 interp）。返回事件 id。
+/// - After 类：id = 线程级 afterId（oracle tsdPtr->afterId 律），
+///   fire_at = now + delay（idle = 0）。
+/// - Channel 类：id = CHAN_ID_BASE 段独立序（**不占 afterId**——oracle
+///   的 accept/fileevent 回调不在 after 号空间）；fire_at = 0——入队
+///   事件在本泵程的分派单点先于计时器批求值（旧「泵送先于计时器」
+///   的序律保持）。
+pub fn schedule_event(
+    interp: &mut Interp,
+    delay_ms: u64,
+    script: String,
+    is_idle: bool,
+    info_domain: u8,
+    info_abs_us: i64,
+    kind: EventKind,
+) -> u64 {
+    let owner = owner_handle(interp);
+    with_loop(|el| {
+        let (id, fire_at_ms) = if matches!(&kind, EventKind::After) {
+            let id = el.next_event_id;
+            el.next_event_id += 1;
+            let fire = if is_idle {
+                0
             } else {
-                let id = el.next_chan_event_id;
-                el.next_chan_event_id += 1;
-                (id, 0)
+                now_ms(interp) + delay_ms
             };
-            el.queue.push(OwnedEvent {
-                id, fire_at_ms, script, is_idle, info_domain, info_abs_us, owner, kind,
-            });
-            id
-        })
-    }
+            (id, fire)
+        } else {
+            let id = el.next_chan_event_id;
+            el.next_chan_event_id += 1;
+            (id, 0)
+        };
+        el.queue.push(OwnedEvent {
+            id,
+            fire_at_ms,
+            script,
+            is_idle,
+            info_domain,
+            info_abs_us,
+            owner,
+            kind,
+        });
+        id
+    })
 }
 
 /// Cancel matching events owned by `interp` (queue + pump batch).
@@ -248,12 +265,14 @@ fn cancel_matching(interp: &Interp, pred: impl Fn(&OwnedEvent) -> bool) -> bool 
     })
 }
 
-short_ret_methods! {
-    /// `after cancel <id>`：本 interp 登记内的 id 摘除（队列 + 泵批双侧）。
-    /// 返回是否摘到（oracle：未命中 = 静默无操作）。
-    pub fn cancel_by_id(interp: &Interp, id: u64) -> bool { cancel_matching(interp, |ev| ev.id == id) }
-    /// `after cancel <script>`：本 interp 登记内的脚本文摘除。
-    pub fn cancel_by_script(interp: &Interp, script: &str) -> bool { cancel_matching(interp, |ev| ev.script == script) }
+/// `after cancel <id>`：本 interp 登记内的 id 摘除（队列 + 泵批双侧）。
+/// 返回是否摘到（oracle：未命中 = 静默无操作）。
+pub fn cancel_by_id(interp: &Interp, id: u64) -> bool {
+    cancel_matching(interp, |ev| ev.id == id)
+}
+/// `after cancel <script>`：本 interp 登记内的脚本文摘除。
+pub fn cancel_by_script(interp: &Interp, script: &str) -> bool {
+    cancel_matching(interp, |ev| ev.script == script)
 }
 
 /// `after info`（无参）：本 interp 登记的可见事件 id 列（队列 + 泵批
@@ -293,15 +312,17 @@ pub fn has_visible_events_for(interp: &Interp) -> bool {
     with_loop(|el| el.all().any(|ev| ev.visible() && ev.owner.id == mine))
 }
 
-short_ret_methods! {
-    /// 线程队列里是否有任何 interp 的在队可见事件（跨 interp 编排期
-    /// vwait 的等面——oracle 的 notifier 是进程级的：child 的计时器同样
-    /// 占睡眠面）。
-    pub fn has_visible_events_any() -> bool { with_loop(|el| el.all().any(|ev| ev.visible())) }
-    /// 线程队列里是否有任何 interp 的在队 idle 事件（vwait 无计时器有
-    /// socket 面时的 idle 先泵判）。
-    #[allow(dead_code)]
-    pub fn has_idle_events_any() -> bool { with_loop(|el| el.all().any(|ev| ev.visible() && ev.is_idle)) }
+/// 线程队列里是否有任何 interp 的在队可见事件（跨 interp 编排期
+/// vwait 的等面——oracle 的 notifier 是进程级的：child 的计时器同样
+/// 占睡眠面）。
+pub fn has_visible_events_any() -> bool {
+    with_loop(|el| el.all().any(|ev| ev.visible()))
+}
+/// 线程队列里是否有任何 interp 的在队 idle 事件（vwait 无计时器有
+/// socket 面时的 idle 先泵判）。
+#[allow(dead_code)]
+pub fn has_idle_events_any() -> bool {
+    with_loop(|el| el.all().any(|ev| ev.visible() && ev.is_idle))
 }
 
 /// 线程队列里下一到期可见事件的绝对时刻（全部 interp 的计时器一并
@@ -344,11 +365,14 @@ pub fn stop_restore(saved: Option<StopEntry>, saved_hit: bool) {
     });
 }
 
-short_ret_methods! {
-    /// fire_event_script 的中段检查（X13/timer-5.1）：旗在役、旗主 =
-    /// 本事件所有者、旗变量已置 = hit。跨 interp 事件（owner ≠ 旗主）
-    /// 不中段断出——旗主自己的 vwait 循环边界检查覆盖（写 trace 落旗主）。
-    fn stop_var_set(interp: &Interp, s: &StopEntry) -> bool { interp.get_var(&s.name).map(|v| v.as_str() == "1").unwrap_or(false) }
+/// fire_event_script 的中段检查（X13/timer-5.1）：旗在役、旗主 =
+/// 本事件所有者、旗变量已置 = hit。跨 interp 事件（owner ≠ 旗主）
+/// 不中段断出——旗主自己的 vwait 循环边界检查覆盖（写 trace 落旗主）。
+fn stop_var_set(interp: &Interp, s: &StopEntry) -> bool {
+    interp
+        .get_var(&s.name)
+        .map(|v| v.as_str() == "1")
+        .unwrap_or(false)
 }
 
 pub fn stop_check(owner_id: u64, interp: &Interp) {
@@ -361,9 +385,12 @@ pub fn stop_check(owner_id: u64, interp: &Interp) {
     })
 }
 
-short_ret_methods! {
-    /// vwait 循环的停面：hit 位或旗变量已置。
-    pub fn stop_fired(current: &Interp) -> bool { with_loop(|el| el.stop_hit || matches!(el.stop.as_ref(), Some(s) if s.owner_id == current.id && stop_var_set(current, s))) }
+/// vwait 循环的停面：hit 位或旗变量已置。
+pub fn stop_fired(current: &Interp) -> bool {
+    with_loop(|el| {
+        el.stop_hit
+            || matches!(el.stop.as_ref(), Some(s) if s.owner_id == current.id && stop_var_set(current, s))
+    })
 }
 
 /// oracle AfterCleanupProc 对应物：interp 删除时注销其在队事件
@@ -437,21 +464,24 @@ fn drain_bg_idle(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> b
 
 // ── 分派单点（Tcl_DoOneEvent 律）───────────────────────────────
 
-fn_block! {
-    /// 通道就绪事件入队（泵送区收集面调用——就绪时**入队**而非当场跨
-    /// interp 派发）。`dir`/`chan` 语义见 [`EventKind::Channel`]。
-    #[allow(dead_code)]
-    pub fn enqueue_channel_event(interp: &mut Interp, chan: String, dir: Option<u8>, invocation: String,) -> u64 {
-        schedule_event(
-            interp,
-            0,
-            invocation,
-            false,
-            0,
-            0,
-            EventKind::Channel { chan, dir },
-        )
-    }
+/// 通道就绪事件入队（泵送区收集面调用——就绪时**入队**而非当场跨
+/// interp 派发）。`dir`/`chan` 语义见 [`EventKind::Channel`]。
+#[allow(dead_code)]
+pub fn enqueue_channel_event(
+    interp: &mut Interp,
+    chan: String,
+    dir: Option<u8>,
+    invocation: String,
+) -> u64 {
+    schedule_event(
+        interp,
+        0,
+        invocation,
+        false,
+        0,
+        0,
+        EventKind::Channel { chan, dir },
+    )
 }
 
 /// 从线程队列把到期事件取成快照批（X13/timer-5.1/8.3：仅到期者——
@@ -533,94 +563,100 @@ fn channel_present(interp: &Interp, kind: &EventKind) -> bool {
     }
 }
 
-fn_block! {
-    /// 分派单点：消费一批到期事件，逐个在所有者 interp 上求值、回队列
-    /// （oracle Tcl_DoOneEvent/AfterProc：事件回调在其所有者语境
-    /// TCL_EVAL_GLOBAL 求值；recursionlimit 以所有者裁决）。任意时刻只
-    /// 求值一个事件、不重入其它解释器求值路径。
-    ///
-    /// 跨 interp 事件：句柄解析（树根 + 名字链 + InterpId 合缝）→
-    /// with_child 式摘出求值（interp_cmd 的既有指针纪律）；解析失败 =
-    /// 亡 interp / 句柄失效 → 事件自弃（Tcl_InterpDeleted 律），不计
-    /// 触发。
-    pub fn process_events(interp: &mut Interp, idle_only: bool, mut errors: Option<&mut Vec<String>>, stop_on_hit: bool,) -> Result<usize> {
-        let now = now_ms(interp);
-        let mut fired = 0usize;
+/// 分派单点：消费一批到期事件，逐个在所有者 interp 上求值、回队列
+/// （oracle Tcl_DoOneEvent/AfterProc：事件回调在其所有者语境
+/// TCL_EVAL_GLOBAL 求值；recursionlimit 以所有者裁决）。任意时刻只
+/// 求值一个事件、不重入其它解释器求值路径。
+///
+/// 跨 interp 事件：句柄解析（树根 + 名字链 + InterpId 合缝）→
+/// with_child 式摘出求值（interp_cmd 的既有指针纪律）；解析失败 =
+/// 亡 interp / 句柄失效 → 事件自弃（Tcl_InterpDeleted 律），不计
+/// 触发。
+pub fn process_events(
+    interp: &mut Interp,
+    idle_only: bool,
+    mut errors: Option<&mut Vec<String>>,
+    stop_on_hit: bool,
+) -> Result<usize> {
+    let now = now_ms(interp);
+    let mut fired = 0usize;
 
-        take_due_batch(idle_only, now);
-        loop {
-            let Some(ev) = batch_pick(idle_only, now) else {
-                break;
-            };
+    take_due_batch(idle_only, now);
+    loop {
+        let Some(ev) = batch_pick(idle_only, now) else {
+            break;
+        };
 
-            // 本 interp 快路径（所有者 = 调用者）。通道事件在席复核：同趟
-            // 更早求值的事件可能已把通道关掉（close 面——静默跳过，与旧
-            // 泵的逐触发 contains 复核同律）。
-            if ev.owner.id == interp.id {
-                if !channel_present(interp, &ev.kind) {
-                    continue;
-                }
-                fired += 1;
-                fire_owned(interp, &ev, errors.as_deref_mut());
-                // A vwait whose variable just changed returns after this one
-                // event; remaining batch events stay queued for the next
-                // vwait/update (tclsh Tcl_DoOneEvent loop semantics —
-                // socket-3.2's three sequential vwaits).
-                if stop_on_hit && stop_fired(interp) {
-                    // Tcl TimerHandlerEventProc drains all timers/idle callbacks
-                    // due at the service instant before vwait observes the stop;
-                    // only a channel event stops the batch immediately.
-                    let more_after = matches!(ev.kind, EventKind::After) && with_loop(|el| {
-                        el.batch.as_ref().is_some_and(|b| b.iter().any(|x| {
-                            matches!(x.kind, EventKind::After) && event_due(x, idle_only, now)
-                        }))
-                    });
-                    if !more_after {
-                        break;
-                    }
-                }
+        // 本 interp 快路径（所有者 = 调用者）。通道事件在席复核：同趟
+        // 更早求值的事件可能已把通道关掉（close 面——静默跳过，与旧
+        // 泵的逐触发 contains 复核同律）。
+        if ev.owner.id == interp.id {
+            if !channel_present(interp, &ev.kind) {
                 continue;
             }
-
-            // 跨 interp：句柄解析（通道事件分派前另有在席复核——见下）。
-            if resolve_owner(interp, &ev.owner).is_none() {
-                continue;
-            }
-            let mut exited: Option<i32> = None;
-            let _ = with_owner_at_path(interp, &ev.owner.path, |owner| {
-                // 通道事件在席复核：入队→分派之间通道可能已被关.
-                if !channel_present(owner, &ev.kind) {
-                    return;
-                }
-                fired += 1;
-                fire_owned(owner, &ev, errors.as_deref_mut());
-                // X13/io.test：事件处理器内的 `exit` = 终止进程（tclsh
-                // 律）——跨 interp 边界同样上抛（挂 owner 的 pending_exit
-                // 由本泵出场收口）。
-                if let Some(code) = owner.pending_exit.take() {
-                    exited = Some(code);
-                }
-            });
-            // with_child 解析在分派前已过句柄合缝（resolve_owner）；此处的
-            // Err 只剩重命名竞态面——事件按句柄失效自弃（不计数）。
-            if let Some(code) = exited {
-                return Err(crate::error::Error::exit(Some(code)));
-            }
-            if stop_on_hit && stop_fired(interp) {
-                break;
-            }
-        }
-        requeue_batch();
-        let has_due = with_loop(|el| el.queue.iter().any(|ev| event_due(ev, idle_only, now)));
-        if !has_due
-            && !(stop_on_hit && stop_fired(interp))
-            && drain_bg_idle(interp, errors.as_deref_mut())
-        {
             fired += 1;
+            fire_owned(interp, &ev, errors.as_deref_mut());
+            // A vwait whose variable just changed returns after this one
+            // event; remaining batch events stay queued for the next
+            // vwait/update (tclsh Tcl_DoOneEvent loop semantics —
+            // socket-3.2's three sequential vwaits).
+            if stop_on_hit && stop_fired(interp) {
+                // Tcl TimerHandlerEventProc drains all timers/idle callbacks
+                // due at the service instant before vwait observes the stop;
+                // only a channel event stops the batch immediately.
+                let more_after = matches!(ev.kind, EventKind::After)
+                    && with_loop(|el| {
+                        el.batch.as_ref().is_some_and(|b| {
+                            b.iter().any(|x| {
+                                matches!(x.kind, EventKind::After) && event_due(x, idle_only, now)
+                            })
+                        })
+                    });
+                if !more_after {
+                    break;
+                }
+            }
+            continue;
         }
 
-        Ok(fired)
+        // 跨 interp：句柄解析（通道事件分派前另有在席复核——见下）。
+        if resolve_owner(interp, &ev.owner).is_none() {
+            continue;
+        }
+        let mut exited: Option<i32> = None;
+        let _ = with_owner_at_path(interp, &ev.owner.path, |owner| {
+            // 通道事件在席复核：入队→分派之间通道可能已被关.
+            if !channel_present(owner, &ev.kind) {
+                return;
+            }
+            fired += 1;
+            fire_owned(owner, &ev, errors.as_deref_mut());
+            // X13/io.test：事件处理器内的 `exit` = 终止进程（tclsh
+            // 律）——跨 interp 边界同样上抛（挂 owner 的 pending_exit
+            // 由本泵出场收口）。
+            if let Some(code) = owner.pending_exit.take() {
+                exited = Some(code);
+            }
+        });
+        // with_child 解析在分派前已过句柄合缝（resolve_owner）；此处的
+        // Err 只剩重命名竞态面——事件按句柄失效自弃（不计数）。
+        if let Some(code) = exited {
+            return Err(crate::error::Error::exit(Some(code)));
+        }
+        if stop_on_hit && stop_fired(interp) {
+            break;
+        }
     }
+    requeue_batch();
+    let has_due = with_loop(|el| el.queue.iter().any(|ev| event_due(ev, idle_only, now)));
+    if !has_due
+        && !(stop_on_hit && stop_fired(interp))
+        && drain_bg_idle(interp, errors.as_deref_mut())
+    {
+        fired += 1;
+    }
+
+    Ok(fired)
 }
 
 // ── 测试 ───────────────────────────────────────────────────────

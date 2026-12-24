@@ -249,11 +249,15 @@ impl ErrorState {
             (s.err_data.take(), s.err_during.take())
         }
     }
-    fn_rows! {
-        /// Save/restore the log bits transferred with cross-interp results.
-        /// Save/restore the log bits transferred with cross-interp results.
-        pub fn restore_info_fresh_raised(&mut self,
-           (info, fresh, raised): (Option<String>, bool, bool),) -> () { self.err_info = info; self.err_fresh = fresh; self.err_code_raised = raised; }
+    /// Save/restore the log bits transferred with cross-interp results.
+    /// Save/restore the log bits transferred with cross-interp results.
+    pub fn restore_info_fresh_raised(
+        &mut self,
+        (info, fresh, raised): (Option<String>, bool, bool),
+    ) -> () {
+        self.err_info = info;
+        self.err_fresh = fresh;
+        self.err_code_raised = raised;
     }
 
     // Save the log-event fields around a nested evaluation window.

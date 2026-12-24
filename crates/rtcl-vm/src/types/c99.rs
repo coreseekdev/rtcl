@@ -110,11 +110,34 @@ pub(crate) mod sys {
         cbrt_via_dlopen(x).unwrap_or_else(|| x.cbrt())
     }
 
-    fn_rows! {
-        /// cbrt 的 dlopen 取符号路径（绕 compiler-builtins 静态劫持）——
-        /// dlopen/dlsym 声明整体在闸内（同 icu_ffi 门），wasm 组合该 FFI
-        /// 不进链接面。
-         fn cbrt_via_dlopen(x: f64) -> Option<f64> { type CbrtFn = unsafe extern "C" fn(f64) -> f64; unsafe extern "C" { fn dlopen( filename: *const std::os::raw::c_char, flags: std::os::raw::c_int, ) -> *mut core::ffi::c_void; fn dlsym( handle: *mut core::ffi::c_void, symbol: *const std::os::raw::c_char, ) -> *mut core::ffi::c_void; } static CBRT: std::sync::OnceLock<usize> = std::sync::OnceLock::new(); let addr = *CBRT.get_or_init(|| unsafe { let handle = dlopen( b"libm.so.6\0".as_ptr() as *const std::os::raw::c_char, 1,   ); if handle.is_null() { return 0; } dlsym(handle, b"cbrt\0".as_ptr() as *const std::os::raw::c_char) as usize }); if addr != 0 { let f: CbrtFn = unsafe { std::mem::transmute(addr) }; return Some(unsafe { f(x) }); } None }
+    /// cbrt 的 dlopen 取符号路径（绕 compiler-builtins 静态劫持）——
+    /// dlopen/dlsym 声明整体在闸内（同 icu_ffi 门），wasm 组合该 FFI
+    /// 不进链接面。
+    fn cbrt_via_dlopen(x: f64) -> Option<f64> {
+        type CbrtFn = unsafe extern "C" fn(f64) -> f64;
+        unsafe extern "C" {
+            fn dlopen(
+                filename: *const std::os::raw::c_char,
+                flags: std::os::raw::c_int,
+            ) -> *mut core::ffi::c_void;
+            fn dlsym(
+                handle: *mut core::ffi::c_void,
+                symbol: *const std::os::raw::c_char,
+            ) -> *mut core::ffi::c_void;
+        }
+        static CBRT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let addr = *CBRT.get_or_init(|| unsafe {
+            let handle = dlopen(b"libm.so.6\0".as_ptr() as *const std::os::raw::c_char, 1);
+            if handle.is_null() {
+                return 0;
+            }
+            dlsym(handle, b"cbrt\0".as_ptr() as *const std::os::raw::c_char) as usize
+        });
+        if addr != 0 {
+            let f: CbrtFn = unsafe { std::mem::transmute(addr) };
+            return Some(unsafe { f(x) });
+        }
+        None
     }
     pub(crate) fn frexp(x: f64) -> (f64, i32) {
         let mut e = 0i32;

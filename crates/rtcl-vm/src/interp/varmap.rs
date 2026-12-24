@@ -371,18 +371,34 @@ mod tests {
         "abcdefghij",
     ];
 
-    fn_rows! {
-        #[test]
-         fn map_round_trips_short_names() -> () { let mut m = super::VarMap::default(); for n in NAMES { m.insert(n.to_string(), n.len() as i64); } for n in NAMES { assert_eq!(m.get(n), Some(&(n.len() as i64)), "{n}"); } assert_eq!(m.get("missing"), None); }
+    #[test]
+    fn map_round_trips_short_names() -> () {
+        let mut m = super::VarMap::default();
+        for n in NAMES {
+            m.insert(n.to_string(), n.len() as i64);
+        }
+        for n in NAMES {
+            assert_eq!(m.get(n), Some(&(n.len() as i64)), "{n}");
+        }
+        assert_eq!(m.get("missing"), None);
     }
 
-    fn_rows! {
-        #[test]
-         fn prefix_names_dont_collide_badly() -> () { let mut m = super::VarMap::default(); for i in 0..64 { let n = "v".repeat(i); m.insert(n.clone(), i as i64); assert_eq!(m.get(&n), Some(&(i as i64)), "{n:?}"); } }
+    #[test]
+    fn prefix_names_dont_collide_badly() -> () {
+        let mut m = super::VarMap::default();
+        for i in 0..64 {
+            let n = "v".repeat(i);
+            m.insert(n.clone(), i as i64);
+            assert_eq!(m.get(&n), Some(&(i as i64)), "{n:?}");
+        }
     }
 
-    fn_rows! {
-        #[test]
-         fn set_insert_remove() -> () { let mut s = super::VarSet::default(); s.insert("arr".to_string()); assert!(s.contains("arr")); s.remove("arr"); assert!(!s.contains("arr")); }
+    #[test]
+    fn set_insert_remove() -> () {
+        let mut s = super::VarSet::default();
+        s.insert("arr".to_string());
+        assert!(s.contains("arr"));
+        s.remove("arr");
+        assert!(!s.contains("arr"));
     }
 }

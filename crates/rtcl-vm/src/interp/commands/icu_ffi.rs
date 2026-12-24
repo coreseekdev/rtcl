@@ -37,8 +37,8 @@ type UCharsetDetector = c_void;
 type UCharsetMatch = c_void;
 type UEnumeration = c_void;
 
-row_fns! {
-    fn icu_arity(args: &[Value], usage: &str) -> Error { Error::wrong_args_with_usage(args[0].as_str(), 1, args.len() - 1, usage) }
+fn icu_arity(args: &[Value], usage: &str) -> Error {
+    Error::wrong_args_with_usage(args[0].as_str(), 1, args.len() - 1, usage)
 }
 
 /// `UConverterFromUCallback` / `UConverterToUCallback` 的 ABI 形（只取
@@ -206,16 +206,16 @@ pub fn icu_available() -> bool {
     libs().is_some()
 }
 
-row_fns! {
-    #[cfg(any(not(unix), target_arch = "wasm32"))]
-    pub fn icu_available() -> bool { false }
+#[cfg(any(not(unix), target_arch = "wasm32"))]
+pub fn icu_available() -> bool {
+    false
 }
 
 // 非 unix/wasm 目标的符号表桩（命令不可达——icu_available 恒否 =
 // loadIcu 不注册；Syms 类型体无 FFI，纯定义可编译）。
-row_fns! {
-    #[cfg(any(not(unix), target_arch = "wasm32"))]
-    fn libs() -> Option<&'static Syms> { None }
+#[cfg(any(not(unix), target_arch = "wasm32"))]
+fn libs() -> Option<&'static Syms> {
+    None
 }
 
 /// IcuError（tclIcu.c:277）：`"%s. ICU error (%d): %s"`（无 message 时
@@ -263,8 +263,11 @@ fn get_index_from<'a>(
     })
 }
 
-row_fns! {
-    fn missing_option_value(args: &[Value], i: usize) -> Error { Error::Msg(format!("Missing value for option {}.", args[i - 1].as_str())) }
+fn missing_option_value(args: &[Value], i: usize) -> Error {
+    Error::Msg(format!(
+        "Missing value for option {}.",
+        args[i - 1].as_str()
+    ))
 }
 
 fn parse_profile(v: &str, strict: &mut bool) -> Result<()> {
@@ -319,8 +322,14 @@ fn bytes_of(v: &Value) -> std::result::Result<Vec<u8>, Error> {
 
 // utf-16 → String：replace 走 lossy（UCNV replace 同为 U+FFFD 注入），
 // strict 遇未配对代理报错（编码层同款错文形状）。
-row_fns! {
-    fn utf16_to_string(units: &[u16], strict: bool) -> std::result::Result<String, Error> { match String::from_utf16(units) { Ok(s) => Ok(s), Err(_) if !strict => Ok(String::from_utf16_lossy(units)), Err(_) => Err(Error::Msg("unexpected byte sequence starting at index 0".into())) } }
+fn utf16_to_string(units: &[u16], strict: bool) -> std::result::Result<String, Error> {
+    match String::from_utf16(units) {
+        Ok(s) => Ok(s),
+        Err(_) if !strict => Ok(String::from_utf16_lossy(units)),
+        Err(_) => Err(Error::Msg(
+            "unexpected byte sequence starting at index 0".into(),
+        )),
+    }
 }
 
 /// ICU 输出缓冲的伸缩环（C 的 U_BUFFER_OVERFLOW 分支：以报告长度
@@ -347,8 +356,10 @@ fn retry_buf<T: Copy + Default>(
 }
 
 // 字节（char*，ucnv_fromUChars 的编码字节输出）版。
-row_fns! {
-    fn retry_u8(mut call: impl FnMut(*mut c_char, i32, *mut UErrorCode) -> i32) -> std::result::Result<Vec<u8>, UErrorCode> { retry_buf(|dst: *mut u8, cap, st| call(dst as *mut c_char, cap, st)) }
+fn retry_u8(
+    mut call: impl FnMut(*mut c_char, i32, *mut UErrorCode) -> i32,
+) -> std::result::Result<Vec<u8>, UErrorCode> {
+    retry_buf(|dst: *mut u8, cap, st| call(dst as *mut c_char, cap, st))
 }
 
 /// C 字符串化：内嵌 NUL 按首段截断（oracle 的 C 层 Tcl_GetString →
@@ -359,8 +370,8 @@ fn cstring_trunc(s: &str) -> std::ffi::CString {
     std::ffi::CString::new(&bytes[..end]).expect("prefix before NUL")
 }
 
-row_fns! {
-    fn values_list(names: &[String]) -> Value { Value::from_list(&names.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()) }
+fn values_list(names: &[String]) -> Value {
+    Value::from_list(&names.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>())
 }
 
 unsafe fn cstr_owned(p: *const c_char) -> String {
@@ -700,12 +711,12 @@ fn cmd_convert(interp: &mut Interp, args: &[Value], to_bytes: bool) -> Result<Va
 
 // `IcuConverttoObjCmd`（tclIcu.c:1095）：string → UTF-16 → ucnv → 字节
 // （strict 装置 STOP 回调；错误文 = C 同名两支）。
-row_fns! {
-    pub fn cmd_convertto(interp: &mut Interp, args: &[Value]) -> Result<Value> { cmd_convert(interp, args, true) }
+pub fn cmd_convertto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    cmd_convert(interp, args, true)
 }
 
 // `IcuConvertfromObjCmd`（tclIcu.c:1045）：bytes → ucnv → UTF-16 → string
 // （strict 装置 STOP 回调；错误文 = C 同名两支）。
-row_fns! {
-    pub fn cmd_convertfrom(interp: &mut Interp, args: &[Value]) -> Result<Value> { cmd_convert(interp, args, false) }
+pub fn cmd_convertfrom(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    cmd_convert(interp, args, false)
 }

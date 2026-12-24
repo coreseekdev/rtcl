@@ -484,21 +484,27 @@ impl CommandTable {
         }
     }
 
-    short_ret_methods! {
-        /// 统一条目读取（facet 分岔单源——旧五表探查链的合并面）。
-        #[inline]
-        pub fn entry_get(&self, k: &str) -> Option<&CmdEntry> { self.entries.get(k) }
-        #[inline]
-        pub fn proc_values(&self) -> impl Iterator<Item = &Rc<ProcDef>> { self.entries.iter().filter_map(|(_, e)| e.as_proc()) }
-        /// 表序枚举：某命名空间的活命令尾名，Tcl 迭代序（桶 0..N 链
-        /// 头→尾）。ns 无表 = 空序。命名空间注销面（namespace delete）
-        /// 经 note_delete 逐键摘链——序表只剩活键，无账本时代的墓碑。
-        /// 注册序账的只读借用（种子序重排的输入面——见 reg_seq 字段注）。
-        #[allow(dead_code)]
-        pub fn registration_sequence(&self) -> &[String] { &self.reg_seq }
-        /// 种子灌毕后的账面清空（reseed_order 自带；seed 序重排需先只读
-        /// 取账再灌，故单独暴露）。
-        pub fn drain_registration_sequence(&mut self) -> Vec<String> { std::mem::take(&mut self.reg_seq) }
+    /// 统一条目读取（facet 分岔单源——旧五表探查链的合并面）。
+    #[inline]
+    pub fn entry_get(&self, k: &str) -> Option<&CmdEntry> {
+        self.entries.get(k)
+    }
+    #[inline]
+    pub fn proc_values(&self) -> impl Iterator<Item = &Rc<ProcDef>> {
+        self.entries.iter().filter_map(|(_, e)| e.as_proc())
+    }
+    /// 表序枚举：某命名空间的活命令尾名，Tcl 迭代序（桶 0..N 链
+    /// 头→尾）。ns 无表 = 空序。命名空间注销面（namespace delete）
+    /// 经 note_delete 逐键摘链——序表只剩活键，无账本时代的墓碑。
+    /// 注册序账的只读借用（种子序重排的输入面——见 reg_seq 字段注）。
+    #[allow(dead_code)]
+    pub fn registration_sequence(&self) -> &[String] {
+        &self.reg_seq
+    }
+    /// 种子灌毕后的账面清空（reseed_order 自带；seed 序重排需先只读
+    /// 取账再灌，故单独暴露）。
+    pub fn drain_registration_sequence(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.reg_seq)
     }
 }
 

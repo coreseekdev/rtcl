@@ -188,29 +188,114 @@ impl Interp {
         }
     }
 
-    fn_rows! {
-        /// Resolve `word_idx` when the current command used `{*}` argument
-        /// expansion (`info-33.*`). Only simple literal `{*}{...}` / `{*}"..."`
-        /// words (no `$`, `[`, or non-continuation `\` escapes in quotes) anchor
-        /// their expanded elements to source lines.
-         fn expanded_literal_word_line(&self,
-           target_arg: usize,
-           val_str: &str,) -> Option<(usize, Option<(u32, u32)>)> { let mut cur_arg = 0usize; for span in self.cur_cmd_word_srcs.iter() { if (span.end as usize) > self.cur_source.len() || span.start > span.end { return None; } let src = span.slice(&self.cur_source); let Some(rest) = src.strip_prefix("{*}") else { if cur_arg == target_arg { return self.literal_word_span(src, *span, val_str); } cur_arg += 1; continue; }; let off = span.start as usize + 4; let (inner, is_simple) = if let Some(b) = rest.strip_prefix('{').and_then(|s| s.strip_suffix('}')) { (b, true) } else if let Some(q) = rest.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {     (q, !q.contains(['\\', '$', '['])) } else { return None; }; let cooked = if inner.contains('\\') { rtcl_parser::cook_braced_bsnl(inner) } else { inner.to_string() }; let elems = Value::from_str(&cooked).as_list()?; let n = elems.len(); if target_arg >= cur_arg + n { cur_arg += n; continue; } if !is_simple { return None; } let idx = target_arg - cur_arg; if elems.get(idx).map(|v| v.as_str()) != Some(val_str) { return None; } let (rel_s, rel_e) = rtcl_parser::scan::list_element_byte_span(inner, idx)?; let (abs_s, abs_e) = (off + rel_s, off + rel_e); return Some((self.unit_line_at(abs_s), Some((abs_s as u32, abs_e as u32)))); } None }
+    /// Resolve `word_idx` when the current command used `{*}` argument
+    /// expansion (`info-33.*`). Only simple literal `{*}{...}` / `{*}"..."`
+    /// words (no `$`, `[`, or non-continuation `\` escapes in quotes) anchor
+    /// their expanded elements to source lines.
+    fn expanded_literal_word_line(
+        &self,
+        target_arg: usize,
+        val_str: &str,
+    ) -> Option<(usize, Option<(u32, u32)>)> {
+        let mut cur_arg = 0usize;
+        for span in self.cur_cmd_word_srcs.iter() {
+            if (span.end as usize) > self.cur_source.len() || span.start > span.end {
+                return None;
+            }
+            let src = span.slice(&self.cur_source);
+            let Some(rest) = src.strip_prefix("{*}") else {
+                if cur_arg == target_arg {
+                    return self.literal_word_span(src, *span, val_str);
+                }
+                cur_arg += 1;
+                continue;
+            };
+            let off = span.start as usize + 4;
+            let (inner, is_simple) =
+                if let Some(b) = rest.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                    (b, true)
+                } else if let Some(q) = rest.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                    (q, !q.contains(['\\', '$', '[']))
+                } else {
+                    return None;
+                };
+            let cooked = if inner.contains('\\') {
+                rtcl_parser::cook_braced_bsnl(inner)
+            } else {
+                inner.to_string()
+            };
+            let elems = Value::from_str(&cooked).as_list()?;
+            let n = elems.len();
+            if target_arg >= cur_arg + n {
+                cur_arg += n;
+                continue;
+            }
+            if !is_simple {
+                return None;
+            }
+            let idx = target_arg - cur_arg;
+            if elems.get(idx).map(|v| v.as_str()) != Some(val_str) {
+                return None;
+            }
+            let (rel_s, rel_e) = rtcl_parser::scan::list_element_byte_span(inner, idx)?;
+            let (abs_s, abs_e) = (off + rel_s, off + rel_e);
+            return Some((self.unit_line_at(abs_s), Some((abs_s as u32, abs_e as u32))));
+        }
+        None
     }
-    fn_rows! {
-        /// TIP #280 (`TclArgumentEnter`): register literal arguments of an
-        /// about-to-be-invoked proc in [`Interp::line_la`], returning the list of
-        /// entered object IDs to pass to [`Interp::release_arg_locs`] on return.
-        ///
-        /// Fast path: zero allocations when `args.len() <= 1`, all args are
-        /// immediate ints, or no literal/tracked args are present.
-        #[inline]
-        pub fn enter_arg_locs(&mut self, args: &[Value]) -> EnteredArgLocs { if args.len() <= 1 || args[1..].iter().all(|a| a.is_imm() || a.is_unset()) { return EnteredArgLocs::empty(); } self.enter_arg_locs_slow(args) }
+    /// TIP #280 (`TclArgumentEnter`): register literal arguments of an
+    /// about-to-be-invoked proc in [`Interp::line_la`], returning the list of
+    /// entered object IDs to pass to [`Interp::release_arg_locs`] on return.
+    ///
+    /// Fast path: zero allocations when `args.len() <= 1`, all args are
+    /// immediate ints, or no literal/tracked args are present.
+    #[inline]
+    pub fn enter_arg_locs(&mut self, args: &[Value]) -> EnteredArgLocs {
+        if args.len() <= 1 || args[1..].iter().all(|a| a.is_imm() || a.is_unset()) {
+            return EnteredArgLocs::empty();
+        }
+        self.enter_arg_locs_slow(args)
     }
 
-    fn_rows! {
-        #[inline(never)]
-         fn enter_arg_locs_slow(&mut self, args: &[Value]) -> EnteredArgLocs { let source_ctx = self.cmd_frames.last().and_then(|top| { (top.kind == CmdFrameKind::Source && top.saved_cmd_val.is_none()) .then(|| top.file.clone().map(|f| (f, top.base_line))) .flatten() }); let mut entered = EnteredArgLocs::empty(); let file_ref = source_ctx.as_ref().map(|(f, _)| Rc::clone(f)); for (i, arg) in args.iter().enumerate().skip(1) {         if arg.is_imm() || arg.is_unset() || arg.is_canonical_list() || arg.lazy_len().is_some() { continue; } let Some(id) = arg.obj_id() else { continue; };     if arg.has_la() { if let Some(entry) = self.line_la.get_mut(&id) { entry.ref_count += 1; entered.push(id); continue; } }   let Some((_, base_line)) = source_ctx else { continue; }; if let Some((wl, _)) = self.literal_word_line_and_span(i, arg.as_str(), args.len()) { let loc = LiteralArgLoc { file: Rc::clone(file_ref.as_ref().unwrap()), line: base_line + wl.max(1) - 1, ref_count: 1, }; self.line_la.insert(id, loc); arg.mark_la(); entered.push(id); } } entered }
+    #[inline(never)]
+    fn enter_arg_locs_slow(&mut self, args: &[Value]) -> EnteredArgLocs {
+        let source_ctx = self.cmd_frames.last().and_then(|top| {
+            (top.kind == CmdFrameKind::Source && top.saved_cmd_val.is_none())
+                .then(|| top.file.clone().map(|f| (f, top.base_line)))
+                .flatten()
+        });
+        let mut entered = EnteredArgLocs::empty();
+        let file_ref = source_ctx.as_ref().map(|(f, _)| Rc::clone(f));
+        for (i, arg) in args.iter().enumerate().skip(1) {
+            if arg.is_imm() || arg.is_unset() || arg.is_canonical_list() || arg.lazy_len().is_some()
+            {
+                continue;
+            }
+            let Some(id) = arg.obj_id() else {
+                continue;
+            };
+            if arg.has_la() {
+                if let Some(entry) = self.line_la.get_mut(&id) {
+                    entry.ref_count += 1;
+                    entered.push(id);
+                    continue;
+                }
+            }
+            let Some((_, base_line)) = source_ctx else {
+                continue;
+            };
+            if let Some((wl, _)) = self.literal_word_line_and_span(i, arg.as_str(), args.len()) {
+                let loc = LiteralArgLoc {
+                    file: Rc::clone(file_ref.as_ref().unwrap()),
+                    line: base_line + wl.max(1) - 1,
+                    ref_count: 1,
+                };
+                self.line_la.insert(id, loc);
+                arg.mark_la();
+                entered.push(id);
+            }
+        }
+        entered
     }
 
     // TIP #280 (`TclArgumentRelease`): decrement refcounts for all object IDs

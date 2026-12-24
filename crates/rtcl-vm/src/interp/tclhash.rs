@@ -294,13 +294,24 @@ mod tests {
 
     const ORACLE_PAIRS: &str = include_str!("../../data/tclhash_oracle_pairs.txt");
 
-    fn_rows! {
-        #[test]
-         fn matches_tclsh_array_names_order() -> () { for line in ORACLE_PAIRS.lines() { let (input, expected) = line.split_once('|').unwrap(); let keys: Vec<&str> = input.split_whitespace().collect(); assert_eq!( tcl_order(keys.iter().copied()).join(" "), expected, "input: {input}" ); } }
+    #[test]
+    fn matches_tclsh_array_names_order() -> () {
+        for line in ORACLE_PAIRS.lines() {
+            let (input, expected) = line.split_once('|').unwrap();
+            let keys: Vec<&str> = input.split_whitespace().collect();
+            assert_eq!(
+                tcl_order(keys.iter().copied()).join(" "),
+                expected,
+                "input: {input}"
+            );
+        }
     }
 
-    fn_rows! {
-        #[test]
-         fn dict_info_buckets_match_tclsh() -> () { let keys: Vec<String> = (1..=12).map(|i| format!("k{i}")).collect(); let (buckets, hist, avg) = tcl_table_stats(&keys); assert_eq!((buckets, hist[0], hist[1], hist[2]), (16, 7, 6, 3)); assert!((avg - 1.25).abs() < 1e-9); }
+    #[test]
+    fn dict_info_buckets_match_tclsh() -> () {
+        let keys: Vec<String> = (1..=12).map(|i| format!("k{i}")).collect();
+        let (buckets, hist, avg) = tcl_table_stats(&keys);
+        assert_eq!((buckets, hist[0], hist[1], hist[2]), (16, 7, 6, 3));
+        assert!((avg - 1.25).abs() < 1e-9);
     }
 }

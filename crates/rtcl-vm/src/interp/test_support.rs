@@ -54,10 +54,51 @@ pub fn cmd_testbytestring(interp: &mut Interp, args: &[Value]) -> Result<Value> 
 
 /// Register test-support commands behind the feature flag.
 
-fn_rows! {
-    /// `testevalex script ?global?` — tclTest.c TestevalexCmd：强制 eval
-    /// 语境（compiled/global），验收套件的编译语境差异测试依赖。
-    pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() < 2 || args.len() > 3 { return Err(wrong_usage(args, 2, "script ?global?")); } if args.len() == 3 && args[2].as_str() != "global" { return Err(Error::Msg(format!( "bad value \"{}\": must be global", args[2].as_str() ))); } let cl = args[1].cl_locs();       interp.arm_file_script(); let eval = |interp: &mut Interp, cl| { interp.eval_site_script_prov( crate::interp::eval_site::EvalSite::EvalString, args[1].as_str(), cl, crate::interp::tip280::CmdFrameKind::Eval, None, 1, ) }; if args.len() == 3 {   let saved = ( std::mem::take(&mut interp.frames), std::mem::take(&mut interp.ns.ns_stack), std::mem::take(&mut interp.ns.ns_frame_ids), std::mem::take(&mut interp.ns.ns_level0), std::mem::replace(&mut interp.phys_call_frame, (0, None, None)), std::mem::replace(&mut interp.current_namespace, interp.ns_root), ); let r = eval(interp, cl); ( interp.frames, interp.ns.ns_stack, interp.ns.ns_frame_ids, interp.ns.ns_level0, interp.phys_call_frame, interp.current_namespace, ) = saved; return r; } eval(interp, cl) }
+/// `testevalex script ?global?` — tclTest.c TestevalexCmd：强制 eval
+/// 语境（compiled/global），验收套件的编译语境差异测试依赖。
+pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(wrong_usage(args, 2, "script ?global?"));
+    }
+    if args.len() == 3 && args[2].as_str() != "global" {
+        return Err(Error::Msg(format!(
+            "bad value \"{}\": must be global",
+            args[2].as_str()
+        )));
+    }
+    let cl = args[1].cl_locs();
+    interp.arm_file_script();
+    let eval = |interp: &mut Interp, cl| {
+        interp.eval_site_script_prov(
+            crate::interp::eval_site::EvalSite::EvalString,
+            args[1].as_str(),
+            cl,
+            crate::interp::tip280::CmdFrameKind::Eval,
+            None,
+            1,
+        )
+    };
+    if args.len() == 3 {
+        let saved = (
+            std::mem::take(&mut interp.frames),
+            std::mem::take(&mut interp.ns.ns_stack),
+            std::mem::take(&mut interp.ns.ns_frame_ids),
+            std::mem::take(&mut interp.ns.ns_level0),
+            std::mem::replace(&mut interp.phys_call_frame, (0, None, None)),
+            std::mem::replace(&mut interp.current_namespace, interp.ns_root),
+        );
+        let r = eval(interp, cl);
+        (
+            interp.frames,
+            interp.ns.ns_stack,
+            interp.ns.ns_frame_ids,
+            interp.ns.ns_level0,
+            interp.phys_call_frame,
+            interp.current_namespace,
+        ) = saved;
+        return r;
+    }
+    eval(interp, cl)
 }
 
 // `testsetplatform platform` — tclTest.c TestsetplatformCmd：平台

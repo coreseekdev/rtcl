@@ -13,10 +13,27 @@ use super::fpmath::row_fns;
 
 // ---------- exists ----------
 
-row_fns! {
-    fn target_prefix(info: &AliasInfo) -> String { std::iter::once(info.target.as_str()).chain(info.prefix_args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ") }
-    fn command_known(interp: &Interp, name: &str) -> bool { interp.cmd.builtin_contains(name) || interp.cmd.object_contains(name) || interp.cmd.proc_contains(name) }
-    fn alias_known(interp: &Interp, name: &str) -> bool { interp.aliases.contains_key(name) || crate::interp::util::with_joined_str("::", name, |k| interp.aliases.contains_key(k)) || (!name.contains("::") && { let q = crate::interp::commands::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), name); interp.aliases.contains_key(&q) }) }
+fn target_prefix(info: &AliasInfo) -> String {
+    std::iter::once(info.target.as_str())
+        .chain(info.prefix_args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+fn command_known(interp: &Interp, name: &str) -> bool {
+    interp.cmd.builtin_contains(name)
+        || interp.cmd.object_contains(name)
+        || interp.cmd.proc_contains(name)
+}
+fn alias_known(interp: &Interp, name: &str) -> bool {
+    interp.aliases.contains_key(name)
+        || crate::interp::util::with_joined_str("::", name, |k| interp.aliases.contains_key(k))
+        || (!name.contains("::") && {
+            let q = crate::interp::commands::namespace::qualify(
+                &interp.syms.borrow().get(interp.current_namespace),
+                name,
+            );
+            interp.aliases.contains_key(&q)
+        })
 }
 
 /// exists ?-var|-proc|-command|-alias? name
@@ -288,16 +305,30 @@ pub fn cmd_upcall(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 // ---------- unknown handler ----------
 
 // unknown args... (the handler proc; this registers the mechanism).
-row_fns! {
-    pub fn cmd_unknown(_interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() < 2 { Err(wa(args.len(), "unknown", 2, crate::interp::registry::usage("unknown"))) } else { Err(Error::invalid_command(args[1].as_str())) } }
+pub fn cmd_unknown(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 {
+        Err(wa(
+            args.len(),
+            "unknown",
+            2,
+            crate::interp::registry::usage("unknown"),
+        ))
+    } else {
+        Err(Error::invalid_command(args[1].as_str()))
+    }
 }
 
 // ---------- defer ----------
 
 // defer script
 // Register a script to be executed when the current proc exits.
-row_fns! {
-    pub fn cmd_defer(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 2 { Err(crate::interp::usage::wrong_args("defer", 2, args.len())) } else { interp.frame_push_deferred(args[1].as_str().to_string()); Ok(Value::empty()) } }
+pub fn cmd_defer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 2 {
+        Err(crate::interp::usage::wrong_args("defer", 2, args.len()))
+    } else {
+        interp.frame_push_deferred(args[1].as_str().to_string());
+        Ok(Value::empty())
+    }
 }
 
 // ---------- ref / getref / setref / finalize ----------
@@ -329,8 +360,18 @@ pub fn cmd_ref(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 // getref reference
-row_fns! {
-    pub fn cmd_getref(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 2 { Err(crate::interp::usage::wrong_args("getref", 2, args.len())) } else { let handle = args[1].as_str(); Ok(interp.references.get(handle).ok_or_else(|| invalid_ref(handle))?.value.clone()) } }
+pub fn cmd_getref(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 2 {
+        Err(crate::interp::usage::wrong_args("getref", 2, args.len()))
+    } else {
+        let handle = args[1].as_str();
+        Ok(interp
+            .references
+            .get(handle)
+            .ok_or_else(|| invalid_ref(handle))?
+            .value
+            .clone())
+    }
 }
 
 /// setref reference value
@@ -472,30 +513,90 @@ pub fn cmd_finalize(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 // stacktrace — return the current call stack as a list.
 // Each entry is {proc file line}.
-row_fns! {
-    pub fn cmd_stacktrace(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 1 { Err(Error::wrong_args("stacktrace", 1, args.len())) } else { let frames = interp.frame_descriptors(); Ok(Value::from_list(&frames.iter().rev().flat_map(|d| [Value::from_str(&format!("frame{}", d.index)), Value::from_str(""), Value::from_int(0)]).collect::<Vec<_>>())) } }
+pub fn cmd_stacktrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 1 {
+        Err(Error::wrong_args("stacktrace", 1, args.len()))
+    } else {
+        let frames = interp.frame_descriptors();
+        Ok(Value::from_list(
+            &frames
+                .iter()
+                .rev()
+                .flat_map(|d| {
+                    [
+                        Value::from_str(&format!("frame{}", d.index)),
+                        Value::from_str(""),
+                        Value::from_int(0),
+                    ]
+                })
+                .collect::<Vec<_>>(),
+        ))
+    }
 }
 
 // tclsh's invalid-reference error (`TCL LOOKUP`/NotFound).
 // `expected integer but got "…"` for pack/unpack arguments.
 // `le`/`be` (and long spellings, empty = le) → big-endian flag.
-row_fns! {
-    fn invalid_ref(handle: &str) -> Error { Error::runtime(format!("invalid reference \"{}\"", handle), ErrorCode::NotFound) }
-    fn int_arg(v: &Value) -> Result<i64> { v.as_int().ok_or_else(|| Error::runtime(format!("expected integer but got \"{}\"", v.as_str()), ErrorCode::Generic)) }
-    fn endian_arg(type_name: &str) -> Result<bool> { match type_name { "be" | "bigendian" => Ok(true), "le" | "littleendian" | "" => Ok(false), _ => Err(err!("unknown type \"{}\": must be le, be, littleendian, or bigendian", type_name)) } }
-    fn push_elems(work: &mut Vec<Value>, elems: Option<&crate::interp::vararena::VarTable>) { work.extend(elems.into_iter().flat_map(|sub| sub.values()).filter(|v| v.has_value()).map(|v| v.value.clone())) }
+fn invalid_ref(handle: &str) -> Error {
+    Error::runtime(
+        format!("invalid reference \"{}\"", handle),
+        ErrorCode::NotFound,
+    )
+}
+fn int_arg(v: &Value) -> Result<i64> {
+    v.as_int().ok_or_else(|| {
+        Error::runtime(
+            format!("expected integer but got \"{}\"", v.as_str()),
+            ErrorCode::Generic,
+        )
+    })
+}
+fn endian_arg(type_name: &str) -> Result<bool> {
+    match type_name {
+        "be" | "bigendian" => Ok(true),
+        "le" | "littleendian" | "" => Ok(false),
+        _ => Err(err!(
+            "unknown type \"{}\": must be le, be, littleendian, or bigendian",
+            type_name
+        )),
+    }
+}
+fn push_elems(work: &mut Vec<Value>, elems: Option<&crate::interp::vararena::VarTable>) {
+    work.extend(
+        elems
+            .into_iter()
+            .flat_map(|sub| sub.values())
+            .filter(|v| v.has_value())
+            .map(|v| v.value.clone()),
+    )
 }
 
-row_fns! {
-    pub fn merge_ens_rewrite(prev: Option<crate::error::EnsRewrite>, source: Vec<Value>, removed: usize, inserted: usize) -> crate::error::EnsRewrite {
-        match prev {
-            None => crate::error::EnsRewrite { source, removed, inserted, arg_positions: Vec::new() },
-            Some(rw) => crate::error::EnsRewrite {
-                removed: if rw.inserted < removed { rw.removed + removed - rw.inserted } else { rw.removed },
-                inserted: if rw.inserted < removed { inserted } else { rw.inserted + inserted - removed },
-                ..rw
+pub fn merge_ens_rewrite(
+    prev: Option<crate::error::EnsRewrite>,
+    source: Vec<Value>,
+    removed: usize,
+    inserted: usize,
+) -> crate::error::EnsRewrite {
+    match prev {
+        None => crate::error::EnsRewrite {
+            source,
+            removed,
+            inserted,
+            arg_positions: Vec::new(),
+        },
+        Some(rw) => crate::error::EnsRewrite {
+            removed: if rw.inserted < removed {
+                rw.removed + removed - rw.inserted
+            } else {
+                rw.removed
             },
-        }
+            inserted: if rw.inserted < removed {
+                inserted
+            } else {
+                rw.inserted + inserted - removed
+            },
+            ..rw
+        },
     }
 }
 
@@ -558,12 +659,27 @@ pub fn cmd_pack(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 // unpack binValue type bitpos bitwidth
-row_fns! {
-    pub fn cmd_unpack(_interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 5 { Err(wa(args.len(), "unpack", 5, "binValue type bitpos bitwidth")) } else { let (bin_data, type_name) = (args[1].as_str().as_bytes(), args[2].as_str()); let (bit_pos, bit_width) = (int_arg(&args[3])? as usize, int_arg(&args[4])? as usize); Ok(Value::from_int(unpack_int(bin_data, bit_width, bit_pos, endian_arg(type_name)?))) } }
+pub fn cmd_unpack(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 5 {
+        Err(wa(args.len(), "unpack", 5, "binValue type bitpos bitwidth"))
+    } else {
+        let (bin_data, type_name) = (args[1].as_str().as_bytes(), args[2].as_str());
+        let (bit_pos, bit_width) = (int_arg(&args[3])? as usize, int_arg(&args[4])? as usize);
+        Ok(Value::from_int(unpack_int(
+            bin_data,
+            bit_width,
+            bit_pos,
+            endian_arg(type_name)?,
+        )))
+    }
 }
 
-row_fns! {
-    fn bit_index(base: usize, width: usize, i: usize, big_endian: bool) -> usize { if big_endian { base + width - 1 - i } else { base + i } }
+fn bit_index(base: usize, width: usize, i: usize, big_endian: bool) -> usize {
+    if big_endian {
+        base + width - 1 - i
+    } else {
+        base + i
+    }
 }
 
 /// Pack an integer value into a byte array at a bit position.

@@ -90,74 +90,75 @@ impl Interp {
         out
     }
 
-    fn_block! {
-    fn compile_eval_unit_cl(interp: &Interp, source: &Rc<str>, commands: &[Command], cl_locs: Option<Rc<[u32]>>) -> rtcl_parser::ByteCode {
-            let shadows = interp.shadowed_tier1_folds();
-            // F2：exec trace 在席 → trace_mode 编译（Tier1 折叠名一律分派，
-            // D-39① 的漏触发缺口闭合）。trace add/remove 已 bump
-            // tier1_epoch：既有单元失配重编译走到本入口，形状随世界切换。
-            let trace_mode = !interp.debug.exec_traces.is_empty();
-            let has_foreach = commands.iter().any(|c| {
-                c.words.first().map(
-                    |w| matches!(w, rtcl_parser::Word::Literal(n) if n == "foreach" || n == "lmap"),
-                ) == Some(true)
-            });
-            // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状，
-            // 非 fused→unfused 展开形——见 compile_proc_body 同注）。
-            let no_fuse = super::vm_exec::diagnostic_mode();
-            // C1 门加 frames.is_empty()：步骤 6c 余段器（D 面）在 proc 帧
-            // 内放弃时 eval_depth 恰为 1，但余段裸名的槽读**按位置**落进
-            // 外层 proc 帧的槽表（p9g/p10 钉形：$r2 读到 label="d1"）——
-            // proc 语境余段必须非顶层槽形（名键读解活帧）。顶层 eval（帧
-            // 空）C1 形不变。
-            let mathop_folds = interp.mathop_fold_heads();
-            let depth = rtcl_parser::CompileDepth {
-                base_levels: interp.num_levels,
-                max_depth: interp.limits.max_call_depth,
+    fn compile_eval_unit_cl(
+        interp: &Interp,
+        source: &Rc<str>,
+        commands: &[Command],
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> rtcl_parser::ByteCode {
+        let shadows = interp.shadowed_tier1_folds();
+        // F2：exec trace 在席 → trace_mode 编译（Tier1 折叠名一律分派，
+        // D-39① 的漏触发缺口闭合）。trace add/remove 已 bump
+        // tier1_epoch：既有单元失配重编译走到本入口，形状随世界切换。
+        let trace_mode = !interp.debug.exec_traces.is_empty();
+        let has_foreach = commands.iter().any(|c| {
+            c.words.first().map(
+                |w| matches!(w, rtcl_parser::Word::Literal(n) if n == "foreach" || n == "lmap"),
+            ) == Some(true)
+        });
+        // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状，
+        // 非 fused→unfused 展开形——见 compile_proc_body 同注）。
+        let no_fuse = super::vm_exec::diagnostic_mode();
+        // C1 门加 frames.is_empty()：步骤 6c 余段器（D 面）在 proc 帧
+        // 内放弃时 eval_depth 恰为 1，但余段裸名的槽读**按位置**落进
+        // 外层 proc 帧的槽表（p9g/p10 钉形：$r2 读到 label="d1"）——
+        // proc 语境余段必须非顶层槽形（名键读解活帧）。顶层 eval（帧
+        // 空）C1 形不变。
+        let mathop_folds = interp.mathop_fold_heads();
+        let depth = rtcl_parser::CompileDepth {
+            base_levels: interp.num_levels,
+            max_depth: interp.limits.max_call_depth,
+        };
+        macro_rules! unit {
+            ($f:ident) => {
+                Compiler::$f(
+                    Rc::clone(source),
+                    commands,
+                    &shadows,
+                    &mathop_folds,
+                    trace_mode,
+                    no_fuse,
+                    cl_locs,
+                    depth,
+                    interp.raw_strings,
+                    interp,
+                )
             };
-            macro_rules! unit {
-                ($f:ident) => {
-                    Compiler::$f(
-                        Rc::clone(source),
-                        commands,
-                        &shadows,
-                        &mathop_folds,
-                        trace_mode,
-                        no_fuse,
-                        cl_locs,
-                        depth,
-                        interp.raw_strings,
-                        interp,
-                    )
-                };
-            }
-            let mut code = if interp.eval_depth == 1 && interp.frames.is_empty() && !has_foreach {
-                unit!(compile_unit_toplevel_skipping_cl_depth_raw)
-            } else {
-                unit!(compile_unit_skipping_cl_depth_raw)
-            };
-            code.epoch = interp.tier1_epoch;
-            code
         }
+        let mut code = if interp.eval_depth == 1 && interp.frames.is_empty() && !has_foreach {
+            unit!(compile_unit_toplevel_skipping_cl_depth_raw)
+        } else {
+            unit!(compile_unit_skipping_cl_depth_raw)
+        };
+        code.epoch = interp.tier1_epoch;
+        code
     }
 
-    fn_block! {
-        /// TIP #280: evaluate `script` with invisible continuation-line offsets
-        /// `cl_locs` (e.g. extracted from a `Value::cl_locs()`).
+    /// TIP #280: evaluate `script` with invisible continuation-line offsets
+    /// `cl_locs` (e.g. extracted from a `Value::cl_locs()`).
     pub fn eval_with_cl(&mut self, script: &str, cl_locs: Option<Rc<[u32]>>) -> Result<Value> {
-            // mem_epoch 脚本边界（census R6/§4.3 + 开放问题 1/5 的收口）：
-            // 入口记区帧栈基线，出口清场——漏斗 Err 臂冻结的区帧在此全部
-            // 丢弃（在飞错误载荷已在 Err 臂统一提升，冻结帧是纯垃圾；此
-            // 策略比 census 预言的「捕获点提升」更保守：unwind_subs/
-            // truncate_regions 的错误展开路径不存在子区提前回卷点可勘）。
-            // 顶层词装配的出生面也落在本边界的区帧里。
-            let base = crate::region::region_depth();
-            // Script evaluation adds no `numLevels` (tclsh Tcl_EvalEx does
-            // not bump it either); only the commands inside are counted.
-            let r = self.eval_with_cl_inner(script, cl_locs);
-            crate::region::region_truncate_to(base);
-            r
-        }
+        // mem_epoch 脚本边界（census R6/§4.3 + 开放问题 1/5 的收口）：
+        // 入口记区帧栈基线，出口清场——漏斗 Err 臂冻结的区帧在此全部
+        // 丢弃（在飞错误载荷已在 Err 臂统一提升，冻结帧是纯垃圾；此
+        // 策略比 census 预言的「捕获点提升」更保守：unwind_subs/
+        // truncate_regions 的错误展开路径不存在子区提前回卷点可勘）。
+        // 顶层词装配的出生面也落在本边界的区帧里。
+        let base = crate::region::region_depth();
+        // Script evaluation adds no `numLevels` (tclsh Tcl_EvalEx does
+        // not bump it either); only the commands inside are counted.
+        let r = self.eval_with_cl_inner(script, cl_locs);
+        crate::region::region_truncate_to(base);
+        r
     }
 
     /// 执行已解码的 AOT 单元（boot 字节码容器按名直取路径）：与
@@ -333,73 +334,80 @@ impl Interp {
         self.exec_unit_restore(&code)
     }
 
-    fn_block! {
-        /// 执行一个已编译单元并恢复调用单元语境（帧重优化批：eval/proc 体
-        /// 执行出口的公共收口——热驻留帧的恢复活集压缩为一次出口调用）。
-        #[inline(never)]
+    /// 执行一个已编译单元并恢复调用单元语境（帧重优化批：eval/proc 体
+    /// 执行出口的公共收口——热驻留帧的恢复活集压缩为一次出口调用）。
+    #[inline(never)]
     fn exec_unit_restore(&mut self, code: &Rc<rtcl_parser::ByteCode>) -> Result<Value> {
-            // 语境恢复已收口调用方（eval_impl_cl）的 UnitCtxGuard 单点
-            // Drop（P2 目标形态 3）——本函数只保留执行驻留链出口职责。
-            if matches!(self.cc.record_unit, Some(None)) {
-                self.cc.record_unit = Some(Some(Rc::clone(code)));
-            }
-            super::vm_exec::exec_bytecode(self, code)
+        // 语境恢复已收口调用方（eval_impl_cl）的 UnitCtxGuard 单点
+        // Drop（P2 目标形态 3）——本函数只保留执行驻留链出口职责。
+        if matches!(self.cc.record_unit, Some(None)) {
+            self.cc.record_unit = Some(Some(Rc::clone(code)));
         }
+        super::vm_exec::exec_bytecode(self, code)
+    }
 
-        /// Evaluate a REPL/CLI input and return the top-level ByteCodeUnit it
-        /// executed (one-shot capture; `None` on parse/setup failure).
-        pub fn eval_record_unit(
-            &mut self,
-            script: &str,
-        ) -> (Result<Value>, Option<Rc<rtcl_parser::ByteCode>>) {
-            self.cc.record_unit = Some(None);
-            let r = self.eval(script);
-            let unit = self.cc.record_unit.take().and_then(|v| v);
-            (r, unit)
-        }
+    /// Evaluate a REPL/CLI input and return the top-level ByteCodeUnit it
+    /// executed (one-shot capture; `None` on parse/setup failure).
+    pub fn eval_record_unit(
+        &mut self,
+        script: &str,
+    ) -> (Result<Value>, Option<Rc<rtcl_parser::ByteCode>>) {
+        self.cc.record_unit = Some(None);
+        let r = self.eval(script);
+        let unit = self.cc.record_unit.take().and_then(|v| v);
+        (r, unit)
+    }
 
-        /// Evaluate a REPL/CLI input and append its top-level unit to an
-        /// `RTBS` v1 append-only stream (existing prefix bytes are preserved).
-        pub fn eval_record_stream(&mut self, script: &str, stream: &mut Vec<u8>) -> Result<Value> {
-            let (r, unit) = self.eval_record_unit(script);
-            if let Some(code) = unit {
-                rtcl_ir::append_unit_stream(stream, &code).map_err(|e| {
-                    Error::runtime(
-                        format!("bytecode stream encode failed: {e}"),
-                        crate::error::ErrorCode::Generic,
-                    )
-                })?;
-            }
-            r
+    /// Evaluate a REPL/CLI input and append its top-level unit to an
+    /// `RTBS` v1 append-only stream (existing prefix bytes are preserved).
+    pub fn eval_record_stream(&mut self, script: &str, stream: &mut Vec<u8>) -> Result<Value> {
+        let (r, unit) = self.eval_record_unit(script);
+        if let Some(code) = unit {
+            rtcl_ir::append_unit_stream(stream, &code).map_err(|e| {
+                Error::runtime(
+                    format!("bytecode stream encode failed: {e}"),
+                    crate::error::ErrorCode::Generic,
+                )
+            })?;
         }
+        r
+    }
 
-        /// epoch 失配缓存体的重编译执行（原 eval_impl 快路径重编译臂，逐字
-        /// 保持；unit 文本 = 缓存键 = `script`——bytecode 命中 ⇒ parse_cache
-        /// 同族在席，查不到时理论不达面回落 F5 同款按请求编译）。
-        #[inline(never)]
-    fn eval_impl_recompile(&mut self, script: &str, stale: Rc<rtcl_parser::ByteCode>) -> Result<Value> {
-            crate::interp::dbgtrace::event("recompile_eval", "");
-            let unit = match self.cc.parse_cache.get(script).cloned() {
-                Some(rc) => rc,
-                None => match rtcl_parser::ScriptUnit::parse_with_options(script, self.parse_options())
-                {
-                    Ok(unit) => Rc::new(unit),
-                    Err(_) => {
-                        // 理论不达（诊断模式根本不进快路径）：语境恢复由
-                        // UnitCtxGuard 出口 Drop 承担（同点），按空结果退出，
-                        // 形状对齐 F4 关断面的旧行为半径。
-                        return Ok(Value::empty());
-                    }
-                },
-            };
-            let fresh = Rc::new(Self::compile_eval_unit(self, &unit.source, &unit.commands));
-            let byte_cost = fresh.estimated_heap_size();
-            self.cc.bytecode_cache_bytes = self.cc.bytecode_cache_bytes
-                .saturating_sub(stale.estimated_heap_size()) + byte_cost;
-            self.const_pool_insert(&fresh);
-            self.cc.bytecode_cache.insert(Rc::clone(&unit.source), Rc::clone(&fresh));
-            self.exec_unit_restore(&fresh)
-        }
+    /// epoch 失配缓存体的重编译执行（原 eval_impl 快路径重编译臂，逐字
+    /// 保持；unit 文本 = 缓存键 = `script`——bytecode 命中 ⇒ parse_cache
+    /// 同族在席，查不到时理论不达面回落 F5 同款按请求编译）。
+    #[inline(never)]
+    fn eval_impl_recompile(
+        &mut self,
+        script: &str,
+        stale: Rc<rtcl_parser::ByteCode>,
+    ) -> Result<Value> {
+        crate::interp::dbgtrace::event("recompile_eval", "");
+        let unit = match self.cc.parse_cache.get(script).cloned() {
+            Some(rc) => rc,
+            None => match rtcl_parser::ScriptUnit::parse_with_options(script, self.parse_options())
+            {
+                Ok(unit) => Rc::new(unit),
+                Err(_) => {
+                    // 理论不达（诊断模式根本不进快路径）：语境恢复由
+                    // UnitCtxGuard 出口 Drop 承担（同点），按空结果退出，
+                    // 形状对齐 F4 关断面的旧行为半径。
+                    return Ok(Value::empty());
+                }
+            },
+        };
+        let fresh = Rc::new(Self::compile_eval_unit(self, &unit.source, &unit.commands));
+        let byte_cost = fresh.estimated_heap_size();
+        self.cc.bytecode_cache_bytes = self
+            .cc
+            .bytecode_cache_bytes
+            .saturating_sub(stale.estimated_heap_size())
+            + byte_cost;
+        self.const_pool_insert(&fresh);
+        self.cc
+            .bytecode_cache
+            .insert(Rc::clone(&unit.source), Rc::clone(&fresh));
+        self.exec_unit_restore(&fresh)
     }
 
     /// miss/冷路径：parse 装配（含 parse 失败前缀流）、缓存写入、F5 按
@@ -516,24 +524,26 @@ impl Interp {
         super::vm_exec::exec_bytecode(self, &code)
     }
 
-    fn_block! {
-    pub fn eval_lexical_unit_cl(&mut self, script: &str, cl_locs: Option<Rc<[u32]>>) -> Result<Value> {
-            // 编译语境（tclsh 内联 catch 体）：文件级逐命令帧不适用。
-            // P2 目标形态 3：in_file_script/eval_depth 对改 RAII 守卫
-            // （原两出口恢复收敛为单点 Drop）。
-            let parse_opts = self.parse_options();
-            let mut body_ctx = super::ctx_guard::CatchBodyGuard::arm(self);
-            let unit = rtcl_parser::ScriptUnit::parse_with_options(script, parse_opts)
-                .map_err(|pe| body_ctx.seed_parse_error(script, &pe))?;
-            let mut code =
-                Self::compile_eval_unit_cl(&mut *body_ctx, &unit.source, &unit.commands, cl_locs);
-            code.lexical_ctx = true;
-            // 体单元 = tclsh 内联 catch 体语义：foreach var-write PLAIN
-            // （frameless，语料 gen_lmap-4.15 + vm_exec 钉形测试同面）——
-            // 编译期 framed 按分派语境置真，此处翻转。
-            code.foreach_infos_set_frameless();
-            super::vm_exec::exec_bytecode(&mut *body_ctx, &Rc::new(code))
-        }
+    pub fn eval_lexical_unit_cl(
+        &mut self,
+        script: &str,
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> Result<Value> {
+        // 编译语境（tclsh 内联 catch 体）：文件级逐命令帧不适用。
+        // P2 目标形态 3：in_file_script/eval_depth 对改 RAII 守卫
+        // （原两出口恢复收敛为单点 Drop）。
+        let parse_opts = self.parse_options();
+        let mut body_ctx = super::ctx_guard::CatchBodyGuard::arm(self);
+        let unit = rtcl_parser::ScriptUnit::parse_with_options(script, parse_opts)
+            .map_err(|pe| body_ctx.seed_parse_error(script, &pe))?;
+        let mut code =
+            Self::compile_eval_unit_cl(&mut *body_ctx, &unit.source, &unit.commands, cl_locs);
+        code.lexical_ctx = true;
+        // 体单元 = tclsh 内联 catch 体语义：foreach var-write PLAIN
+        // （frameless，语料 gen_lmap-4.15 + vm_exec 钉形测试同面）——
+        // 编译期 framed 按分派语境置真，此处翻转。
+        code.foreach_infos_set_frameless();
+        super::vm_exec::exec_bytecode(&mut *body_ctx, &Rc::new(code))
     }
 
     /// Evaluate a command body held as a [`Value`] — the per-iteration
@@ -961,49 +971,59 @@ impl Interp {
             None => false,
         }
     }
-    fn_block! {
-        /// - proc 信号（in_locals_unit）经 6b 的 `lexical_ctx` 机制继承
-        ///   （分派构造 frameless 面 + in_locals_unit 真值）；
-        /// - 单元 source 全量保留（site 跨度绝对，行号不变）；
-        /// - break/continue/return 经 `?` 沿 exec_inner 旧传播路径（loop
-        ///   栈纪律与树余段一致）；
-        /// - 重进入点仍只支持命令边界（命令中段 bump 维持记录分歧）。
-    pub fn eval_command_units_from(&mut self, unit: &rtcl_parser::ScriptUnit, k: usize) -> Result<Value> {
-            let saved_depth = self.eval_depth;
-            if saved_depth == 0 {
-                self.eval_depth = 1;
-            }
-            let r = self.eval_command_units_from_inner(unit, k);
-            self.eval_depth = saved_depth;
-            r
+    /// - proc 信号（in_locals_unit）经 6b 的 `lexical_ctx` 机制继承
+    ///   （分派构造 frameless 面 + in_locals_unit 真值）；
+    /// - 单元 source 全量保留（site 跨度绝对，行号不变）；
+    /// - break/continue/return 经 `?` 沿 exec_inner 旧传播路径（loop
+    ///   栈纪律与树余段一致）；
+    /// - 重进入点仍只支持命令边界（命令中段 bump 维持记录分歧）。
+    pub fn eval_command_units_from(
+        &mut self,
+        unit: &rtcl_parser::ScriptUnit,
+        k: usize,
+    ) -> Result<Value> {
+        let saved_depth = self.eval_depth;
+        if saved_depth == 0 {
+            self.eval_depth = 1;
         }
+        let r = self.eval_command_units_from_inner(unit, k);
+        self.eval_depth = saved_depth;
+        r
+    }
 
-    fn eval_command_units_from_inner(&mut self, unit: &rtcl_parser::ScriptUnit, k: usize) -> Result<Value> {
-            let mut result = Value::empty();
-            let from = k.min(unit.commands.len());
-            for cmd in &unit.commands[from..] {
-                result = self.eval_single_command_unit(&unit.source, cmd)?;
-            }
-            self.result = result.clone();
-            Ok(result)
+    fn eval_command_units_from_inner(
+        &mut self,
+        unit: &rtcl_parser::ScriptUnit,
+        k: usize,
+    ) -> Result<Value> {
+        let mut result = Value::empty();
+        let from = k.min(unit.commands.len());
+        for cmd in &unit.commands[from..] {
+            result = self.eval_single_command_unit(&unit.source, cmd)?;
         }
+        self.result = result.clone();
+        Ok(result)
+    }
 
-        /// 步骤 6d：单命令单元的编译门——incremental/prefix 流式（A 面）
-        /// 与 6c 余段器共用。按当前世界取形（遮蔽/trace_mode/no_fuse，
-        /// epoch 当前代）；proc 信号经 lexical_ctx 继承（in_locals_unit 真
-        /// 值时——A 面入口置假，继承只在 D 面余段发生）。
-    fn eval_single_command_unit(&mut self, source: &Rc<str>, cmd: &rtcl_parser::Command) -> Result<Value> {
-            let single = rtcl_parser::ScriptUnit {
-                source: Rc::clone(source),
-                commands: vec![cmd.clone()],
-            };
-            let mut code = Self::compile_eval_unit(self, &single.source, &single.commands);
-            if self.in_locals_unit {
-                code.lexical_ctx = true;
-                code.foreach_infos_set_frameless();
-            }
-            super::vm_exec::exec_bytecode(self, &Rc::new(code))
+    /// 步骤 6d：单命令单元的编译门——incremental/prefix 流式（A 面）
+    /// 与 6c 余段器共用。按当前世界取形（遮蔽/trace_mode/no_fuse，
+    /// epoch 当前代）；proc 信号经 lexical_ctx 继承（in_locals_unit 真
+    /// 值时——A 面入口置假，继承只在 D 面余段发生）。
+    fn eval_single_command_unit(
+        &mut self,
+        source: &Rc<str>,
+        cmd: &rtcl_parser::Command,
+    ) -> Result<Value> {
+        let single = rtcl_parser::ScriptUnit {
+            source: Rc::clone(source),
+            commands: vec![cmd.clone()],
+        };
+        let mut code = Self::compile_eval_unit(self, &single.source, &single.commands);
+        if self.in_locals_unit {
+            code.lexical_ctx = true;
+            code.foreach_infos_set_frameless();
         }
+        super::vm_exec::exec_bytecode(self, &Rc::new(code))
     }
 
     /// D-39①：builtin 命令的 enter/leave 括号（cache 命中臂与慢链共用）。
@@ -1067,121 +1087,132 @@ impl Interp {
         }
     }
 
-    fn_block! {
-    fn invoke_builtin_traced(&mut self, cmd_name: &str, args: &[Value], f: crate::command::CommandFunc) -> Result<Value> {
-            self.note_builtin_ensemble_cmd_count(cmd_name, args.len());
-            let traced =
-                !self.debug.exec_traces.is_empty() && self.debug.trace_guards.step_running() == 0;
-            let exec_key = traced
-                .then(|| {
-                    super::commands::proc::resolve_command_key(self, cmd_name)
-                        .unwrap_or_else(|| cmd_name.to_string())
-                })
-                .filter(|k| self.debug.exec_traces.contains_key(k));
-            let cmdtext = exec_key.as_ref().map(|_| Value::from_list(args).as_str().to_string());
-            if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
-                self.exec_fire_enter(k, t, None)?;
-            }
-            // D-39①（traceev 批 2026-11-30）：被追踪 builtin 入 step 栈。
-            // oracle 的 enterstep/leavestep 语义 = 「被追踪命令**动态范围**
-            // 内每条命令一步」（p1–p15 oracle 矩阵）：eval/catch/uplevel/
-            // apply 的脚本实参、if/while/for 体与 next 脚本、括号词、被调
-            // proc 体全部延拓；proc 面已在 call_proc 推入，builtin 面在此
-            // 补齐——键在册且含 step op（enterstep/leavestep）记录才推入
-            // （enter/leave-only 记录无 step 语义，推入无可观察效果，徒增
-            // 每分派 String 成本）。enterstep 先于本推入（分派站点的
-            // exec_step_begin 在 dispatch_values 之前）→ 被追踪命令自身
-            // 调用不发本键 step 事件，oracle 同形。命令结束先弹出再发
-            // leave（proc 面「frame gone 后 leave」同形）。
-            let step_key = exec_key.as_ref().and_then(|k| {
-                self.debug.exec_traces.get(k).is_some_and(|v| v.iter().any(|t| t.has_step_op())).then(|| k.clone())
-            });
-            if let Some(k) = &step_key {
-                // 入口快照：本调用动态范围内后加的执行 trace 不参与本帧
-                // 的 step 事件（trace-36/37/38）。
-                let ids = self.trace_step_ids(k);
-                self.debug.trace_guards.push_step((k.clone(), ids));
-            }
-            // D-39① ensstep 批（2026-11-30）：std 族 ensemble 命令的改写形
-            // 步事件对。oracle 9.1 的 string/dict/namespace/info/file/chan/
-            // clock/array/binary/encoding/zlib 真身是 ensemble，子命令经
-            // -map 分派到 ::tcl::<family>::<sub>——内层改写调用自身也是一次
-            // 命令求值，动态范围内每命令一步的语义下多出一对步事件
-            // （a_string_step 钉形：原词形在前、改写形在后；leavestep 反序
-            // 且链式进位只在改写序列内——k_chain2 chain 钉形：原词形
-            // leavestep 的 result 实参重新从命令结果起步）。改写对挂本面
-            // （builtin 括号）的收口点：eval 与字节码分派共用。门 = 本键
-            // step 记录在册或 step 栈非空（动态范围内）——无 trace 会话在
-            // step_key None + 栈空处短路，零新增成本。子命令不解析（oracle
-            // ensemble 解析报错处）→ 无改写对，只发原词形对（d_errors
-            // unknown-sub 钉形）。binary encode/decode 级联两级（i_rewritten
-            // 钉形）。enterstep begin 的 handler 错误照 dispatch_dynamic 同
-            // 形传播（`?`）；leavestep end 的 handler 错误替换后**继续向外
-            // 发外层改写对**（嵌套漏斗：外层以内层替换后的结果完成）。
-            let ens_rw = (step_key.is_some() || !self.debug.trace_guards.step_stack_empty())
-                .then(|| super::commands::namespace::ens_step_rewrites(self, cmd_name, args))
-                .flatten();
-            let mut ens_ctxs: Vec<super::ExecStepCtx> = Vec::new();
-            if let Some(rws) = &ens_rw {
-                for rw in rws {
-                    let ft = Value::from_list(rw).as_str().to_string();
-                    match self.exec_step_begin(rw, Some(&ft)) {
-                        Ok(Some(ctx)) => ens_ctxs.push(ctx),
-                        Ok(None) => {}
-                        Err(e) => {
-                            if step_key.is_some() {
-                                self.debug.trace_guards.pop_step();
-                            }
-                            return Err(e);
-                        }
-                    }
-                }
-            }
-            // C39（9.1 口径）：内联循环命令（while/for/foreach——tclsh 把体
-            // 内联编译进调用者单元，体不是求值层）不占递归深度：体递归的
-            // 每层只有 proc 调用 +1，9.1 实测到 ~998 层；每次分派 +1 会让
-            // 字节码语境的循环体递归在 500 层翻车。
-            // 仅字节码语境豁免：纯 eval 语境（诊断/未缓存）的
-            // 每层 Rust 栈 ≈ 8KB+，998 层会爆 8MB 栈——那里保留 per-dispatch
-            // 计数当栈防线（资源上限机制不动；eval 循环体递归停在资源
-            // 界 ~499，记账到 D3 树引擎删除时随根消掉）。其他 builtin 分派
-            // 照旧 +1——同为 eval 栈防线。
-            // 层级豁免统一走 dispatch_counts_level（review m1）：eval/uplevel
-            // 的分派括号与脚本 eval_depth 同层双计——树/trace 态面与字节码
-            // 分派臂（vm_exec 同名谓词）必须同口径，否则 trace 在册时每层
-            // 双计（oracle traced 499 vs rtcl 249）、摘除后 cmd cache 失效
-            // 期分派落本面残计（removed 卡 249 不回 996）。内联循环豁免
-            // （C39 体不内联计层）已含于谓词。
-            let depth_free = !super::vm_exec::dispatch_counts_level(cmd_name);
-            if !depth_free {
-                self.limits.call_depth += 1;
-            }
-            let mut result = f(self, args);
-            if !depth_free {
-                self.limits.call_depth -= 1;
-            }
-            if !ens_ctxs.is_empty() {
-                for ctx in ens_ctxs.iter().rev() {
-                    let (code, res) = self.completion(&result, CompletionMode::BuiltinStep).unwrap();
-                    if let Err(le) = self.exec_step_end(ctx, code, &res) {
-                        result = Err(le);
-                    }
-                }
-            }
-            // 弹出本帧推入的 step 键（f 同步执行、内层推入/弹出配平——栈顶
-            // 恒为本帧键；错误路径照弹，与 call_proc 的无条件弹出同形）。
-            if step_key.is_some() {
-                self.debug.trace_guards.pop_step();
-            }
-            let result = self.fill_wrong_args(cmd_name, result);
-            if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
-                let (code, res) = self.completion(&result, CompletionMode::Error).unwrap();
-                if let Err(le) = self.exec_fire_leave(k, t, code, &res, None) {
-                    return Err(le);
-                }
-            }
-            result
+    fn invoke_builtin_traced(
+        &mut self,
+        cmd_name: &str,
+        args: &[Value],
+        f: crate::command::CommandFunc,
+    ) -> Result<Value> {
+        self.note_builtin_ensemble_cmd_count(cmd_name, args.len());
+        let traced =
+            !self.debug.exec_traces.is_empty() && self.debug.trace_guards.step_running() == 0;
+        let exec_key = traced
+            .then(|| {
+                super::commands::proc::resolve_command_key(self, cmd_name)
+                    .unwrap_or_else(|| cmd_name.to_string())
+            })
+            .filter(|k| self.debug.exec_traces.contains_key(k));
+        let cmdtext = exec_key
+            .as_ref()
+            .map(|_| Value::from_list(args).as_str().to_string());
+        if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
+            self.exec_fire_enter(k, t, None)?;
         }
+        // D-39①（traceev 批 2026-11-30）：被追踪 builtin 入 step 栈。
+        // oracle 的 enterstep/leavestep 语义 = 「被追踪命令**动态范围**
+        // 内每条命令一步」（p1–p15 oracle 矩阵）：eval/catch/uplevel/
+        // apply 的脚本实参、if/while/for 体与 next 脚本、括号词、被调
+        // proc 体全部延拓；proc 面已在 call_proc 推入，builtin 面在此
+        // 补齐——键在册且含 step op（enterstep/leavestep）记录才推入
+        // （enter/leave-only 记录无 step 语义，推入无可观察效果，徒增
+        // 每分派 String 成本）。enterstep 先于本推入（分派站点的
+        // exec_step_begin 在 dispatch_values 之前）→ 被追踪命令自身
+        // 调用不发本键 step 事件，oracle 同形。命令结束先弹出再发
+        // leave（proc 面「frame gone 后 leave」同形）。
+        let step_key = exec_key.as_ref().and_then(|k| {
+            self.debug
+                .exec_traces
+                .get(k)
+                .is_some_and(|v| v.iter().any(|t| t.has_step_op()))
+                .then(|| k.clone())
+        });
+        if let Some(k) = &step_key {
+            // 入口快照：本调用动态范围内后加的执行 trace 不参与本帧
+            // 的 step 事件（trace-36/37/38）。
+            let ids = self.trace_step_ids(k);
+            self.debug.trace_guards.push_step((k.clone(), ids));
+        }
+        // D-39① ensstep 批（2026-11-30）：std 族 ensemble 命令的改写形
+        // 步事件对。oracle 9.1 的 string/dict/namespace/info/file/chan/
+        // clock/array/binary/encoding/zlib 真身是 ensemble，子命令经
+        // -map 分派到 ::tcl::<family>::<sub>——内层改写调用自身也是一次
+        // 命令求值，动态范围内每命令一步的语义下多出一对步事件
+        // （a_string_step 钉形：原词形在前、改写形在后；leavestep 反序
+        // 且链式进位只在改写序列内——k_chain2 chain 钉形：原词形
+        // leavestep 的 result 实参重新从命令结果起步）。改写对挂本面
+        // （builtin 括号）的收口点：eval 与字节码分派共用。门 = 本键
+        // step 记录在册或 step 栈非空（动态范围内）——无 trace 会话在
+        // step_key None + 栈空处短路，零新增成本。子命令不解析（oracle
+        // ensemble 解析报错处）→ 无改写对，只发原词形对（d_errors
+        // unknown-sub 钉形）。binary encode/decode 级联两级（i_rewritten
+        // 钉形）。enterstep begin 的 handler 错误照 dispatch_dynamic 同
+        // 形传播（`?`）；leavestep end 的 handler 错误替换后**继续向外
+        // 发外层改写对**（嵌套漏斗：外层以内层替换后的结果完成）。
+        let ens_rw = (step_key.is_some() || !self.debug.trace_guards.step_stack_empty())
+            .then(|| super::commands::namespace::ens_step_rewrites(self, cmd_name, args))
+            .flatten();
+        let mut ens_ctxs: Vec<super::ExecStepCtx> = Vec::new();
+        if let Some(rws) = &ens_rw {
+            for rw in rws {
+                let ft = Value::from_list(rw).as_str().to_string();
+                match self.exec_step_begin(rw, Some(&ft)) {
+                    Ok(Some(ctx)) => ens_ctxs.push(ctx),
+                    Ok(None) => {}
+                    Err(e) => {
+                        if step_key.is_some() {
+                            self.debug.trace_guards.pop_step();
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        // C39（9.1 口径）：内联循环命令（while/for/foreach——tclsh 把体
+        // 内联编译进调用者单元，体不是求值层）不占递归深度：体递归的
+        // 每层只有 proc 调用 +1，9.1 实测到 ~998 层；每次分派 +1 会让
+        // 字节码语境的循环体递归在 500 层翻车。
+        // 仅字节码语境豁免：纯 eval 语境（诊断/未缓存）的
+        // 每层 Rust 栈 ≈ 8KB+，998 层会爆 8MB 栈——那里保留 per-dispatch
+        // 计数当栈防线（资源上限机制不动；eval 循环体递归停在资源
+        // 界 ~499，记账到 D3 树引擎删除时随根消掉）。其他 builtin 分派
+        // 照旧 +1——同为 eval 栈防线。
+        // 层级豁免统一走 dispatch_counts_level（review m1）：eval/uplevel
+        // 的分派括号与脚本 eval_depth 同层双计——树/trace 态面与字节码
+        // 分派臂（vm_exec 同名谓词）必须同口径，否则 trace 在册时每层
+        // 双计（oracle traced 499 vs rtcl 249）、摘除后 cmd cache 失效
+        // 期分派落本面残计（removed 卡 249 不回 996）。内联循环豁免
+        // （C39 体不内联计层）已含于谓词。
+        let depth_free = !super::vm_exec::dispatch_counts_level(cmd_name);
+        if !depth_free {
+            self.limits.call_depth += 1;
+        }
+        let mut result = f(self, args);
+        if !depth_free {
+            self.limits.call_depth -= 1;
+        }
+        if !ens_ctxs.is_empty() {
+            for ctx in ens_ctxs.iter().rev() {
+                let (code, res) = self
+                    .completion(&result, CompletionMode::BuiltinStep)
+                    .unwrap();
+                if let Err(le) = self.exec_step_end(ctx, code, &res) {
+                    result = Err(le);
+                }
+            }
+        }
+        // 弹出本帧推入的 step 键（f 同步执行、内层推入/弹出配平——栈顶
+        // 恒为本帧键；错误路径照弹，与 call_proc 的无条件弹出同形）。
+        if step_key.is_some() {
+            self.debug.trace_guards.pop_step();
+        }
+        let result = self.fill_wrong_args(cmd_name, result);
+        if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
+            let (code, res) = self.completion(&result, CompletionMode::Error).unwrap();
+            if let Err(le) = self.exec_fire_leave(k, t, code, &res, None) {
+                return Err(le);
+            }
+        }
+        result
     }
 
     /// Dispatch an already-evaluated argument vector: procs, ensembles,
@@ -1231,22 +1262,23 @@ impl Interp {
 
     // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    fn_block! {
     /// End the lookup phase of a lookup-override dispatch (see
     /// [`Interp::cmd_lookup_ns`]): execution from here on is in the
     /// caller's namespace again.  Yields the namespace the command was
     /// looked up in when an override was in force.
-    fn end_command_lookup(&mut self, restore: &mut Option<perf_guard::SymId>) -> Option<perf_guard::SymId> {
-            restore.take().map(|saved| {
-                let lookup = std::mem::replace(&mut self.current_namespace, saved);
-                lookup
-            })
-        }
+    fn end_command_lookup(
+        &mut self,
+        restore: &mut Option<perf_guard::SymId>,
+    ) -> Option<perf_guard::SymId> {
+        restore.take().map(|saved| {
+            let lookup = std::mem::replace(&mut self.current_namespace, saved);
+            lookup
+        })
+    }
 
-
-        /// Run a builtin an override dispatch has resolved: while it runs,
-        /// [`Interp::cmd_lookup_in`] names the namespace its word was looked
-        /// up in, for the commands that resolve their word a second time.
+    /// Run a builtin an override dispatch has resolved: while it runs,
+    /// [`Interp::cmd_lookup_in`] names the namespace its word was looked
+    /// up in, for the commands that resolve their word a second time.
     fn invoke_proc_resolved(
         &mut self,
         cmd_name: &str,
@@ -1275,23 +1307,35 @@ impl Interp {
         crate::interp::commands::namespace::dispatch_ensemble(self, &key, def, args)
     }
 
-    fn invoke_builtin_resolved(&mut self, cmd_name: &str, args: &[Value], f: crate::command::CommandFunc, restore: &mut Option<&mut Option<perf_guard::SymId>>, cache: bool) -> Result<Value> {
-            if cache {
-                self.cmd_cache_put(cmd_name, super::ResolvedCmd::Builtin(f));
-            }
-            let looked_up_in = self.lookup_done(restore);
-            self.invoke_looked_up(looked_up_in, cmd_name, args, f)
+    fn invoke_builtin_resolved(
+        &mut self,
+        cmd_name: &str,
+        args: &[Value],
+        f: crate::command::CommandFunc,
+        restore: &mut Option<&mut Option<perf_guard::SymId>>,
+        cache: bool,
+    ) -> Result<Value> {
+        if cache {
+            self.cmd_cache_put(cmd_name, super::ResolvedCmd::Builtin(f));
         }
+        let looked_up_in = self.lookup_done(restore);
+        self.invoke_looked_up(looked_up_in, cmd_name, args, f)
+    }
 
-    fn invoke_looked_up(&mut self, looked_up_in: Option<perf_guard::SymId>, cmd_name: &str, args: &[Value], f: crate::command::CommandFunc) -> Result<Value> {
-            match looked_up_in {
-                None => self.invoke_builtin_traced(cmd_name, args, f),
-                Some(ns) => {
-                    let saved = self.cmd_lookup_in.replace(ns);
-                    let r = self.invoke_builtin_traced(cmd_name, args, f);
-                    self.cmd_lookup_in = saved;
-                    r
-                }
+    fn invoke_looked_up(
+        &mut self,
+        looked_up_in: Option<perf_guard::SymId>,
+        cmd_name: &str,
+        args: &[Value],
+        f: crate::command::CommandFunc,
+    ) -> Result<Value> {
+        match looked_up_in {
+            None => self.invoke_builtin_traced(cmd_name, args, f),
+            Some(ns) => {
+                let saved = self.cmd_lookup_in.replace(ns);
+                let r = self.invoke_builtin_traced(cmd_name, args, f);
+                self.cmd_lookup_in = saved;
+                r
             }
         }
     }
@@ -1334,235 +1378,249 @@ impl Interp {
         r
     }
 
-    fn_block! {
-    fn dispatch_values_body(&mut self, args: &[Value], mut restore: Option<&mut Option<perf_guard::SymId>>) -> Result<Value> {
-            let cmd_name = args[0].as_str();
-            // Resolution cache (tclsh's resolved command tokens): the probe
-            // costs two Fx hashes and reproduces the winner the chain below
-            // produced for this (namespace, name, table generation) — the
-            // builtin/proc call shapes below are shared with the hit arms.
-            // Ensemble/unknown/unresolved outcomes are never cached, so they
-            // fall straight through to the full chain.
-            match self.cmd_cache_get(cmd_name) {
-                Some(super::ResolvedCmd::Builtin(f)) => {
-                    return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, false);
-                }
-                Some(super::ResolvedCmd::Proc(key_id)) => {
-                    // A generation-valid hit implies the key is still
-                    // registered (every procs mutation bumps); the defensive
-                    // fall-through covers a stale entry anyway.
-                    let key_str = self.syms.borrow().get(key_id).to_string();
-                    if let Some(def) = self.cmd.proc_get(key_str.as_str()).cloned() {
-                        if let Some(r) = restore.as_deref_mut() {
-                            self.end_command_lookup(r);
-                        }
-                        return self
-                            .with_sym_str(key_id, |this, key| this.call_proc(&def, args, key, None));
-                    }
-                }
-                Some(super::ResolvedCmd::Ensemble(key_id)) => {
-                    let ens_str = self.syms.borrow().get(key_id).to_string();
-                    if let Some(def) = self.cmd.ensemble_get(ens_str.as_str()).cloned() {
-                        if let Some(r) = restore.as_deref_mut() {
-                            self.end_command_lookup(r);
-                        }
-                        return self.with_sym_str(key_id, |this, key| {
-                            crate::interp::commands::namespace::dispatch_ensemble(this, key, def, args)
-                        });
-                    }
-                }
-                None => {}
+    fn dispatch_values_body(
+        &mut self,
+        args: &[Value],
+        mut restore: Option<&mut Option<perf_guard::SymId>>,
+    ) -> Result<Value> {
+        let cmd_name = args[0].as_str();
+        // Resolution cache (tclsh's resolved command tokens): the probe
+        // costs two Fx hashes and reproduces the winner the chain below
+        // produced for this (namespace, name, table generation) — the
+        // builtin/proc call shapes below are shared with the hit arms.
+        // Ensemble/unknown/unresolved outcomes are never cached, so they
+        // fall straight through to the full chain.
+        match self.cmd_cache_get(cmd_name) {
+            Some(super::ResolvedCmd::Builtin(f)) => {
+                return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, false);
             }
-            // 帧重优化批：缓存未命中/陈旧即离驻留链——完整解析链
-            // （命名空间限定/import 别名/ensemble/unknown/未找到）拆出
-            // #[inline(never)]（[`Self::dispatch_values_resolve`]）。深
-            // 递归热路径每层只付探针活集，解析链的装配活集不驻留热帧。
-            self.dispatch_values_resolve(args, restore)
+            Some(super::ResolvedCmd::Proc(key_id)) => {
+                // A generation-valid hit implies the key is still
+                // registered (every procs mutation bumps); the defensive
+                // fall-through covers a stale entry anyway.
+                let key_str = self.syms.borrow().get(key_id).to_string();
+                if let Some(def) = self.cmd.proc_get(key_str.as_str()).cloned() {
+                    if let Some(r) = restore.as_deref_mut() {
+                        self.end_command_lookup(r);
+                    }
+                    return self
+                        .with_sym_str(key_id, |this, key| this.call_proc(&def, args, key, None));
+                }
+            }
+            Some(super::ResolvedCmd::Ensemble(key_id)) => {
+                let ens_str = self.syms.borrow().get(key_id).to_string();
+                if let Some(def) = self.cmd.ensemble_get(ens_str.as_str()).cloned() {
+                    if let Some(r) = restore.as_deref_mut() {
+                        self.end_command_lookup(r);
+                    }
+                    return self.with_sym_str(key_id, |this, key| {
+                        crate::interp::commands::namespace::dispatch_ensemble(this, key, def, args)
+                    });
+                }
+            }
+            None => {}
+        }
+        // 帧重优化批：缓存未命中/陈旧即离驻留链——完整解析链
+        // （命名空间限定/import 别名/ensemble/unknown/未找到）拆出
+        // #[inline(never)]（[`Self::dispatch_values_resolve`]）。深
+        // 递归热路径每层只付探针活集，解析链的装配活集不驻留热帧。
+        self.dispatch_values_resolve(args, restore)
+    }
+
+    /// 完整命令解析链（原 dispatch_values_body 缓存探针后的余部，逐字
+    /// 保持）——缓存未命中（首调）/ ensemble / unknown / 陈旧条目的
+    /// 冷路径。
+    #[inline(never)]
+    fn dispatch_values_resolve(
+        &mut self,
+        args: &[Value],
+        mut restore: Option<&mut Option<perf_guard::SymId>>,
+    ) -> Result<Value> {
+        let lookup_active = restore.as_ref().is_some();
+        let cmd_name = args[0].as_str();
+        if self
+            .runtime_modules
+            .command_autoload_target(cmd_name)
+            .is_some()
+            && crate::interp::commands::namespace::resolve_command_common(self, cmd_name).is_none()
+        {
+            if let Err(e) = self.try_autoload_command(cmd_name) {
+                return Err(Error::runtime(e, crate::error::ErrorCode::Generic));
+            }
         }
 
-        /// 完整命令解析链（原 dispatch_values_body 缓存探针后的余部，逐字
-        /// 保持）——缓存未命中（首调）/ ensemble / unknown / 陈旧条目的
-        /// 冷路径。
-        #[inline(never)]
-    fn dispatch_values_resolve(&mut self, args: &[Value], mut restore: Option<&mut Option<perf_guard::SymId>>) -> Result<Value> {
-            let lookup_active = restore.as_ref().is_some();
-            let cmd_name = args[0].as_str();
-            if self.runtime_modules.command_autoload_target(cmd_name).is_some()
-                && crate::interp::commands::namespace::resolve_command_common(self, cmd_name)
-                    .is_none()
-            {
-                if let Err(e) = self.try_autoload_command(cmd_name) {
-                    return Err(Error::runtime(e, crate::error::ErrorCode::Generic));
+        // Namespace-aware command lookup:
+        // 1. Try the name as-is (handles fully-qualified "::ns::cmd" and global commands)
+        // 2. If in a non-global namespace, try qualifying the name in the current namespace
+        // 3. Fall back to global unqualified name
+
+        // OO object-namespace virtual `my` and `::oo::Helpers` path
+        // (`self`/`next`/`nextto`/`classvariable`): local procs/commands
+        // in the object namespace take precedence; global ones do not
+        // shadow them (matching tclsh's namespace path).
+        let cur_ns = self.current_ns_name();
+        if cur_ns != "::" && !super::util::has_double_colon(cmd_name) {
+            let qualified = crate::interp::commands::namespace::qualify(&cur_ns, cmd_name);
+            if !self.cmd.proc_contains(&qualified) && !self.cmd.builtin_contains(&qualified) {
+                if let Some(f) =
+                    crate::interp::extensions::local_virtual_command(self, &cur_ns, cmd_name)
+                {
+                    return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, true);
                 }
             }
+        }
 
-            // Namespace-aware command lookup:
-            // 1. Try the name as-is (handles fully-qualified "::ns::cmd" and global commands)
-            // 2. If in a non-global namespace, try qualifying the name in the current namespace
-            // 3. Fall back to global unqualified name
-
-            // OO object-namespace virtual `my` and `::oo::Helpers` path
-            // (`self`/`next`/`nextto`/`classvariable`): local procs/commands
-            // in the object namespace take precedence; global ones do not
-            // shadow them (matching tclsh's namespace path).
-            let cur_ns = self.current_ns_name();
-            if cur_ns != "::" && !super::util::has_double_colon(cmd_name) {
-                let qualified = crate::interp::commands::namespace::qualify(&cur_ns, cmd_name);
-                if !self.cmd.proc_contains(&qualified) && !self.cmd.builtin_contains(&qualified) {
-                    if let Some(f) =
-                        crate::interp::extensions::local_virtual_command(self, &cur_ns, cmd_name)
-                    {
+        // Public core single source: proc/alias/ensemble/builtin facets
+        // resolve via resolve_command_common; post-processing here does
+        // cache bookkeeping, proc dispatch, alias follow, ensemble dispatch
+        // and direct builtin invocation.
+        if let Some((key, facet)) =
+            crate::interp::commands::namespace::resolve_command_common(self, cmd_name)
+        {
+            use crate::interp::commands::namespace::CmdFacet;
+            let abs_simple = cmd_name.starts_with("::")
+                && key != cmd_name
+                && key == cmd_name.trim_start_matches(':');
+            match facet {
+                CmdFacet::Proc => {
+                    if let Some(d) = self.cmd.proc_get(key.as_str()).cloned() {
+                        let carried = if abs_simple {
+                            cmd_name.to_string()
+                        } else {
+                            key
+                        };
+                        return self.invoke_proc_resolved(cmd_name, args, d, carried, &mut restore);
+                    }
+                }
+                CmdFacet::Alias => {
+                    let origin = crate::interp::commands::namespace::origin_of(self, &key)
+                        .ok_or_else(|| Error::invalid_command(cmd_name.to_string()))?;
+                    if let Some(d) = self.cmd.proc_get(origin.as_str()).cloned() {
+                        return self.invoke_proc_resolved(cmd_name, args, d, origin, &mut restore);
+                    }
+                    if let Some(d) = self.cmd.ensemble_get(origin.as_str()).cloned() {
+                        return self.invoke_ens_resolved(cmd_name, args, d, origin, &mut restore);
+                    }
+                    if let Some(f) = object_or_builtin_fn(self, &origin) {
+                        let mut call = args.to_vec();
+                        call[0] = Value::from_str(&origin);
+                        let looked_up_in = self.lookup_done(&mut restore);
+                        return self.invoke_looked_up(looked_up_in, &origin, &call, f);
+                    }
+                }
+                CmdFacet::Ensemble => {
+                    if let Some(d) = self.cmd.ensemble_get(key.as_str()).cloned() {
+                        return self.invoke_ens_resolved(cmd_name, args, d, key, &mut restore);
+                    }
+                }
+                CmdFacet::Object | CmdFacet::Builtin => {
+                    if let Some(f) = object_or_builtin_fn(self, &key) {
                         return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, true);
                     }
                 }
             }
-
-            // Public core single source: proc/alias/ensemble/builtin facets
-            // resolve via resolve_command_common; post-processing here does
-            // cache bookkeeping, proc dispatch, alias follow, ensemble dispatch
-            // and direct builtin invocation.
-            if let Some((key, facet)) =
-                crate::interp::commands::namespace::resolve_command_common(self, cmd_name)
-            {
-                use crate::interp::commands::namespace::CmdFacet;
-                let abs_simple = cmd_name.starts_with("::") && key != cmd_name && key == cmd_name.trim_start_matches(':');
-                match facet {
-                    CmdFacet::Proc => {
-                        if let Some(d) = self.cmd.proc_get(key.as_str()).cloned() {
-                            let carried = if abs_simple { cmd_name.to_string() } else { key };
-                            return self.invoke_proc_resolved(cmd_name, args, d, carried, &mut restore);
-                        }
-                    }
-                    CmdFacet::Alias => {
-                        let origin = crate::interp::commands::namespace::origin_of(self, &key)
-                            .ok_or_else(|| Error::invalid_command(cmd_name.to_string()))?;
-                        if let Some(d) = self.cmd.proc_get(origin.as_str()).cloned() {
-                            return self.invoke_proc_resolved(cmd_name, args, d, origin, &mut restore);
-                        }
-                        if let Some(d) = self.cmd.ensemble_get(origin.as_str()).cloned() {
-                            return self.invoke_ens_resolved(cmd_name, args, d, origin, &mut restore);
-                        }
-                        if let Some(f) = object_or_builtin_fn(self, &origin) {
-                            let mut call = args.to_vec();
-                            call[0] = Value::from_str(&origin);
-                            let looked_up_in = self.lookup_done(&mut restore);
-                            return self.invoke_looked_up(looked_up_in, &origin, &call, f);
-                        }
-                    }
-                    CmdFacet::Ensemble => {
-                        if let Some(d) = self.cmd.ensemble_get(key.as_str()).cloned() {
-                            return self.invoke_ens_resolved(cmd_name, args, d, key, &mut restore);
-                        }
-                    }
-                    CmdFacet::Object | CmdFacet::Builtin => {
-                        if let Some(f) = object_or_builtin_fn(self, &key) {
-                            return self.invoke_builtin_resolved(
-                                cmd_name, args, f, &mut restore, true,
-                            );
-                        }
-                    }
-                }
-            }
-
-            // 公共核未中（None）：分发器漏斗的按名特判面（§5/A5 收口面，
-            // 保留原序）——虚拟 my/myclass 限定形、expr 数学函数命令面、
-            // unsupported 遮蔽态回退、namespace unknown / ::unknown 链。
-            // Qualified virtual `::oo::ObjN::my` / `::oo::ObjN::myclass`
-            // (d16 钉形：限定词从任意语境直指对象自身命令——虚拟面不落
-            // 表，公共核探不到)。旧 builtin 链末 or_else 同位。
-            if let Some(f) = crate::interp::extensions::qualified_virtual_command(self, cmd_name) {
-                return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, true);
-            }
-            if let Some(f) =
-                crate::interp::extensions::fallback_command(self, &cur_ns, cmd_name)
-            {
-                return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, false);
-            }
-            // Expr functions double as commands: `::tcl::mathfunc::abs -0`
-            // (expr-38.5). The tail after tcl::mathfunc:: is the function.
-            let mf = cmd_name
-                .strip_prefix("::tcl::mathfunc::")
-                .or_else(|| cmd_name.strip_prefix("tcl::mathfunc::"));
-            if let Some(fname) = mf {
-                // X13/zlib-7.8：rand/srand 种子存 interp（LCG 单源）。
-                let seed = self as *const _ as usize;
-                return crate::types::expr_funcs::call_math_func(fname, args[1..].to_vec(), seed);
-            }
-            // ::tcl::unsupported::* — representation (internal-rep debug
-            // view, expr-52.1) and disassemble/getbytecode (Tcl 8.6 compiler
-            // introspection, compile-18.x).  These funnel fallbacks answer
-            // relative/shadowed names; the registered entries are the primary
-            // dispatch surface (info commands visible).
-            match cmd_name
-                .strip_prefix("::tcl::unsupported::")
-                .or_else(|| cmd_name.strip_prefix("tcl::unsupported::"))
-            {
-                Some("representation") => return cmd_unsupported_representation(self, args),
-                Some("disassemble") | Some("getbytecode") => {
-                    return unsupported_bytecode_cmd(self, args)
-                }
-                _ => {}
-            }
-            // `namespace unknown` handler: the current namespace's
-            // own handler first, then ancestors' (tclsh 52.7 walks up
-            // to ::).  An explicitly-set value stops the walk even
-            // when it parses to an empty prefix.
-            if cmd_name != "unknown" {
-                // `namespace unknown` handler: current namespace's own handler
-                // first, then ancestors (tclsh 52.7 walks up to ::).  An
-                // explicitly-set value stops the walk even when it parses empty.
-                let mut anc = self.current_namespace;
-                loop {
-                    let anc_s = self.syms.borrow().get(anc).to_string();
-                    if let Some(v) = self.ns.ns_unknown.get(&anc_s) {
-                        let mut words: Vec<Value> = Value::from_str(v.as_str()).as_list()
-                            .map(|l| l.iter().map(|w| Value::from_str(w.as_str())).collect())
-                            .unwrap_or_default();
-                        if !words.is_empty() {
-                            words.extend(args.iter().cloned());
-                            self.enter_nested()?;
-                            let r = self.with_lookup_ns_frame_scope(lookup_active, |this| {
-                                this.dispatch_values(&words)
-                            });
-                            self.leave_nested();
-                            return r;
-                        }
-                        break;
-                    }
-                    if anc_s == "::" {
-                        break;
-                    }
-                    anc = self.syms.borrow_mut()
-                        .intern(&crate::interp::commands::namespace::parent_of(&anc_s));
-                }
-                // ::auto_index lazy first-create (default .tclsh unknown runs
-                // auto_load; the array is created on entry even when lookup fails).
-                if !self.global_has("auto_index") {
-                    self.global_insert("auto_index".to_string(), Value::empty());
-                    self.global_mark_array("auto_index", None);
-                }
-                // Hidden commands exist but are not callable — no unknown
-                // fallback (interp hide set recursion guard; real tclsh parity).
-                let hidden_hit = self.sub.hidden_cmds.contains_key(cmd_name);
-                let has_unknown = !hidden_hit
-                    && (["unknown", "::unknown"].iter().any(|n| {
-                        self.cmd.proc_contains(n) || self.cmd.ensemble_contains(n)
-                    }) || self.cmd.is_live("unknown"));
-                if has_unknown {
-                    let mut unknown_args = vec![Value::from_str("::unknown")];
-                    unknown_args.extend(args.iter().cloned());
-                    return self.with_lookup_ns_frame_scope(lookup_active, |this| {
-                        this.dispatch_values(&unknown_args)
-                    });
-                }
-            }
-            // An unknown command raises a fresh `TCL LOOKUP COMMAND`
-            // errorCode (tclsh: `set errorCode` after `nosuchcmd` →
-            // `TCL LOOKUP COMMAND nosuchcmd`).
-            let name = cmd_name.to_string();
-            super::commands::list::set_error_code(self, &ec::lookup_command(&name));
-            Err(Error::invalid_command(name))
         }
+
+        // 公共核未中（None）：分发器漏斗的按名特判面（§5/A5 收口面，
+        // 保留原序）——虚拟 my/myclass 限定形、expr 数学函数命令面、
+        // unsupported 遮蔽态回退、namespace unknown / ::unknown 链。
+        // Qualified virtual `::oo::ObjN::my` / `::oo::ObjN::myclass`
+        // (d16 钉形：限定词从任意语境直指对象自身命令——虚拟面不落
+        // 表，公共核探不到)。旧 builtin 链末 or_else 同位。
+        if let Some(f) = crate::interp::extensions::qualified_virtual_command(self, cmd_name) {
+            return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, true);
+        }
+        if let Some(f) = crate::interp::extensions::fallback_command(self, &cur_ns, cmd_name) {
+            return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, false);
+        }
+        // Expr functions double as commands: `::tcl::mathfunc::abs -0`
+        // (expr-38.5). The tail after tcl::mathfunc:: is the function.
+        let mf = cmd_name
+            .strip_prefix("::tcl::mathfunc::")
+            .or_else(|| cmd_name.strip_prefix("tcl::mathfunc::"));
+        if let Some(fname) = mf {
+            // X13/zlib-7.8：rand/srand 种子存 interp（LCG 单源）。
+            let seed = self as *const _ as usize;
+            return crate::types::expr_funcs::call_math_func(fname, args[1..].to_vec(), seed);
+        }
+        // ::tcl::unsupported::* — representation (internal-rep debug
+        // view, expr-52.1) and disassemble/getbytecode (Tcl 8.6 compiler
+        // introspection, compile-18.x).  These funnel fallbacks answer
+        // relative/shadowed names; the registered entries are the primary
+        // dispatch surface (info commands visible).
+        match cmd_name
+            .strip_prefix("::tcl::unsupported::")
+            .or_else(|| cmd_name.strip_prefix("tcl::unsupported::"))
+        {
+            Some("representation") => return cmd_unsupported_representation(self, args),
+            Some("disassemble") | Some("getbytecode") => {
+                return unsupported_bytecode_cmd(self, args)
+            }
+            _ => {}
+        }
+        // `namespace unknown` handler: the current namespace's
+        // own handler first, then ancestors' (tclsh 52.7 walks up
+        // to ::).  An explicitly-set value stops the walk even
+        // when it parses to an empty prefix.
+        if cmd_name != "unknown" {
+            // `namespace unknown` handler: current namespace's own handler
+            // first, then ancestors (tclsh 52.7 walks up to ::).  An
+            // explicitly-set value stops the walk even when it parses empty.
+            let mut anc = self.current_namespace;
+            loop {
+                let anc_s = self.syms.borrow().get(anc).to_string();
+                if let Some(v) = self.ns.ns_unknown.get(&anc_s) {
+                    let mut words: Vec<Value> = Value::from_str(v.as_str())
+                        .as_list()
+                        .map(|l| l.iter().map(|w| Value::from_str(w.as_str())).collect())
+                        .unwrap_or_default();
+                    if !words.is_empty() {
+                        words.extend(args.iter().cloned());
+                        self.enter_nested()?;
+                        let r = self.with_lookup_ns_frame_scope(lookup_active, |this| {
+                            this.dispatch_values(&words)
+                        });
+                        self.leave_nested();
+                        return r;
+                    }
+                    break;
+                }
+                if anc_s == "::" {
+                    break;
+                }
+                anc = self
+                    .syms
+                    .borrow_mut()
+                    .intern(&crate::interp::commands::namespace::parent_of(&anc_s));
+            }
+            // ::auto_index lazy first-create (default .tclsh unknown runs
+            // auto_load; the array is created on entry even when lookup fails).
+            if !self.global_has("auto_index") {
+                self.global_insert("auto_index".to_string(), Value::empty());
+                self.global_mark_array("auto_index", None);
+            }
+            // Hidden commands exist but are not callable — no unknown
+            // fallback (interp hide set recursion guard; real tclsh parity).
+            let hidden_hit = self.sub.hidden_cmds.contains_key(cmd_name);
+            let has_unknown = !hidden_hit
+                && (["unknown", "::unknown"]
+                    .iter()
+                    .any(|n| self.cmd.proc_contains(n) || self.cmd.ensemble_contains(n))
+                    || self.cmd.is_live("unknown"));
+            if has_unknown {
+                let mut unknown_args = vec![Value::from_str("::unknown")];
+                unknown_args.extend(args.iter().cloned());
+                return self.with_lookup_ns_frame_scope(lookup_active, |this| {
+                    this.dispatch_values(&unknown_args)
+                });
+            }
+        }
+        // An unknown command raises a fresh `TCL LOOKUP COMMAND`
+        // errorCode (tclsh: `set errorCode` after `nosuchcmd` →
+        // `TCL LOOKUP COMMAND nosuchcmd`).
+        let name = cmd_name.to_string();
+        super::commands::list::set_error_code(self, &ec::lookup_command(&name));
+        Err(Error::invalid_command(name))
     }
 
     /// D-3 `-errorstack` 值：INNER 条目（returnImm/invokeStk 形）+
@@ -1901,53 +1959,80 @@ impl Interp {
             self.error_state.set_err_force_inner(true);
         }
     }
-    short_unit_methods! {
-        /// 武装下一个顶层 [`Interp::eval`] 为**文件执行语境**（tclsh
-        /// TclEvalEx 逐命令语义）：`rtcl -f` 的文件与 `source` 的文件。
-        /// 影响 errorInfo 的文件级 if/while/for 帧归属（见
-        /// [`Interp::in_file_script`]），不改变整脚本解析的入口语义。
-        pub fn arm_file_script(&mut self) { self.file_script_armed = true; }
-        /// Script-harness frame append after a dispatched command returned an
-        /// error (tclsh's TclEvalEx logging): the first append starts the
-        /// accumulated info with the message and `while executing`; later
-        /// appends add `invoked from within`.  `fresh` suppresses exactly one
-        /// append — and leaves `err_line` alone, since the suppressed frame's
-        /// command never errored (tclsh's errorLine stays at the innermost
-        /// failing command, not the frameless construct that re-raised it).
-        /// Non-error completions (return/break/continue/exit) never reach this.
-        pub fn err_harness_frame(&mut self, msg: &str, text: &str, line: usize) { self.err_harness_frame_words(msg, text, line, None, None); }
+    /// 武装下一个顶层 [`Interp::eval`] 为**文件执行语境**（tclsh
+    /// TclEvalEx 逐命令语义）：`rtcl -f` 的文件与 `source` 的文件。
+    /// 影响 errorInfo 的文件级 if/while/for 帧归属（见
+    /// [`Interp::in_file_script`]），不改变整脚本解析的入口语义。
+    pub fn arm_file_script(&mut self) {
+        self.file_script_armed = true;
     }
-    short_ret_methods! {
-        /// eval 单元编译的唯一形状决策（首次编译与 D3 F3 失配重编译、F5
-        /// 按请求编译共用）。顶层 slot 形 = 最外层 eval（深度 1）且顶层无
-        /// foreach/lmap（C1）；M3 遮蔽感知折叠——当前被遮蔽的折叠名分派
-        /// 活绑定（产物与 VM 逐字节同语义，judge/sweep 双门钉）；epoch
-        /// 戳 = 当前 tier1_epoch。F3 前 eval 单元恒 epoch 0：任何一次 Tier1
-        /// 遮蔽 bump 后整个 eval 字节码快路径被消费门永久拒绝（每单元落
-        /// 树）；盖章后新单元与重编译产物即刻过门。
-        fn compile_eval_unit(interp: &Interp, source: &Rc<str>, commands: &[Command]) -> rtcl_parser::ByteCode { Self::compile_eval_unit_cl(interp, source, commands, None) }
-        pub fn eval(&mut self, script: &str) -> Result<Value> { self.eval_with_cl(script, None) }
-        /// TIP #280 variant of [`Self::eval_bracket`] forwarding sliced `cl_locs`.
-        pub fn eval_bracket_with_cl(&mut self, script: &str, cl_locs: Option<Rc<[u32]>>) -> Result<Value> { self.eval_impl_cl(script, cl_locs) }
-        fn lookup_done(&mut self, restore: &mut Option<&mut Option<perf_guard::SymId>>) -> Option<perf_guard::SymId> { self.end_command_lookup(restore.as_deref_mut()?) }
-        /// Full uncaught-error report for the `-f`/`-c` top level: the
-        /// accumulated errorInfo plus the `(file "..." line N)` frame tclsh
-        /// appends as the script unwinds, or the bare message when no frames
-        /// accumulated.  Prints verbatim on stderr (tclsh-compatible).
-        pub fn error_report(&mut self, e: &Error, file: &str) -> String { self.error_report_impl(e, Some(file)) }
-        /// Tcl_Main command-loop error report: like [`Self::error_report`] but
-        /// without the trailing `file "" line N` frame (stdin evaluation has
-        /// no script file — basic-46.1 / main-9.2).
-        pub fn error_report_mainloop(&mut self, e: &Error) -> String { self.error_report_impl(e, None) }
-        /// Read the variable a `$name` word refers to (bytecode executor's
-        /// `LoadVar` and host/JIT routing share this entry).
-        pub fn eval_var_ref(&mut self, name: &str) -> Result<Value> { self.eval_var_ref_at(name, crate::interp::NO_VAR_SITE) }
-        /// ⑥ 数组下标公共入口（JIT 宿主路由用）：名字可携带**未替换**的下标
-        /// 文本 `a($i)`——下标先做完整词级替换再读（`eval_var_ref` 同款；
-        /// rtcl-jit 跨 crate 取 pub 版）。写路径（set/incr/lappend）不需要
-        /// 对应入口：编译器只对字面名发射 StoreVar/IncrVar/LappendVar，
-        /// 带替换下标的写一律走 DynCall 分派（命令自己替换实参）。
-        pub fn jit_read_var_ref(&mut self, name: &str) -> Result<Value> { self.eval_var_ref(name) }
+    /// Script-harness frame append after a dispatched command returned an
+    /// error (tclsh's TclEvalEx logging): the first append starts the
+    /// accumulated info with the message and `while executing`; later
+    /// appends add `invoked from within`.  `fresh` suppresses exactly one
+    /// append — and leaves `err_line` alone, since the suppressed frame's
+    /// command never errored (tclsh's errorLine stays at the innermost
+    /// failing command, not the frameless construct that re-raised it).
+    /// Non-error completions (return/break/continue/exit) never reach this.
+    pub fn err_harness_frame(&mut self, msg: &str, text: &str, line: usize) {
+        self.err_harness_frame_words(msg, text, line, None, None);
+    }
+    /// eval 单元编译的唯一形状决策（首次编译与 D3 F3 失配重编译、F5
+    /// 按请求编译共用）。顶层 slot 形 = 最外层 eval（深度 1）且顶层无
+    /// foreach/lmap（C1）；M3 遮蔽感知折叠——当前被遮蔽的折叠名分派
+    /// 活绑定（产物与 VM 逐字节同语义，judge/sweep 双门钉）；epoch
+    /// 戳 = 当前 tier1_epoch。F3 前 eval 单元恒 epoch 0：任何一次 Tier1
+    /// 遮蔽 bump 后整个 eval 字节码快路径被消费门永久拒绝（每单元落
+    /// 树）；盖章后新单元与重编译产物即刻过门。
+    fn compile_eval_unit(
+        interp: &Interp,
+        source: &Rc<str>,
+        commands: &[Command],
+    ) -> rtcl_parser::ByteCode {
+        Self::compile_eval_unit_cl(interp, source, commands, None)
+    }
+    pub fn eval(&mut self, script: &str) -> Result<Value> {
+        self.eval_with_cl(script, None)
+    }
+    /// TIP #280 variant of [`Self::eval_bracket`] forwarding sliced `cl_locs`.
+    pub fn eval_bracket_with_cl(
+        &mut self,
+        script: &str,
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> Result<Value> {
+        self.eval_impl_cl(script, cl_locs)
+    }
+    fn lookup_done(
+        &mut self,
+        restore: &mut Option<&mut Option<perf_guard::SymId>>,
+    ) -> Option<perf_guard::SymId> {
+        self.end_command_lookup(restore.as_deref_mut()?)
+    }
+    /// Full uncaught-error report for the `-f`/`-c` top level: the
+    /// accumulated errorInfo plus the `(file "..." line N)` frame tclsh
+    /// appends as the script unwinds, or the bare message when no frames
+    /// accumulated.  Prints verbatim on stderr (tclsh-compatible).
+    pub fn error_report(&mut self, e: &Error, file: &str) -> String {
+        self.error_report_impl(e, Some(file))
+    }
+    /// Tcl_Main command-loop error report: like [`Self::error_report`] but
+    /// without the trailing `file "" line N` frame (stdin evaluation has
+    /// no script file — basic-46.1 / main-9.2).
+    pub fn error_report_mainloop(&mut self, e: &Error) -> String {
+        self.error_report_impl(e, None)
+    }
+    /// Read the variable a `$name` word refers to (bytecode executor's
+    /// `LoadVar` and host/JIT routing share this entry).
+    pub fn eval_var_ref(&mut self, name: &str) -> Result<Value> {
+        self.eval_var_ref_at(name, crate::interp::NO_VAR_SITE)
+    }
+    /// ⑥ 数组下标公共入口（JIT 宿主路由用）：名字可携带**未替换**的下标
+    /// 文本 `a($i)`——下标先做完整词级替换再读（`eval_var_ref` 同款；
+    /// rtcl-jit 跨 crate 取 pub 版）。写路径（set/incr/lappend）不需要
+    /// 对应入口：编译器只对字面名发射 StoreVar/IncrVar/LappendVar，
+    /// 带替换下标的写一律走 DynCall 分派（命令自己替换实参）。
+    pub fn jit_read_var_ref(&mut self, name: &str) -> Result<Value> {
+        self.eval_var_ref(name)
     }
 }
 
@@ -1965,67 +2050,79 @@ fn repr_type_name(v: &Value) -> &'static str {
     }
 }
 
-fn_block! {
-    /// `tcl::unsupported::disassemble` / `getbytecode` — Tcl 8.6's compiler
-    /// introspection.  Validation errors byte-match tclsh 8.6.17 (judge/
-    /// probes/cmp_unsupported.tcl); the success paths print rtcl's own
-    /// listing because tclsh's embeds raw pointers, so the corpus never pins
-    /// them.
-    /// `::tcl::unsupported::representation value` — 内部表示调试视图
-    ///（expr-52.1 string-matches "*no string representation*" 对未生成
-    /// 字符串形的值，如列表）。由 registry 注册实体与 unknown 漏斗共用。
-    pub fn cmd_unsupported_representation(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-        if args.len() != 2 {
-            return Err(Error::wrong_args_with_usage(
-                "::tcl::unsupported::representation",
-                1,
-                args.len().saturating_sub(1),
-                "value",
-            ));
-        }
-        let v = &args[1];
-        let (ptr, rc, tn) = (v.obj_pointer_addr(), v.ref_count(), v.type_name());
-        let tail = |v: &Value| if v.has_str_rep() {
+/// `tcl::unsupported::disassemble` / `getbytecode` — Tcl 8.6's compiler
+/// introspection.  Validation errors byte-match tclsh 8.6.17 (judge/
+/// probes/cmp_unsupported.tcl); the success paths print rtcl's own
+/// listing because tclsh's embeds raw pointers, so the corpus never pins
+/// them.
+/// `::tcl::unsupported::representation value` — 内部表示调试视图
+///（expr-52.1 string-matches "*no string representation*" 对未生成
+/// 字符串形的值，如列表）。由 registry 注册实体与 unknown 漏斗共用。
+pub fn cmd_unsupported_representation(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 2 {
+        return Err(Error::wrong_args_with_usage(
+            "::tcl::unsupported::representation",
+            1,
+            args.len().saturating_sub(1),
+            "value",
+        ));
+    }
+    let v = &args[1];
+    let (ptr, rc, tn) = (v.obj_pointer_addr(), v.ref_count(), v.type_name());
+    let tail = |v: &Value| {
+        if v.has_str_rep() {
             repr_string_tail(v.as_str())
         } else {
             "no string representation".to_string()
-        };
-        let with_inner = |kind: &str, inner: Option<String>, tail: String| {
-            let mid = inner.map(|i| format!("internal representation {i}, ")).unwrap_or_default();
-            format!("value is a {kind} with a refcount of {rc}, object pointer at 0x{ptr:x}, {mid}{tail}")
-        };
-        let text = if v.series().is_some() && !v.is_string_typed() {
-            let inner = format!("0x{:x}:0x0", v.series_payload_bits());
-            with_inner("arithseries", Some(inner), tail(v))
-        } else if tn == "list" || tn == "dict" {
-            format!(
+        }
+    };
+    let with_inner = |kind: &str, inner: Option<String>, tail: String| {
+        let mid = inner
+            .map(|i| format!("internal representation {i}, "))
+            .unwrap_or_default();
+        format!(
+            "value is a {kind} with a refcount of {rc}, object pointer at 0x{ptr:x}, {mid}{tail}"
+        )
+    };
+    let text = if v.series().is_some() && !v.is_string_typed() {
+        let inner = format!("0x{:x}:0x0", v.series_payload_bits());
+        with_inner("arithseries", Some(inner), tail(v))
+    } else if tn == "list" || tn == "dict" {
+        format!(
                 "value is a {tn} with a refcount of {rc}, object pointer at 0x{ptr:x}, internal representation: {tn}, {}",
                 tail(v)
             )
-        } else if tn == "bytearray" {
-            let (p1, p2) = v.bytes_rep_words();
-            let inner = format!("0x{p1:x}:0x{p2:x}");
-            let t = if v.lacks_str_rep() {
-                "no string representation".to_string()
-            } else {
-                repr_string_tail(v.as_str())
-            };
-            with_inner("bytearray", Some(inner), t)
-        } else if v.has_path_rep() {
-            let inner = if v.path_norm().is_some() { 16 } else { 0 };
-            with_inner("path", Some(format!("0x{inner:x}:0x0")), repr_string_tail(v.as_str()))
-        } else if v.lacks_str_rep() {
-            with_inner(repr_type_name(v), None, "no string representation".to_string())
+    } else if tn == "bytearray" {
+        let (p1, p2) = v.bytes_rep_words();
+        let inner = format!("0x{p1:x}:0x{p2:x}");
+        let t = if v.lacks_str_rep() {
+            "no string representation".to_string()
         } else {
-            with_inner(repr_type_name(v), None, repr_string_tail(v.as_str()))
+            repr_string_tail(v.as_str())
         };
-        Ok(Value::from_str(&text))
-    }
+        with_inner("bytearray", Some(inner), t)
+    } else if v.has_path_rep() {
+        let inner = if v.path_norm().is_some() { 16 } else { 0 };
+        with_inner(
+            "path",
+            Some(format!("0x{inner:x}:0x0")),
+            repr_string_tail(v.as_str()),
+        )
+    } else if v.lacks_str_rep() {
+        with_inner(
+            repr_type_name(v),
+            None,
+            "no string representation".to_string(),
+        )
+    } else {
+        with_inner(repr_type_name(v), None, repr_string_tail(v.as_str()))
+    };
+    Ok(Value::from_str(&text))
 }
 
-short_ret_methods! {
-    /// registry 注册实体入口（漏斗同体——args[0] = 调用名）。
-    pub fn cmd_unsupported_bytecode(interp: &mut Interp, args: &[Value]) -> Result<Value> { unsupported_bytecode_cmd(interp, args) }
+/// registry 注册实体入口（漏斗同体——args[0] = 调用名）。
+pub fn cmd_unsupported_bytecode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    unsupported_bytecode_cmd(interp, args)
 }
 
 fn kv_list(pairs: Vec<(&str, Value)>) -> Value {
@@ -2246,41 +2343,43 @@ pub const INNER_RAW_WORDS: &str = "\u{0}raw-words";
 /// ::tcl::file::* 注册面；fileName/fileSystem 套件 2026-12-14 钉形）。
 pub const INNER_FILE_SUB: &str = "\u{0}file-sub";
 
-fn_block! {
-    /// Tcl 9.1 的 INNER 操作码词形：窄形指令（1/4 字节操作数）已弃用，
-    /// 从 hint 构造 INNER 串：RAW 哨兵展开为 `Value::from_list(words)`。
-    fn inner_hint_text(hint: Option<&'static str>, words: Option<&[Value]>, text: &str) -> Option<super::error_state::InnerEntry> {
-        use super::error_state::InnerEntry;
-        match hint {
-            Some(h) if h == INNER_RAW_WORDS => Some(match words {
-                Some(w) if !w.is_empty() => {
-                    let mut v = w.to_vec();
-                    for x in &mut v {
-                        x.promote_if_region();
-                    }
-                    InnerEntry::List(v)
+/// Tcl 9.1 的 INNER 操作码词形：窄形指令（1/4 字节操作数）已弃用，
+/// 从 hint 构造 INNER 串：RAW 哨兵展开为 `Value::from_list(words)`。
+fn inner_hint_text(
+    hint: Option<&'static str>,
+    words: Option<&[Value]>,
+    text: &str,
+) -> Option<super::error_state::InnerEntry> {
+    use super::error_state::InnerEntry;
+    match hint {
+        Some(h) if h == INNER_RAW_WORDS => Some(match words {
+            Some(w) if !w.is_empty() => {
+                let mut v = w.to_vec();
+                for x in &mut v {
+                    x.promote_if_region();
                 }
-                _ => InnerEntry::Text(tcl_log_excerpt(text)),
-            }),
-            Some(h) if h == INNER_FILE_SUB => Some(match words {
-                // 词 0 换成 ::tcl::file::<词1>，词 1 摘除（oracle 的
-                // `INNER {invokeStk ::tcl::file::size nosuch}` 形）；
-                // hint_text 是**整 INNER 串**（record_inner 直用），带前缀。
-                Some(w) if w.len() >= 2 => {
-                    let mut nw: Vec<Value> = Vec::with_capacity(w.len());
-                    nw.push(Value::from_str("invokeStk"));
-                    nw.push(Value::from_str(&format!("::tcl::file::{}", w[1].as_str())));
-                    nw.extend(w[2..].iter().cloned());
-                    for x in &mut nw {
-                        x.promote_if_region();
-                    }
-                    InnerEntry::List(nw)
+                InnerEntry::List(v)
+            }
+            _ => InnerEntry::Text(tcl_log_excerpt(text)),
+        }),
+        Some(h) if h == INNER_FILE_SUB => Some(match words {
+            // 词 0 换成 ::tcl::file::<词1>，词 1 摘除（oracle 的
+            // `INNER {invokeStk ::tcl::file::size nosuch}` 形）；
+            // hint_text 是**整 INNER 串**（record_inner 直用），带前缀。
+            Some(w) if w.len() >= 2 => {
+                let mut nw: Vec<Value> = Vec::with_capacity(w.len());
+                nw.push(Value::from_str("invokeStk"));
+                nw.push(Value::from_str(&format!("::tcl::file::{}", w[1].as_str())));
+                nw.extend(w[2..].iter().cloned());
+                for x in &mut nw {
+                    x.promote_if_region();
                 }
-                _ => InnerEntry::Text(format!("invokeStk {}", tcl_log_excerpt(text))),
-            }),
-            Some(h) => Some(InnerEntry::Text(super::error_state::op_word_91(h))),
-            None => None,
-        }
+                InnerEntry::List(nw)
+            }
+            _ => InnerEntry::Text(format!("invokeStk {}", tcl_log_excerpt(text))),
+        }),
+        Some(h) => Some(InnerEntry::Text(super::error_state::op_word_91(h))),
+        None => None,
     }
 }
 

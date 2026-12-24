@@ -60,64 +60,61 @@ fn embedded_container_valid(bytes: &[u8]) -> bool {
         && &bytes[bytes.len() - 22..bytes.len() - 18] == b"PK\x05\x06"
 }
 
-fn_rows! {
-    /// Container image mounted at `//zipfs:/app` (tclsh 9.1 layout).  The
-    /// file has a 64-byte executable-like prefix so `zipfs info //zipfs:/app`
-    /// reports a non-zero archive offset and the extracted tail is a valid ZIP.
-    /// 默认 vendored 标准库走构建期 AOT 容器（校验头后直接使用）；仅
-    /// `RTCL_TCL_LIBRARY` 覆盖（`deterministic_key=false`）时按给定表现场打包。
-    #[cfg(feature = "tcl-stdlib")]
-    pub fn tcl_library_container(table: &std::collections::BTreeMap<String, &'static [u8]>,
-    deterministic_key: bool,) -> Option<(String, std::borrow::Cow<'static, [u8]>)> {
-        if deterministic_key && embedded_container_valid(EMBEDDED_CONTAINER) {
-            return Some((
-                "<embedded:tcl_library>".to_string(),
-                std::borrow::Cow::Borrowed(EMBEDDED_CONTAINER),
-            ));
-        }
-        thread_local! {
-            static CACHE: std::cell::Cell<Option<(String, Vec<u8>)>> =
-                const { std::cell::Cell::new(None) };
-        }
-        CACHE.with(|c| {
-            let mut slot = c.take();
-            if slot.is_none() {
-                let mut entries: Vec<(String, &'static [u8])> = table
-                    .iter()
-                    .map(|(name, bytes)| (format!("tcl_library/{name}"), *bytes))
-                    .collect();
-                if !table.contains_key("pkgIndex.tcl") {
-                    entries.push((
-                        "tcl_library/pkgIndex.tcl".to_string(),
-                        &include_bytes!("../../data/stdlib_pkg_index.tcl")[..],
-                    ));
-                }
-                let mut data = vec![0u8; 64];
-                let hdr = b"rtcl zipfs embedded tcl library\n";
-                let n = hdr.len().min(data.len());
-                data[..n].copy_from_slice(&hdr[..n]);
-                crate::zipfs::build_stored_zip_into(&mut data, &entries);
-                let pid = std::process::id();
-                let path = std::env::temp_dir().join(format!("rtcl_zipfs_app_{pid}.zip"));
-                let path_s = path.to_string_lossy().to_string();
-                let up_to_date =
-                    std::fs::metadata(&path).is_ok_and(|m| m.len() == data.len() as u64);
-                if !up_to_date {
-                    let tmp = path.with_extension(format!("tmp{pid}"));
-                    if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-                    } else {
-                        let _ = std::fs::remove_file(&tmp);
-                    }
-                }
-                slot = Some((path_s, data));
-            }
-            let out = slot
-                .clone()
-                .map(|(p, d)| (p, std::borrow::Cow::Owned(d)));
-            c.set(slot);
-            out
-        })
+/// Container image mounted at `//zipfs:/app` (tclsh 9.1 layout).  The
+/// file has a 64-byte executable-like prefix so `zipfs info //zipfs:/app`
+/// reports a non-zero archive offset and the extracted tail is a valid ZIP.
+/// 默认 vendored 标准库走构建期 AOT 容器（校验头后直接使用）；仅
+/// `RTCL_TCL_LIBRARY` 覆盖（`deterministic_key=false`）时按给定表现场打包。
+#[cfg(feature = "tcl-stdlib")]
+pub fn tcl_library_container(
+    table: &std::collections::BTreeMap<String, &'static [u8]>,
+    deterministic_key: bool,
+) -> Option<(String, std::borrow::Cow<'static, [u8]>)> {
+    if deterministic_key && embedded_container_valid(EMBEDDED_CONTAINER) {
+        return Some((
+            "<embedded:tcl_library>".to_string(),
+            std::borrow::Cow::Borrowed(EMBEDDED_CONTAINER),
+        ));
     }
+    thread_local! {
+        static CACHE: std::cell::Cell<Option<(String, Vec<u8>)>> =
+            const { std::cell::Cell::new(None) };
+    }
+    CACHE.with(|c| {
+        let mut slot = c.take();
+        if slot.is_none() {
+            let mut entries: Vec<(String, &'static [u8])> = table
+                .iter()
+                .map(|(name, bytes)| (format!("tcl_library/{name}"), *bytes))
+                .collect();
+            if !table.contains_key("pkgIndex.tcl") {
+                entries.push((
+                    "tcl_library/pkgIndex.tcl".to_string(),
+                    &include_bytes!("../../data/stdlib_pkg_index.tcl")[..],
+                ));
+            }
+            let mut data = vec![0u8; 64];
+            let hdr = b"rtcl zipfs embedded tcl library\n";
+            let n = hdr.len().min(data.len());
+            data[..n].copy_from_slice(&hdr[..n]);
+            crate::zipfs::build_stored_zip_into(&mut data, &entries);
+            let pid = std::process::id();
+            let path = std::env::temp_dir().join(format!("rtcl_zipfs_app_{pid}.zip"));
+            let path_s = path.to_string_lossy().to_string();
+            let up_to_date = std::fs::metadata(&path).is_ok_and(|m| m.len() == data.len() as u64);
+            if !up_to_date {
+                let tmp = path.with_extension(format!("tmp{pid}"));
+                if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+            slot = Some((path_s, data));
+        }
+        let out = slot.clone().map(|(p, d)| (p, std::borrow::Cow::Owned(d)));
+        c.set(slot);
+        out
+    })
 }
 
 // 内嵌脚本树：`<库相对路径>` → 剥注释后的脚本全文（与启动预置同源）。

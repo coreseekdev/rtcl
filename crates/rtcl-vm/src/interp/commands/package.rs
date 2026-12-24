@@ -48,8 +48,8 @@ const PKG_SUBCMDS: &[&str] = &[
 ];
 
 // Wrong-args error with the current argument count.
-row_fns! {
-    fn wa(args: &[Value], name: &str, min: usize, usage: &str) -> Error { Error::wrong_args_with_usage(name, min, args.len(), usage) }
+fn wa(args: &[Value], name: &str, min: usize, usage: &str) -> Error {
+    Error::wrong_args_with_usage(name, min, args.len(), usage)
 }
 
 fn pkg_fail(interp: &mut Interp, code: &str, msg: String, kind: ErrorCode) -> Result<Value> {
@@ -58,8 +58,12 @@ fn pkg_fail(interp: &mut Interp, code: &str, msg: String, kind: ErrorCode) -> Re
 }
 
 // Requirement split point: `+` disables the range dash.
-row_fns! {
-    fn req_dash(req: &str) -> Option<usize> { if req.contains('+') { None } else { req.find('-') } }
+fn req_dash(req: &str) -> Option<usize> {
+    if req.contains('+') {
+        None
+    } else {
+        req.find('-')
+    }
 }
 
 pub fn cmd_package(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -109,8 +113,14 @@ pub fn cmd_package(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 // 规则（TIP 268）：首字符须数字；其余仅数字/`.`/`a`/`b`；a/b 至多一个；
 // a/b 与 `.` 不相邻（前后皆禁）；不得以 `.`/`a`/`b` 结尾。返回
 // (段表, stable 旗标)。None = 语法错。
-row_fns! {
-    fn version_sep(c: u8) -> i64 { if c == b'.' { 0 } else if c == b'a' { -2 } else { -1 } }
+fn version_sep(c: u8) -> i64 {
+    if c == b'.' {
+        0
+    } else if c == b'a' {
+        -2
+    } else {
+        -1
+    }
 }
 
 pub fn check_version(s: &str) -> Option<(Vec<i64>, bool)> {
@@ -146,9 +156,15 @@ pub fn check_version(s: &str) -> Option<(Vec<i64>, bool)> {
 
 // `expected version number but got "…"`（tclPkg.c:1746 出口；errorCode
 // 由调用方以 [`version_code`] 置 TCL VALUE VERSION）。
-row_fns! {
-    fn version_error(s: &str) -> Error { Error::runtime(format!("expected version number but got \"{s}\""), ErrorCode::Generic) }
-    fn ver_error(interp: &mut Interp, s: &str) -> Error { set_error_code(interp, ec::TCL_VALUE_VERSION); version_error(s) }
+fn version_error(s: &str) -> Error {
+    Error::runtime(
+        format!("expected version number but got \"{s}\""),
+        ErrorCode::Generic,
+    )
+}
+fn ver_error(interp: &mut Interp, s: &str) -> Error {
+    set_error_code(interp, ec::TCL_VALUE_VERSION);
+    version_error(s)
 }
 
 /// 语法检查 + 错误码落账（tclPkg.c 每个 CheckVersionAndConvert 调用点
@@ -199,8 +215,9 @@ fn req_check(interp: &mut Interp, req: &str) -> Result<()> {
 }
 
 // tclPkg.c RequirementSatisfied（前提：req 已过语法检查）。
-row_fns! {
-    fn version_a0(mut v: Vec<i64>) -> Vec<i64> { v.push(-2); v }
+fn version_a0(mut v: Vec<i64>) -> Vec<i64> {
+    v.push(-2);
+    v
 }
 
 fn requirement_satisfied(have: &[i64], req: &str) -> bool {
@@ -227,14 +244,24 @@ fn requirement_satisfied(have: &[i64], req: &str) -> bool {
 }
 
 // tclPkg.c SomeRequirementSatisfied：任一 requirement 满足即真。
-row_fns! {
-    fn some_requirement_satisfied(have: &[i64], reqs: &[String]) -> bool { reqs.iter().any(|r| requirement_satisfied(have, r)) }
+fn some_requirement_satisfied(have: &[i64], reqs: &[String]) -> bool {
+    reqs.iter().any(|r| requirement_satisfied(have, r))
 }
 
 // tclPkg.c AddRequirementsToResult：`exactly V`（奇长、中点 `-`、
 // 两半字节等值）或原文。逐字节按 C 的 byte-length 语义。
-row_fns! {
-    fn requirements_to_result(reqs: &[String]) -> String { reqs.iter().map(|v| { let vb = v.as_bytes(); let len = vb.len(); if (len & 1) != 0 && vb[len / 2] == b'-' && &vb[..len / 2] == &vb[len / 2 + 1..] { format!(" exactly {}", &v[len / 2 + 1..]) } else { format!(" {v}") } }).collect() }
+fn requirements_to_result(reqs: &[String]) -> String {
+    reqs.iter()
+        .map(|v| {
+            let vb = v.as_bytes();
+            let len = vb.len();
+            if (len & 1) != 0 && vb[len / 2] == b'-' && &vb[..len / 2] == &vb[len / 2 + 1..] {
+                format!(" exactly {}", &v[len / 2 + 1..])
+            } else {
+                format!(" {v}")
+            }
+        })
+        .collect()
 }
 
 // ── require 流水线（tclPkg.c PkgRequireCore 族）──────────────────
@@ -320,19 +347,38 @@ fn synthetic_error(interp: &mut Interp, msg: String, code: &str, frame: &str) ->
 }
 
 // PkgRequireCore：provided 在册 → Final；否则 SelectPackage。
-row_fns! {
-    fn pkg_require_core(interp: &mut Interp, name: &str, reqs: &[String], allow_unknown: bool, call_args: &[Value]) -> Result<Value> {
-        let mut effective = interp.pkg.package_aliases.get(name).cloned().unwrap_or_else(|| name.to_string());
-        if !interp.pkg.packages.contains_key(&effective) {
-            if let Err(e) = interp.ensure_package_module(name) {
-                return pkg_fail(interp, ec::TCL_PACKAGE_UNFOUND, format!("can't find package {name}: {e}"), ErrorCode::NotFound);
-            }
-            effective = interp.pkg.package_aliases.get(name).cloned().unwrap_or_else(|| name.to_string());
+fn pkg_require_core(
+    interp: &mut Interp,
+    name: &str,
+    reqs: &[String],
+    allow_unknown: bool,
+    call_args: &[Value],
+) -> Result<Value> {
+    let mut effective = interp
+        .pkg
+        .package_aliases
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| name.to_string());
+    if !interp.pkg.packages.contains_key(&effective) {
+        if let Err(e) = interp.ensure_package_module(name) {
+            return pkg_fail(
+                interp,
+                ec::TCL_PACKAGE_UNFOUND,
+                format!("can't find package {name}: {e}"),
+                ErrorCode::NotFound,
+            );
         }
-        match interp.pkg.packages.get(&effective).cloned() {
-            Some(have) => pkg_require_core_final(interp, name, Some(&have), reqs),
-            None => select_package(interp, name, reqs, allow_unknown, call_args),
-        }
+        effective = interp
+            .pkg
+            .package_aliases
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string());
+    }
+    match interp.pkg.packages.get(&effective).cloned() {
+        Some(have) => pkg_require_core_final(interp, name, Some(&have), reqs),
+        None => select_package(interp, name, reqs, allow_unknown, call_args),
     }
 }
 
@@ -372,9 +418,16 @@ fn pkg_require_core_final(
     Ok(Value::from_str(have))
 }
 
-row_fns! {
-    fn ifneeded_match(ver: &str, reqs: &[String], stable_only: bool) -> Option<Vec<i64>> { check_version(ver).filter(|(vi, stable)| (!stable_only || *stable) && (reqs.is_empty() || some_requirement_satisfied(vi, reqs))).map(|(vi, _)| vi) }
-    fn higher_version(vi: &[i64], best: &Option<(Vec<i64>, String, String)>) -> bool { best.as_ref().map_or(true, |(cur, _, _)| compare_versions(vi, cur).0 > 0) }
+fn ifneeded_match(ver: &str, reqs: &[String], stable_only: bool) -> Option<Vec<i64>> {
+    check_version(ver)
+        .filter(|(vi, stable)| {
+            (!stable_only || *stable) && (reqs.is_empty() || some_requirement_satisfied(vi, reqs))
+        })
+        .map(|(vi, _)| vi)
+}
+fn higher_version(vi: &[i64], best: &Option<(Vec<i64>, String, String)>) -> bool {
+    best.as_ref()
+        .map_or(true, |(cur, _, _)| compare_versions(vi, cur).0 > 0)
 }
 
 fn pick_ifneeded(
@@ -660,16 +713,25 @@ fn pkg_ifneeded(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .unwrap_or_else(Value::empty))
 }
 
-row_fns! {
-    fn version_matches(v: &str, vi: &Option<Vec<i64>>, version: &str) -> bool { match (vi, check_version(v).map(|(x, _)| x)) { (Some(a), Some(b)) => compare_versions(a, &b).0 == 0, _ => v == version } }
+fn version_matches(v: &str, vi: &Option<Vec<i64>>, version: &str) -> bool {
+    match (vi, check_version(v).map(|(x, _)| x)) {
+        (Some(a), Some(b)) => compare_versions(a, &b).0 == 0,
+        _ => v == version,
+    }
 }
 
-row_fns! {
-    fn ifneeded_pos(entries: &[(String, String, Option<String>)], vi: &Option<Vec<i64>>, version: &str) -> Option<usize> { entries.iter().position(|(v, _, _)| version_matches(v, vi, version)) }
+fn ifneeded_pos(
+    entries: &[(String, String, Option<String>)],
+    vi: &Option<Vec<i64>>,
+    version: &str,
+) -> Option<usize> {
+    entries
+        .iter()
+        .position(|(v, _, _)| version_matches(v, vi, version))
 }
 
-row_fns! {
-    fn values_list(items: &[String]) -> Value { Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()) }
+fn values_list(items: &[String]) -> Value {
+    Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>())
 }
 
 /// `package unknown ?command?`
@@ -740,14 +802,38 @@ fn pkg_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 // `package versions package` —— ifneeded 登记版本，**注册序**（specs
 // PackageIfneededVersionsListsRegistered）。
-row_fns! {
-    fn pkg_versions(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 3 { Err(wa(args, "package versions", 3, "package")) } else { Ok(Value::from_list(&interp.pkg.packages_ifneeded.get(args[2].as_str()).map_or_else(Vec::new, |entries| entries.iter().map(|(v, _, _)| Value::from_str(v)).collect()))) } }
+fn pkg_versions(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 3 {
+        Err(wa(args, "package versions", 3, "package"))
+    } else {
+        Ok(Value::from_list(
+            &interp
+                .pkg
+                .packages_ifneeded
+                .get(args[2].as_str())
+                .map_or_else(Vec::new, |entries| {
+                    entries.iter().map(|(v, _, _)| Value::from_str(v)).collect()
+                }),
+        ))
+    }
 }
 
 // `package files name` —— 装载期 source 的文件清单（specs interp.allium
 // msgcat 钉形；commit 见 [`commit_package_files`]）。
-row_fns! {
-    fn pkg_files(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 3 { Err(wa(args, "package files", 3, "package")) } else { Ok(Value::from_list(&interp.pkg.package_files.get(args[2].as_str()).map_or_else(Vec::new, |fs| fs.iter().map(|f| Value::from_str(f)).collect()))) } }
+fn pkg_files(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 3 {
+        Err(wa(args, "package files", 3, "package"))
+    } else {
+        Ok(Value::from_list(
+            &interp
+                .pkg
+                .package_files
+                .get(args[2].as_str())
+                .map_or_else(Vec::new, |fs| {
+                    fs.iter().map(|f| Value::from_str(f)).collect()
+                }),
+        ))
+    }
 }
 
 /// `package vcompare version1 version2`
@@ -786,9 +872,23 @@ fn pkg_vsatisfies(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 // oracle 钉形：ifneeded 登记脚本 `{break}` → bad return code: 3；
 // `{return -code 2}` → bad return code: 2（proc 内 break 在 proc 边界
 // 物化为 error，不走此路）。
-row_fns! {
-    fn is_bad_return_code(e: &Error) -> bool { e.is_break() || e.is_continue() || (e.is_return() && e.deferred_code() != 1) }
-    fn completion_code(e: &Error) -> i32 { if e.is_break() { 3 } else if e.is_continue() { 4 } else if e.is_return() { if e.deferred_code() == 0 { 2 } else { e.deferred_code() } } else { 1 } }
+fn is_bad_return_code(e: &Error) -> bool {
+    e.is_break() || e.is_continue() || (e.is_return() && e.deferred_code() != 1)
+}
+fn completion_code(e: &Error) -> i32 {
+    if e.is_break() {
+        3
+    } else if e.is_continue() {
+        4
+    } else if e.is_return() {
+        if e.deferred_code() == 0 {
+            2
+        } else {
+            e.deferred_code()
+        }
+    } else {
+        1
+    }
 }
 
 /// `("…")` 装饰帧追加（errorInfo 在册则续写；否则起行）——oracle
@@ -856,11 +956,19 @@ fn commit_package_files(interp: &mut Interp, name: &str, script: Option<&str>) {
     }
 }
 
-row_fns! {
-    fn extract_script_file(script: &str) -> String {
-        script.split("[file join $dir ").nth(1).and_then(|rest| rest.split(']').next())
-            .map(|f| f.trim().trim_matches(['"', '{', '}'])).filter(|f| !f.is_empty())
-            .or_else(|| script.split_whitespace().next_back().map(|w| w.trim_matches(['"', '{', '}'])))
-            .map(str::to_string).unwrap_or_default()
-    }
+fn extract_script_file(script: &str) -> String {
+    script
+        .split("[file join $dir ")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .map(|f| f.trim().trim_matches(['"', '{', '}']))
+        .filter(|f| !f.is_empty())
+        .or_else(|| {
+            script
+                .split_whitespace()
+                .next_back()
+                .map(|w| w.trim_matches(['"', '{', '}']))
+        })
+        .map(str::to_string)
+        .unwrap_or_default()
 }

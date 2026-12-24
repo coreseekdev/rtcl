@@ -193,8 +193,41 @@ fn dynamic_msg_code(m: &str) -> String {
     "NONE".to_string()
 }
 
-fn_rows! {
-     fn runtime_error_code(message: &str, code: ErrorCode) -> Option<String> { if let Some(c) = static_error_code(message, b'R') { return Some(c.to_string()); }             if message.starts_with("can't read \"") { return Some( if message.ends_with(": variable isn't array") || message.contains("no such variable") { lookup_varname(message) } else { "TCL READ VARNAME".to_string() }, ); } if message.starts_with("can't set \"") && !message.ends_with(": variable isn't array") && !message.ends_with(": parent namespace doesn't exist") { let code = if message.ends_with(": upvar refers to element in deleted array") { "TCL LOOKUP ELEMENT".to_string() } else if message.ends_with(": upvar refers to variable in deleted namespace") { lookup_varname(message) } else { "TCL WRITE VARNAME".to_string() }; return Some(code); } if matches!(code, ErrorCode::StackOverflow) { return Some("TCL LIMIT STACK".to_string()); } if matches!(code, ErrorCode::Io) && message.starts_with("can not find channel named \"") { let rest = &message["can not find channel named \"".len()..]; let name = rest.split('"').next().unwrap_or(""); return Some(ec::lookup_channel(name)); } None }
+fn runtime_error_code(message: &str, code: ErrorCode) -> Option<String> {
+    if let Some(c) = static_error_code(message, b'R') {
+        return Some(c.to_string());
+    }
+    if message.starts_with("can't read \"") {
+        return Some(
+            if message.ends_with(": variable isn't array") || message.contains("no such variable") {
+                lookup_varname(message)
+            } else {
+                "TCL READ VARNAME".to_string()
+            },
+        );
+    }
+    if message.starts_with("can't set \"")
+        && !message.ends_with(": variable isn't array")
+        && !message.ends_with(": parent namespace doesn't exist")
+    {
+        let code = if message.ends_with(": upvar refers to element in deleted array") {
+            "TCL LOOKUP ELEMENT".to_string()
+        } else if message.ends_with(": upvar refers to variable in deleted namespace") {
+            lookup_varname(message)
+        } else {
+            "TCL WRITE VARNAME".to_string()
+        };
+        return Some(code);
+    }
+    if matches!(code, ErrorCode::StackOverflow) {
+        return Some("TCL LIMIT STACK".to_string());
+    }
+    if matches!(code, ErrorCode::Io) && message.starts_with("can not find channel named \"") {
+        let rest = &message["can not find channel named \"".len()..];
+        let name = rest.split('"').next().unwrap_or("");
+        return Some(ec::lookup_channel(name));
+    }
+    None
 }
 
 macro_rules! flow_ctors {
@@ -393,10 +426,13 @@ impl Error {
         pub fn is_tail_call(s) -> bool { matches!(s, Error::TailCall { .. }) }
     }
 
-    fn_rows! {
-        /// Consume the error and return the tail-call arguments,
-        /// or `None` if this is not a `TailCall`.
-        pub fn into_tail_call_args(self) -> Option<Vec<Value>> { match self { Error::TailCall { args } => Some(args), _ => None, } }
+    /// Consume the error and return the tail-call arguments,
+    /// or `None` if this is not a `TailCall`.
+    pub fn into_tail_call_args(self) -> Option<Vec<Value>> {
+        match self {
+            Error::TailCall { args } => Some(args),
+            _ => None,
+        }
     }
 
     ref_methods! {
@@ -426,9 +462,12 @@ impl Error {
         pub fn is_exit(s) -> bool { s.flow_is(ControlFlow::Exit) }
     }
 
-    fn_rows! {
-        /// Return a copy with the loop level decremented by 1 (for propagation).
-        pub fn with_decremented_loop_level(mut self) -> Self { if let Error::ControlFlow { level, .. } = &mut self { *level -= 1; } self }
+    /// Return a copy with the loop level decremented by 1 (for propagation).
+    pub fn with_decremented_loop_level(mut self) -> Self {
+        if let Error::ControlFlow { level, .. } = &mut self {
+            *level -= 1;
+        }
+        self
     }
 
     ref_methods! {
@@ -463,8 +502,49 @@ impl Error {
 }
 
 impl fmt::Display for Error {
-    fn_rows! {
-         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self {   Error::Syntax { message, .. } | Error::Runtime { message, .. } => f.write_str(message), Error::InvalidCommand { name } => write!(f, "invalid command name \"{name}\""),             Error::WrongNumArgs { command, expected, usage, .. } => { write!(f, "{}", Self::wrong_args_text(command, *expected, usage)) }       Error::WrongArgsMsg(message) | Error::Msg(message) => write!(f, "{message}"), Error::VarNotFound { name } | Error::VarUndefined { name } => { write!(f, "can't read \"{name}\": no such variable") } Error::TypeMismatch { expected, actual } => { write!(f, "expected {expected}, got {actual}") } Error::DivisionByZero => write!(f, "divide by zero"),     Error::Suspend => write!(f, "yield outside of a coroutine"), Error::TailCall { args } => { write!(f, "tailcall")?; args.iter().try_for_each(|a| write!(f, " {}", a.as_str())) } Error::ControlFlow { kind, value, .. } => { let word = match kind { ControlFlow::Return => "return", ControlFlow::Break => "break", ControlFlow::Continue => "continue",   ControlFlow::Error => match value { Some(v) => return write!(f, "{}", v.as_str()), None => "error", }, ControlFlow::Exit => "exit", }; write!(f, "{word}")?; if let Some(v) = value { write!(f, " with value: {}", v.as_str())?; } Ok(()) } } }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Syntax { message, .. } | Error::Runtime { message, .. } => f.write_str(message),
+            Error::InvalidCommand { name } => write!(f, "invalid command name \"{name}\""),
+            Error::WrongNumArgs {
+                command,
+                expected,
+                usage,
+                ..
+            } => {
+                write!(f, "{}", Self::wrong_args_text(command, *expected, usage))
+            }
+            Error::WrongArgsMsg(message) | Error::Msg(message) => write!(f, "{message}"),
+            Error::VarNotFound { name } | Error::VarUndefined { name } => {
+                write!(f, "can't read \"{name}\": no such variable")
+            }
+            Error::TypeMismatch { expected, actual } => {
+                write!(f, "expected {expected}, got {actual}")
+            }
+            Error::DivisionByZero => write!(f, "divide by zero"),
+            Error::Suspend => write!(f, "yield outside of a coroutine"),
+            Error::TailCall { args } => {
+                write!(f, "tailcall")?;
+                args.iter().try_for_each(|a| write!(f, " {}", a.as_str()))
+            }
+            Error::ControlFlow { kind, value, .. } => {
+                let word = match kind {
+                    ControlFlow::Return => "return",
+                    ControlFlow::Break => "break",
+                    ControlFlow::Continue => "continue",
+                    ControlFlow::Error => match value {
+                        Some(v) => return write!(f, "{}", v.as_str()),
+                        None => "error",
+                    },
+                    ControlFlow::Exit => "exit",
+                };
+                write!(f, "{word}")?;
+                if let Some(v) = value {
+                    write!(f, " with value: {}", v.as_str())?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 

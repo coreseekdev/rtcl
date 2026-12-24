@@ -134,8 +134,50 @@ fn i64_arith(op: char, a: i64, b: i64) -> Result<Option<i64>> {
     }
 }
 
-fn_rows! {
-    pub fn numeric_binop(left: &Value, right: &Value, op: char) -> Result<Value> { use super::bignum::int_rep; use num_bigint::BigInt;         if left.is_imm() && right.is_imm() { let (a, b) = (left.imm(), right.imm()); if let Some(r) = i64_arith(op, a, b)? { if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&r) { return Ok(Value::from_imm(r)); } } return big_arith(op, BigInt::from(a), &BigInt::from(b)); } if let (Some(ia), Some(ib)) = (int_rep(left), int_rep(right)) { if let (IntRep::I64(a), IntRep::I64(b)) = (&ia, &ib) {     if let Some(r) = i64_arith(op, *a, *b)? { return Ok(Value::from_int(r)); } } return big_arith(op, ia.to_big(), &ib.to_big()); }               match (left.as_float(), right.as_float()) { (Some(a), Some(b)) => {   if a.is_nan() { return Err(operand_class_error(left, &op.to_string(), Side::Left)); } if b.is_nan() { return Err(operand_class_error(right, &op.to_string(), Side::Right)); } let result = match op { '+' => a + b, '-' => a - b, '*' => a * b, '/' => {         if b == 0.0 && a == 0.0 { return Err(expr_funcs::domain_error()); } a / b } _ => return Err(unknown_op()), }; Ok(expr_funcs::float_value(result)) } _ => Err(pair_operand_error(left, right, &op.to_string())), } }
+pub fn numeric_binop(left: &Value, right: &Value, op: char) -> Result<Value> {
+    use super::bignum::int_rep;
+    use num_bigint::BigInt;
+    if left.is_imm() && right.is_imm() {
+        let (a, b) = (left.imm(), right.imm());
+        if let Some(r) = i64_arith(op, a, b)? {
+            if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&r) {
+                return Ok(Value::from_imm(r));
+            }
+        }
+        return big_arith(op, BigInt::from(a), &BigInt::from(b));
+    }
+    if let (Some(ia), Some(ib)) = (int_rep(left), int_rep(right)) {
+        if let (IntRep::I64(a), IntRep::I64(b)) = (&ia, &ib) {
+            if let Some(r) = i64_arith(op, *a, *b)? {
+                return Ok(Value::from_int(r));
+            }
+        }
+        return big_arith(op, ia.to_big(), &ib.to_big());
+    }
+    match (left.as_float(), right.as_float()) {
+        (Some(a), Some(b)) => {
+            if a.is_nan() {
+                return Err(operand_class_error(left, &op.to_string(), Side::Left));
+            }
+            if b.is_nan() {
+                return Err(operand_class_error(right, &op.to_string(), Side::Right));
+            }
+            let result = match op {
+                '+' => a + b,
+                '-' => a - b,
+                '*' => a * b,
+                '/' => {
+                    if b == 0.0 && a == 0.0 {
+                        return Err(expr_funcs::domain_error());
+                    }
+                    a / b
+                }
+                _ => return Err(unknown_op()),
+            };
+            Ok(expr_funcs::float_value(result))
+        }
+        _ => Err(pair_operand_error(left, right, &op.to_string())),
+    }
 }
 
 // `%` with Tcl floor semantics; bignum operands stay exact.
@@ -168,9 +210,51 @@ pub fn int_mod(left: &Value, right: &Value) -> Result<Value> {
     }))
 }
 
-fn_rows! {
-    /// One `<<`/`>>` operation with Tcl's bignum-widening semantics.
-    pub fn int_shift(left: &Value, right: &Value, shl: bool) -> Result<Value> { use super::bignum::{int_rep, to_value}; use num_traits::Signed; let op = if shl { "<<" } else { ">>" };       if int_rep(left).is_none() { int_operand(left, op, Side::Left)?; }       let count = match int_rep(right) { Some(IntRep::I64(c)) if c >= 0 => c, Some(IntRep::I64(_)) => return Err(msg_err("negative shift argument")), Some(big) if big.to_big().is_negative() => return Err(msg_err("negative shift argument")), Some(_) => i64::MAX, None => int_operand(right, op, Side::Right)?, };       if shl && count > 1 << 27 { return Err(msg_err("integer value too large to represent")); } let saturated = |a: i64| if a < 0 { -1 } else { 0 }; match int_rep(left) { Some(IntRep::I64(a)) if !shl && count >= 64 => Ok(Value::from_int(saturated(a))), Some(IntRep::I64(a)) if !shl => Ok(Value::from_int(a >> (count as u32))), Some(IntRep::I64(a)) => { if count < 64 { let wide = ((a as u64) << (count as u32)) as i64; if (wide >> count) == a { return Ok(Value::from_int(wide)); } }   Ok(to_value(IntRep::Big( num_bigint::BigInt::from(a) << (count as usize), ))) } Some(IntRep::Big(b)) => { let shifted = if shl { b << (count as usize) } else if count as u64 >= b.bits() {   num_bigint::BigInt::from(-(b.is_negative() as i8)) } else { b >> (count as usize) }; Ok(to_value(IntRep::Big(shifted))) } None => Err(pair_operand_error(left, right, op)), } }
+/// One `<<`/`>>` operation with Tcl's bignum-widening semantics.
+pub fn int_shift(left: &Value, right: &Value, shl: bool) -> Result<Value> {
+    use super::bignum::{int_rep, to_value};
+    use num_traits::Signed;
+    let op = if shl { "<<" } else { ">>" };
+    if int_rep(left).is_none() {
+        int_operand(left, op, Side::Left)?;
+    }
+    let count = match int_rep(right) {
+        Some(IntRep::I64(c)) if c >= 0 => c,
+        Some(IntRep::I64(_)) => return Err(msg_err("negative shift argument")),
+        Some(big) if big.to_big().is_negative() => return Err(msg_err("negative shift argument")),
+        Some(_) => i64::MAX,
+        None => int_operand(right, op, Side::Right)?,
+    };
+    if shl && count > 1 << 27 {
+        return Err(msg_err("integer value too large to represent"));
+    }
+    let saturated = |a: i64| if a < 0 { -1 } else { 0 };
+    match int_rep(left) {
+        Some(IntRep::I64(a)) if !shl && count >= 64 => Ok(Value::from_int(saturated(a))),
+        Some(IntRep::I64(a)) if !shl => Ok(Value::from_int(a >> (count as u32))),
+        Some(IntRep::I64(a)) => {
+            if count < 64 {
+                let wide = ((a as u64) << (count as u32)) as i64;
+                if (wide >> count) == a {
+                    return Ok(Value::from_int(wide));
+                }
+            }
+            Ok(to_value(IntRep::Big(
+                num_bigint::BigInt::from(a) << (count as usize),
+            )))
+        }
+        Some(IntRep::Big(b)) => {
+            let shifted = if shl {
+                b << (count as usize)
+            } else if count as u64 >= b.bits() {
+                num_bigint::BigInt::from(-(b.is_negative() as i8))
+            } else {
+                b >> (count as usize)
+            };
+            Ok(to_value(IntRep::Big(shifted)))
+        }
+        None => Err(pair_operand_error(left, right, op)),
+    }
 }
 // `&`, `|`, `^` — exact on bignum operands, error (not wrap) on floats.
 /// `&`, `|`, `^` — exact on bignum operands, error (not wrap) on floats.
@@ -304,12 +388,68 @@ pub fn op_str_ne(left: &Value, right: &Value) -> Value {
     Value::from_bool(!str_equal(left, right))
 }
 
-fn_rows! {
-    /// `**` — Tcl: two integer operands use integer exponentiation (units
-    /// short-circuit, negative exponent yields 0, ≥2^28-bit results error);
-    /// any float computes in f64.  D5: bignum operands stay exact —
-    /// `(2**64)**2` is the exact bignum, not a double shimmer.
-    pub fn op_pow(base: Value, exp: Value) -> Result<Value> { use num_bigint::BigInt; use num_traits::{Signed, ToPrimitive}; if let (Some(ia), Some(ib)) = (bignum::int_rep(&base), bignum::int_rep(&exp)) { let b_neg = match &ib { IntRep::I64(b) => *b < 0, IntRep::Big(b) => b.is_negative(), }; let b_even = match &ib { IntRep::I64(b) => b % 2 == 0, IntRep::Big(b) => !b.bit(0), }; match &ia { IntRep::I64(0) => { return if b_neg { Err(msg_err("exponentiation of zero by negative power")) } else {   Ok(Value::from_int(i64::from(ib.is_zero()))) }; } IntRep::I64(1) => return Ok(Value::from_int(1)), IntRep::I64(-1) => return Ok(Value::from_int(if b_even { 1 } else { -1 })), _ => {} }   if b_neg { return Ok(Value::from_int(0)); } let cap = BigInt::from(1u32 << 28); let b32 = match &ib { IntRep::I64(b) if BigInt::from(*b) >= cap => return Err(msg_err("exponent too large")), IntRep::I64(b) => *b as u32, IntRep::Big(b) if b >= &cap => return Err(msg_err("exponent too large")), IntRep::Big(b) => b.to_u32().unwrap_or(u32::MAX), };   if let IntRep::I64(a) = &ia { if let Some(r) = a.checked_pow(b32) { return Ok(Value::from_int(r)); } } return Ok(bignum::to_value(IntRep::Big(ia.to_big().pow(b32)))); } let (Some(a), Some(b)) = (base.as_float(), exp.as_float()) else {     return if !arith_ok(&base) { Err(operand_class_error(&base, "**", Side::Left)) } else { Err(operand_class_error(&exp, "**", Side::Right)) }; };   if a.is_nan() { return Err(operand_class_error(&base, "**", Side::Left)); } if b.is_nan() { return Err(operand_class_error(&exp, "**", Side::Right)); } if a == 0.0 && b < 0.0 {   return Err(msg_err("exponentiation of zero by negative power")); } Ok(expr_funcs::float_value(a.powf(b))) }
+/// `**` — Tcl: two integer operands use integer exponentiation (units
+/// short-circuit, negative exponent yields 0, ≥2^28-bit results error);
+/// any float computes in f64.  D5: bignum operands stay exact —
+/// `(2**64)**2` is the exact bignum, not a double shimmer.
+pub fn op_pow(base: Value, exp: Value) -> Result<Value> {
+    use num_bigint::BigInt;
+    use num_traits::{Signed, ToPrimitive};
+    if let (Some(ia), Some(ib)) = (bignum::int_rep(&base), bignum::int_rep(&exp)) {
+        let b_neg = match &ib {
+            IntRep::I64(b) => *b < 0,
+            IntRep::Big(b) => b.is_negative(),
+        };
+        let b_even = match &ib {
+            IntRep::I64(b) => b % 2 == 0,
+            IntRep::Big(b) => !b.bit(0),
+        };
+        match &ia {
+            IntRep::I64(0) => {
+                return if b_neg {
+                    Err(msg_err("exponentiation of zero by negative power"))
+                } else {
+                    Ok(Value::from_int(i64::from(ib.is_zero())))
+                };
+            }
+            IntRep::I64(1) => return Ok(Value::from_int(1)),
+            IntRep::I64(-1) => return Ok(Value::from_int(if b_even { 1 } else { -1 })),
+            _ => {}
+        }
+        if b_neg {
+            return Ok(Value::from_int(0));
+        }
+        let cap = BigInt::from(1u32 << 28);
+        let b32 = match &ib {
+            IntRep::I64(b) if BigInt::from(*b) >= cap => return Err(msg_err("exponent too large")),
+            IntRep::I64(b) => *b as u32,
+            IntRep::Big(b) if b >= &cap => return Err(msg_err("exponent too large")),
+            IntRep::Big(b) => b.to_u32().unwrap_or(u32::MAX),
+        };
+        if let IntRep::I64(a) = &ia {
+            if let Some(r) = a.checked_pow(b32) {
+                return Ok(Value::from_int(r));
+            }
+        }
+        return Ok(bignum::to_value(IntRep::Big(ia.to_big().pow(b32))));
+    }
+    let (Some(a), Some(b)) = (base.as_float(), exp.as_float()) else {
+        return if !arith_ok(&base) {
+            Err(operand_class_error(&base, "**", Side::Left))
+        } else {
+            Err(operand_class_error(&exp, "**", Side::Right))
+        };
+    };
+    if a.is_nan() {
+        return Err(operand_class_error(&base, "**", Side::Left));
+    }
+    if b.is_nan() {
+        return Err(operand_class_error(&exp, "**", Side::Right));
+    }
+    if a == 0.0 && b < 0.0 {
+        return Err(msg_err("exponentiation of zero by negative power"));
+    }
+    Ok(expr_funcs::float_value(a.powf(b)))
 }
 // `!` — strict-boolean operand, integral result.
 pub fn op_not(val: &Value) -> Result<Value> {

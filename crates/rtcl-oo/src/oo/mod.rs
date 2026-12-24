@@ -63,6 +63,12 @@ fn linked_keys_for_owner(interp: &Interp, table: &str, owner: &str) -> Vec<Strin
         .map(|((k, _), _)| k)
         .collect()
 }
+pub(super) fn oo_empty_id(interp: &Interp) -> u32 {
+    oo!(interp).lookup_name("").unwrap_or(0)
+}
+pub(super) fn oo_root_ns_id(interp: &Interp) -> u32 {
+    oo!(interp).lookup_name("::").unwrap_or(0)
+}
 pub(super) fn slot_word(interp: &Interp, key: &str) -> Option<String> {
     interp.module_table_value(TBL_SLOT_WORDS, key, "")
 }

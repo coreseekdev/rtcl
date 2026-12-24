@@ -694,7 +694,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
     if let Some(cid) = oo!(interp).lookup_name(class_key) {
         if let Some(chain) = oo!(interp)
             .caches
-            .get_chain(ctor_cache_key(cid), oo!(interp).mutation_ctr)
+            .get_chain(ctor_cache_key(cid), oo!(interp).mutation_ctr.get())
         {
             return if chain.is_empty() { None } else { Some(chain) };
         }
@@ -730,7 +730,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
         Rc::from(out)
     };
     let cid = oo_mut!(interp).intern_name(class_key);
-    let mctr = oo!(interp).mutation_ctr;
+    let mctr = oo!(interp).mutation_ctr.get();
     oo_mut!(interp)
         .caches
         .put_chain(ctor_cache_key(cid), mctr, Rc::clone(&chain));
@@ -742,7 +742,9 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
 }
 #[inline]
 pub(super) fn bump_mutation_stamp(interp: &mut Interp) {
-    oo_mut!(interp).mutation_ctr += 1;
+    oo!(interp)
+        .mutation_ctr
+        .set(oo!(interp).mutation_ctr.get() + 1);
     let any_cf = oo!(interp)
         .objects
         .values()

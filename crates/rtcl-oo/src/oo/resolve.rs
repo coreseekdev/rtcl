@@ -104,7 +104,7 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
     let (ns_id, typed_id) = (oo!(interp).lookup_name(ns), oo!(interp).lookup_name(typed));
     if let (Some(ns_id), Some(typed_id)) = (ns_id, typed_id) {
         if let Some(&(stamp, kid)) = oo!(interp).caches.keys.borrow().get(&(ns_id, typed_id)) {
-            if stamp == oo!(interp).mutation_ctr {
+            if stamp == oo!(interp).mutation_ctr.get() {
                 return Some(kid);
             }
         }
@@ -122,7 +122,7 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
         if ns == "::oo" {
             st.caches.has_oo_ns_key.set(true);
         }
-        memo.insert((ns_id, typed_id), (st.mutation_ctr, res));
+        memo.insert((ns_id, typed_id), (st.mutation_ctr.get(), res));
     }
     resolved
 }

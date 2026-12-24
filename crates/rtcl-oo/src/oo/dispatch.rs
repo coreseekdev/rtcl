@@ -1003,7 +1003,7 @@ pub(super) fn object_ns_of(interp: &Interp, key: &str) -> String {
 
 #[inline]
 pub(super) fn object_ns_id_of(interp: &Interp, key: &str) -> u32 {
-    let root = oo!(interp).root_ns_id;
+    let root = oo_root_ns_id(interp);
     oo!(interp).obj_get(key).map_or(root, |o| o.ns)
 }
 #[inline]
@@ -1013,7 +1013,7 @@ pub(super) fn cache_entry_live(
     typed_val: &Value,
     method_val: &Value,
 ) -> bool {
-    c.stamp == oo!(interp).mutation_ctr
+    c.stamp == oo!(interp).mutation_ctr.get()
         && c.typed.same_allocation(typed_val)
         && c.method.same_allocation(method_val)
         && c.ns_sym == lookup_ns_sym(interp)
@@ -1078,7 +1078,7 @@ pub(super) fn cache_entry(
 ) -> OoCallCache {
     OoCallCache {
         ns_sym: lookup_ns_sym(interp),
-        stamp: oo!(interp).mutation_ctr,
+        stamp: oo!(interp).mutation_ctr.get(),
         typed: typed_val.clone(),
         method: method_val.clone(),
         key: key_id,
@@ -1302,7 +1302,10 @@ pub(super) fn chain_for(
             kind,
             ctx: ctxu,
         };
-        if let Some(chain) = oo!(interp).caches.get_chain(ck, oo!(interp).mutation_ctr) {
+        if let Some(chain) = oo!(interp)
+            .caches
+            .get_chain(ck, oo!(interp).mutation_ctr.get())
+        {
             return (chain, method_id);
         }
     }
@@ -1320,7 +1323,7 @@ pub(super) fn chain_for(
         kind,
         ctx: ctxu,
     };
-    let mctr = oo!(interp).mutation_ctr;
+    let mctr = oo!(interp).mutation_ctr.get();
     oo_mut!(interp)
         .caches
         .put_chain(ck, mctr, Rc::clone(&chain));

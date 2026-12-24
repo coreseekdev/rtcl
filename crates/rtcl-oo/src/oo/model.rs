@@ -84,7 +84,7 @@ impl MethodDef {
     pub(super) fn unexported(interp: &Interp, kind: MethodKind) -> Self {
         Self::new(
             Vec::new().into(),
-            oo!(interp).empty_id,
+            oo_empty_id(interp),
             false,
             false,
             kind,
@@ -95,7 +95,7 @@ impl MethodDef {
     pub(super) fn builtin(interp: &Interp, name: &'static str, exported: bool) -> Self {
         Self::new(
             Vec::new().into(),
-            oo!(interp).empty_id,
+            oo_empty_id(interp),
             exported,
             false,
             MethodKind::Builtin(name),
@@ -128,7 +128,7 @@ impl MethodDef {
     ) -> Self {
         Self::new(
             Vec::new().into(),
-            oo!(interp).empty_id,
+            oo_empty_id(interp),
             exported,
             private,
             MethodKind::Forward { cmd, prefix },
@@ -139,7 +139,7 @@ impl MethodDef {
     pub(super) fn slot(interp: &Interp, n: &'static str, exported: bool) -> Self {
         Self::new(
             Vec::new().into(),
-            oo!(interp).empty_id,
+            oo_empty_id(interp),
             exported,
             false,
             MethodKind::Slot(n),
@@ -617,11 +617,9 @@ impl OoCaches {
 #[derive(Debug, Default)]
 pub(crate) struct OoState {
     pub interner: perf_guard::StringArena,
-    pub root_ns_id: u32,
-    pub empty_id: u32,
     pub objects: FxMapK<u32, OoObject>,
     pub active: Vec<ActiveMethod>,
-    pub mutation_ctr: u64,
+    pub mutation_ctr: std::cell::Cell<u64>,
     pub caches: OoCaches,
     /// Coroutine snapshot tokens → saved ActiveMethod stacks (owned by
     /// module state; core only carries opaque token strings across freeze).
@@ -631,12 +629,10 @@ pub(crate) struct OoState {
 impl OoState {
     pub(crate) fn new() -> Self {
         let mut interner = perf_guard::StringArena::new();
-        let root_ns_id = interner.intern("::").as_u32();
-        let empty_id = interner.intern("").as_u32();
+        let _ = interner.intern("::");
+        let _ = interner.intern("");
         OoState {
             interner,
-            root_ns_id,
-            empty_id,
             ..Default::default()
         }
     }

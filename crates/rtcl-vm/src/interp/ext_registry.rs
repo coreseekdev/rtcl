@@ -21,6 +21,8 @@ use super::Interp;
 pub enum ExtRegistryEntry {
     /// 以同一 ByteCode VM 执行的单元（seed = 调用实参）。
     Bytecode(Rc<ByteCode>),
+    /// 重新走核心命令分派（对象命令的通用入口；核心无模块知识）。
+    Dispatch,
     /// 需要模块 Rust 状态时的单入口服务（经既有动态服务面）。
     Service(ServiceHandler),
 }
@@ -55,6 +57,7 @@ impl Interp {
             ));
         };
         match entry {
+            ExtRegistryEntry::Dispatch => self.dispatch_values(args),
             ExtRegistryEntry::Service(handler) => handler(self, args),
             ExtRegistryEntry::Bytecode(code) => {
                 if args.is_empty() {

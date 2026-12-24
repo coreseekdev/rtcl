@@ -206,12 +206,6 @@ fn reg_obj(interp: &mut Interp, key: &str, func: CommandFunc) {
     interp.invalidate(InvalidationReason::TableMutated);
 }
 
-/// 对象命令 ExtCall 服务入口：按当前命令表重新分派（对象卸载/改名/被
-/// proc 覆盖后自动落到当前解析，缓存中的 ExtCall 不悬垂）。
-fn oo_object_ext_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    interp.dispatch_values(args)
-}
-
 /// 编译期守卫：仅当该名字此刻解析为 OO 对象/内建命令 facet 时才把 emitter
 /// 给编译器（被 proc/alias 覆盖或已卸载时回落 DynCall/正常分派）。
 fn object_command_guard(interp: &Interp, name: &str) -> bool {
@@ -1590,9 +1584,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         std::cell::RefCell::new(OoState::new_with_counter(counter)),
     );
     let ext_id = interp
-        .alloc_ext_dispatch(ExtRegistryEntry::Service(std::rc::Rc::new(
-            oo_object_ext_dispatch,
-        )))
+        .alloc_ext_dispatch(ExtRegistryEntry::Dispatch)
         .map_err(|e| format!("oo: {e}"))?;
     oo_mut!(interp).obj_ext_id = ext_id;
     for prefix in ["::oo::", "oo::", "::tcl::oo::", "tcl::oo::"] {

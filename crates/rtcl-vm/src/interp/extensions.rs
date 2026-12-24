@@ -381,6 +381,9 @@ const SVC_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
 const SVC_PRELINK_NS_NAME: &str = "ext.prelink.ns_name";
 
 pub fn define_prefix_active(interp: &mut Interp) -> bool {
+    if let Some(active) = interp.module_table_value(SVC_DEFINE_PREFIX_ACTIVE, "", "") {
+        return active == "1";
+    }
     if !interp.has_dynamic_service(SVC_DEFINE_PREFIX_ACTIVE) {
         return false;
     }

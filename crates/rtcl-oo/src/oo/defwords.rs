@@ -44,7 +44,7 @@ fn append_define_prefix(interp: &mut Interp, word: &str) -> Option<String> {
         Some(p) if !p.is_empty() => format!("{p} {word}"),
         _ => word.to_string(),
     };
-    oo_mut!(interp).define_cmd_prefix = Some(joined);
+    set_define_cmd_prefix(interp, Some(joined));
     prev
 }
 #[inline]
@@ -240,9 +240,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     }
     let target = make_define_target(canonical.clone(), is_class);
     oo_mut!(interp).define_stack.push(target);
-    let prev_prefix = oo_mut!(interp)
-        .define_cmd_prefix
-        .replace(format!("{cmd} {typed}"));
+    let prev_prefix = set_define_cmd_prefix(interp, Some(format!("{cmd} {typed}")));
     let prev = interp.current_namespace;
     let ns_name = require_defns_ns(interp, &canonical, is_class)?;
     enter_namespace(interp, &ns_name);
@@ -282,7 +280,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     }
     oo_mut!(interp).define_caller_ns = prev_caller;
     interp.current_namespace = prev;
-    oo_mut!(interp).define_cmd_prefix = prev_prefix;
+    set_define_cmd_prefix(interp, prev_prefix);
     oo_mut!(interp).define_stack.pop();
     r
 }
@@ -1054,13 +1052,13 @@ fn arm_self(interp: &mut Interp, target: DefineTarget, rest: &[Value]) -> Result
         .pop()
         .unwrap_or_else(|| obj_target.clone());
     let prev_prefix = if rest.len() == 1 {
-        oo_mut!(interp).define_cmd_prefix.take()
+        set_define_cmd_prefix(interp, None)
     } else {
         append_define_prefix(interp, "self")
     };
     if rest.len() == 1 {
         let r = run_define_script(interp, obj_target, &rest[0], "class object", 1, 2, None);
-        oo_mut!(interp).define_cmd_prefix = prev_prefix;
+        set_define_cmd_prefix(interp, prev_prefix);
         oo_mut!(interp).define_stack.push(outer_target);
         return r;
     }
@@ -1073,7 +1071,7 @@ fn arm_self(interp: &mut Interp, target: DefineTarget, rest: &[Value]) -> Result
     let r = interp.dispatch_values(rest);
     interp.current_namespace = prev;
     oo_mut!(interp).define_stack.pop();
-    oo_mut!(interp).define_cmd_prefix = prev_prefix;
+    set_define_cmd_prefix(interp, prev_prefix);
     oo_mut!(interp).define_stack.push(outer_target);
     r
 }
@@ -1183,9 +1181,9 @@ fn arm_private(interp: &mut Interp, target: DefineTarget, rest: &[Value]) -> Res
     oo_mut!(interp).define_private = true;
     if rest.len() == 1 {
         let tag = target_kind(&target);
-        let prev_prefix = oo_mut!(interp).define_cmd_prefix.take();
+        let prev_prefix = set_define_cmd_prefix(interp, None);
         let r = run_define_script(interp, target, &rest[0], tag, 1, 2, None);
-        oo_mut!(interp).define_cmd_prefix = prev_prefix;
+        set_define_cmd_prefix(interp, prev_prefix);
         oo_mut!(interp).define_private = saved;
         return r;
     }
@@ -1195,7 +1193,7 @@ fn arm_private(interp: &mut Interp, target: DefineTarget, rest: &[Value]) -> Res
     } else {
         interp.dispatch_values(rest)
     };
-    oo_mut!(interp).define_cmd_prefix = prev_prefix;
+    set_define_cmd_prefix(interp, prev_prefix);
     oo_mut!(interp).define_private = saved;
     r
 }

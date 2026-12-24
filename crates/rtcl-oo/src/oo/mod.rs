@@ -1138,6 +1138,7 @@ const TBL_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
 const TBL_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
 const TBL_SUSPENDED_BUSY: &str = "ext.coro.suspended_busy";
 const TBL_DEFINE_BODY_ACTIVE: &str = "ext.define.body_active";
+const TBL_DEFINE_PREFIX_ACTIVE: &str = "ext.define.prefix_active";
 const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
 const TBL_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
@@ -1345,6 +1346,20 @@ fn sync_fallback_commands(interp: &mut Interp) {
     set_fallback_live(interp, live);
 }
 
+fn set_define_cmd_prefix(interp: &mut Interp, prefix: Option<String>) -> Option<String> {
+    let mut state = oo_mut!(interp);
+    let previous = std::mem::replace(&mut state.define_cmd_prefix, prefix);
+    drop(state);
+    let active = oo!(interp).define_cmd_prefix.is_some();
+    let key = (String::new(), String::new());
+    if active {
+        interp.module_table_insert(TBL_DEFINE_PREFIX_ACTIVE, key, "1".to_string());
+    } else {
+        interp.module_table_remove(TBL_DEFINE_PREFIX_ACTIVE, &key);
+    }
+    previous
+}
+
 fn sync_define_body_active(interp: &mut Interp) {
     let depth = oo!(interp).define_frame_depths.last().copied();
     let old = oo!(interp).define_active_depth.get();
@@ -1456,6 +1471,7 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     interp.register_module_table(TBL_NEXT_FRAME_ACTIVE, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_SUSPENDED_BUSY, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_DEFINE_BODY_ACTIVE, std::collections::BTreeMap::new());
+    interp.register_module_table(TBL_DEFINE_PREFIX_ACTIVE, std::collections::BTreeMap::new());
 }
 
 fn set_suspended_busy_table(interp: &mut Interp, busy: bool) {
@@ -1613,9 +1629,6 @@ fn h_frame_metadata(
 }
 fn h_error_frame_label(interp: &Interp) -> Option<String> {
     oo_method_exit_tag(interp)
-}
-fn h_define_prefix_active(interp: &Interp) -> bool {
-    oo!(interp).define_cmd_prefix.is_some()
 }
 fn h_prelink_ns_name(interp: &Interp, ns_id: u32) -> String {
     oo!(interp).name_of(ns_id).to_string()
@@ -1959,14 +1972,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             };
             Ok(Value::from_list(&out))
         }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.define.prefix_active".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, _args| Ok(Value::from_bool(h_define_prefix_active(interp)))),
     );
     interp.register_dynamic_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {

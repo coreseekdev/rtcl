@@ -39,7 +39,7 @@ fn check_define_deleted(interp: &mut Interp) -> Result<()> {
 }
 #[inline]
 fn append_define_prefix(interp: &mut Interp, word: &str) -> Option<String> {
-    let prev = oo!(interp).define_cmd_prefix.clone();
+    let prev = scalar_get(interp, "define_cmd_prefix");
     let joined = match prev.as_deref() {
         Some(p) if !p.is_empty() => format!("{p} {word}"),
         _ => word.to_string(),
@@ -1337,9 +1337,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
     let Some(target) = oo!(interp).define_stack.last().cloned() else {
         return Err(Error::invalid_command(word));
     };
-    let cmd_name = oo!(interp)
-        .define_cmd_prefix
-        .as_ref()
+    let cmd_name = scalar_get(interp, "define_cmd_prefix")
         .map_or_else(|| word.to_string(), |prefix| format!("{prefix} {word}"));
     if let Some(spec) = def_word_spec(word) {
         let is_obj = matches!(target, DefineTarget::Object(_));

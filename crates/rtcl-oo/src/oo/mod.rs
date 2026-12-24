@@ -1653,12 +1653,13 @@ fn sync_fallback_commands(interp: &mut Interp) {
 }
 
 fn set_define_cmd_prefix(interp: &mut Interp, prefix: Option<String>) -> Option<String> {
-    let mut state = oo_mut!(interp);
-    let previous = std::mem::replace(&mut state.define_cmd_prefix, prefix);
-    drop(state);
-    let active = oo!(interp).define_cmd_prefix.is_some();
+    let previous = scalar_get(interp, "define_cmd_prefix");
+    match &prefix {
+        Some(prefix) => scalar_set(interp, "define_cmd_prefix", prefix),
+        None => scalar_remove(interp, "define_cmd_prefix"),
+    }
     let key = (String::new(), String::new());
-    if active {
+    if prefix.is_some() {
         interp.module_table_insert(TBL_DEFINE_PREFIX_ACTIVE, key, "1".to_string());
     } else {
         interp.module_table_remove(TBL_DEFINE_PREFIX_ACTIVE, &key);

@@ -629,7 +629,6 @@ pub(crate) struct OoState {
     pub define_stack: Vec<DefineTarget>,
     pub define_deleted: Vec<rtcl_vm::interp::varmap::FxHashedSet<String>>,
     pub define_frame_depths: Vec<usize>,
-    pub define_cmd_prefix: Option<String>,
     pub mutation_ctr: u64,
     pub fallback_live: std::cell::Cell<bool>,
     pub next_active_depth: std::cell::Cell<Option<usize>>,

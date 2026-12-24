@@ -1139,6 +1139,7 @@ const TBL_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
 const TBL_SUSPENDED_BUSY: &str = "ext.coro.suspended_busy";
 const TBL_DEFINE_BODY_ACTIVE: &str = "ext.define.body_active";
 const TBL_DEFINE_PREFIX_ACTIVE: &str = "ext.define.prefix_active";
+const TBL_ERROR_FRAME_LABEL: &str = "ext.error.frame_label";
 const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
 const TBL_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
@@ -1360,6 +1361,25 @@ fn set_define_cmd_prefix(interp: &mut Interp, prefix: Option<String>) -> Option<
     previous
 }
 
+fn sync_frame_label(interp: &mut Interp) {
+    let top = oo!(interp).active.last().cloned();
+    let depth = top.as_ref().map(|a| a.frame_depth);
+    let old = oo!(interp).frame_label_depth.get();
+    if let Some(old) = old {
+        interp.module_table_remove(TBL_ERROR_FRAME_LABEL, &(old.to_string(), String::new()));
+    }
+    oo!(interp).frame_label_depth.set(depth);
+    if let (Some(depth), Some(active)) = (depth, top) {
+        if let Some(tag) = method_exit_tag_for(interp, &active) {
+            interp.module_table_insert(
+                TBL_ERROR_FRAME_LABEL,
+                (depth.to_string(), String::new()),
+                tag,
+            );
+        }
+    }
+}
+
 fn sync_define_body_active(interp: &mut Interp) {
     let depth = oo!(interp).define_frame_depths.last().copied();
     let old = oo!(interp).define_active_depth.get();
@@ -1472,6 +1492,7 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     interp.register_module_table(TBL_SUSPENDED_BUSY, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_DEFINE_BODY_ACTIVE, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_DEFINE_PREFIX_ACTIVE, std::collections::BTreeMap::new());
+    interp.register_module_table(TBL_ERROR_FRAME_LABEL, std::collections::BTreeMap::new());
 }
 
 fn set_suspended_busy_table(interp: &mut Interp, busy: bool) {
@@ -1626,9 +1647,6 @@ fn h_frame_metadata(
         None => oo_frame_keys(interp),
         Some(idx) => oo_frame_keys_at(interp, idx),
     }
-}
-fn h_error_frame_label(interp: &Interp) -> Option<String> {
-    oo_method_exit_tag(interp)
 }
 fn h_bytecode_resolve_type(interp: &mut Interp, typed: &str, on_object: bool) -> Result<String> {
     if on_object {
@@ -1951,20 +1969,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
                     Value::from_str(kind),
                     Value::from_str(&owner),
                 ],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.error.frame_label".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, _args| {
-            let out = match h_error_frame_label(interp) {
-                Some(tag) => vec![Value::from_int(1), Value::from_str(&tag)],
                 None => vec![Value::from_int(0)],
             };
             Ok(Value::from_list(&out))

@@ -351,6 +351,12 @@ pub fn frame_metadata(
     Some((method, kind, elems.get(3)?.as_str().to_string()))
 }
 pub fn error_frame_label(interp: &mut Interp) -> Option<String> {
+    if let Some(depth) = interp.frames.len().checked_sub(1) {
+        if let Some(tag) = interp.module_table_value(SVC_ERROR_FRAME_LABEL, &depth.to_string(), "")
+        {
+            return Some(tag);
+        }
+    }
     if !interp.has_dynamic_service(SVC_ERROR_FRAME_LABEL) {
         return None;
     }

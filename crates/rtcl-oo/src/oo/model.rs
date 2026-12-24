@@ -210,12 +210,8 @@ pub(crate) enum Owner {
     Class(u32),
 }
 
-pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
-    if !oo_method_frame(interp) {
-        return None;
-    }
+pub(crate) fn method_exit_tag_for(interp: &Interp, a: &ActiveMethod) -> Option<String> {
     let st = oo!(interp);
-    let a = st.active.last()?;
     let method = st.name_of(a.method);
     match a.chain.get(a.index)?.owner {
         Owner::Class(cid) => {
@@ -231,6 +227,14 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
             st.name_of(a.obj)
         )),
     }
+}
+
+pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
+    if !oo_method_frame(interp) {
+        return None;
+    }
+    let top = oo!(interp).active.last().cloned()?;
+    method_exit_tag_for(interp, &top)
 }
 
 #[inline]
@@ -678,6 +682,7 @@ pub(crate) struct OoState {
     pub fallback_live: std::cell::Cell<bool>,
     pub next_active_depth: std::cell::Cell<Option<usize>>,
     pub define_active_depth: std::cell::Cell<Option<usize>>,
+    pub frame_label_depth: std::cell::Cell<Option<usize>>,
     pub has_any_class_filter: bool,
     pub filter_handling: bool,
     pub has_renamed_my: bool,

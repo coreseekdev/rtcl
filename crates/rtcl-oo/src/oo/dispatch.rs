@@ -511,7 +511,7 @@ pub(super) fn exec_chain_entry(
                     if let Some(pl) = prelink {
                         interp.frame_prelink = Some(pl);
                     }
-                    let mut args = oo_mut!(interp).args_pool.pop().unwrap_or_default();
+                    let mut args = Vec::new();
                     args.clear();
                     prepare_head_args(entry, typed, typed_val, method_id, method, &mut args);
                     args.extend_from_slice(call_args);
@@ -525,20 +525,18 @@ pub(super) fn exec_chain_entry(
                         ctx,
                         unknown_chain,
                     );
-                    let was_fh_entry = oo!(interp).filter_handling.get();
-                    oo!(interp).filter_handling.set(
+                    let was_fh_entry = scalar_flag(interp, "filter_handling");
+                    scalar_flag_set(
+                        interp,
+                        "filter_handling",
                         entry.is_filter
                             || (was_fh_entry && !chain.first().is_some_and(|e| e.is_filter)),
                     );
                     let r = with_oo_name(interp, ns_id, |interp, ns| {
                         interp.call_proc(&proc_def, &args, typed, Some(ns))
                     });
-                    oo!(interp).filter_handling.set(was_fh_entry);
+                    scalar_flag_set(interp, "filter_handling", was_fh_entry);
                     cleanup_active(interp);
-                    args.clear();
-                    if oo!(interp).args_pool.len() < 8 {
-                        oo_mut!(interp).args_pool.push(args);
-                    }
                     r
                 }
             }
@@ -1115,7 +1113,7 @@ fn dispatch_chain(
     let any_obj_filters = oo!(interp)
         .obj_get(key)
         .is_some_and(|o| !o.filters().is_empty());
-    let fdecl = if any_obj_filters || oo!(interp).has_any_class_filter.get() {
+    let fdecl = if any_obj_filters || scalar_flag(interp, "has_any_class_filter") {
         super::info::filter_declarers(interp, key, false)
     } else {
         Vec::new()
@@ -1159,7 +1157,7 @@ pub(super) fn invoke_method(
     }
     let lctx = ctx.or_else(|| my_call_ctx(interp, key));
     let (chain0, method_id) = chain_for(interp, key, method, include_private, lctx);
-    let was_fh = oo!(interp).filter_handling.get();
+    let was_fh = scalar_flag(interp, "filter_handling");
     let chain = dispatch_chain(interp, key, method, chain0, include_private, was_fh);
     if chain.is_empty() {
         let mut uargs: Vec<Value> = vec![Value::from_str(method)];

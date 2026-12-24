@@ -10,7 +10,7 @@ use rtcl_vm::value::tcl_quote;
 
 #[inline]
 pub(super) fn next_ns(interp: &mut Interp) -> u32 {
-    let id = oo!(interp).alloc_obj_id();
+    let id = oo!(interp).alloc_obj_id(interp);
     let mut buf = [0u8; 40];
     buf[..9].copy_from_slice(b"::oo::Obj");
     let mut n = id;
@@ -66,7 +66,7 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     clear_detached(interp, ns);
     sweep_owned_commands(interp, key, false);
     sweep_owned_commands(interp, key, true);
-    let has_renamed_my = oo!(interp).has_renamed_my.get();
+    let has_renamed_my = scalar_flag(interp, "has_renamed_my");
     if has_renamed_my {
         let orphans: Vec<String> = interp
             .cmd
@@ -102,10 +102,7 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     oo_mut!(interp).obj_remove(key);
     flag_remove(interp, key, "torn_down");
     bump_mutation_stamp(interp);
-    let kid = oo!(interp).lookup_name(key);
-    if let Some(kid) = kid {
-        oo_mut!(interp).creation_order.retain(|&k| k != kid);
-    }
+    creation_order_remove(interp, key);
     sync_namespace_predicates(interp, ns);
 }
 #[inline]
@@ -142,8 +139,7 @@ pub(super) fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_g
     if !ns.starts_with("::oo::Obj") {
         interp.ensure_ns_path(ns);
     }
-    let kid = oo_mut!(interp).intern_name(key.as_ref());
-    oo_mut!(interp).creation_order.push(kid);
+    creation_order_push(interp, key.as_ref());
     sync_namespace_predicates(interp, ns);
 }
 #[inline]
@@ -164,7 +160,7 @@ pub(super) fn create_class_delegate(
     let del_key_owned = format!("{class_ns}:: oo ::delegate");
     let del_key_id = oo_mut!(interp).intern_name(&del_key_owned);
     let del_ns_id = next_ns(interp);
-    let del_epoch = oo!(interp).cur_obj_id();
+    let del_epoch = oo!(interp).cur_obj_id(interp);
     let oo_class_id = oo_mut!(interp).intern_name("::oo::class");
     oo_mut!(interp).objects.insert(
         del_key_id,
@@ -286,7 +282,7 @@ pub(super) fn oo_class_builtin_ctor(
                 3,
                 Some(synth_call),
             );
-            oo!(interp).define_caller_ns.set(prev_caller);
+            scalar_u32_set(interp, "define_caller_ns", prev_caller);
             r
         }
         None => Ok(Value::empty()),
@@ -449,7 +445,7 @@ fn create_meta_definition(
             rest.len() + 2 + shift,
             Some(synth_call),
         );
-        oo!(interp).define_caller_ns.set(prev_caller);
+        scalar_u32_set(interp, "define_caller_ns", prev_caller);
         if let Err(e) = r {
             let (dk_id, dns_id) = created_delegate;
             with_oo_name(interp, dk_id, |interp, dk| {
@@ -508,12 +504,12 @@ fn oo_create_inner(
     }
     let ns_id = match ns_override {
         Some(ns) => {
-            let _ = oo!(interp).alloc_obj_id();
+            let _ = oo!(interp).alloc_obj_id(interp);
             oo_mut!(interp).intern_name(ns)
         }
         None => next_ns(interp),
     };
-    let epoch = oo!(interp).cur_obj_id();
+    let epoch = oo!(interp).cur_obj_id(interp);
     let class_id = oo_mut!(interp).intern_name(class_key);
     let obj = create_object_for(interp, class_key, ns_id, epoch, class_id, is_meta);
     oo_mut!(interp).obj_insert(canonical.as_str(), obj);
@@ -587,7 +583,7 @@ pub(super) fn oo_new(
     }
     let is_meta_new = !is_singleton && class_hierarchy_contains(interp, class_key, "::oo::class");
     let ns_id = next_ns(interp);
-    let epoch = oo!(interp).cur_obj_id();
+    let epoch = oo!(interp).cur_obj_id(interp);
     let class_id = oo_mut!(interp).intern_name(class_key);
     with_oo_name(interp, ns_id, |interp, ns| {
         let tail = &ns[6..]; /* "ObjN" */
@@ -751,7 +747,7 @@ pub(super) fn bump_mutation_stamp(interp: &mut Interp) {
         .objects
         .values()
         .any(|o| o.as_class().is_some_and(|c| !c.filters.is_empty()));
-    oo!(interp).has_any_class_filter.set(any_cf);
+    scalar_flag_set(interp, "has_any_class_filter", any_cf);
 }
 #[inline]
 pub(super) fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {
@@ -825,14 +821,11 @@ fn collect_victims(
     interp: &Interp,
     key: &str,
     mut pred: impl FnMut(&OoObject, &str) -> bool,
-) -> Vec<u32> {
-    oo!(interp)
-        .creation_order
-        .iter()
-        .copied()
-        .filter(|&id| {
-            let k = oo!(interp).name_of(id).to_string();
-            k != key && oo!(interp).objects.get(&id).is_some_and(|o| pred(o, &k))
+) -> Vec<String> {
+    creation_order_get(interp)
+        .into_iter()
+        .filter(|k| {
+            k.as_str() != key && oo!(interp).obj_get(k).is_some_and(|o| pred(o, k.as_str()))
         })
         .collect()
 }
@@ -863,19 +856,15 @@ fn destroy_class_children(interp: &mut Interp, key: &str, delegate_key: Option<u
     let victims = collect_victims(interp, key, |o, k| {
         !o.is_class() && object_is_instance_of(interp, k, key)
     });
-    for vid in victims {
-        with_oo_name(interp, vid, |interp, v| {
-            destroy_object_implicit(interp, v, false)
-        })?;
+    for v in victims {
+        destroy_object_implicit(interp, &v, false)?;
     }
     let subvictims = collect_victims(interp, key, |o, k| {
         o.is_class()
             && (class_hierarchy_contains(interp, k, key) || object_is_instance_of(interp, k, key))
     });
-    for vid in subvictims {
-        with_oo_name(interp, vid, |interp, v| {
-            destroy_object_implicit(interp, v, false)
-        })?;
+    for v in subvictims {
+        destroy_object_implicit(interp, &v, false)?;
     }
     if let Some(dk_id) = delegate_key {
         with_oo_name(interp, dk_id, |interp, dk| {
@@ -888,14 +877,9 @@ fn destroy_class_children(interp: &mut Interp, key: &str, delegate_key: Option<u
 fn destroy_nested_objects(interp: &mut Interp, key: &str) -> Result<()> {
     let ns_str = object_ns_of(interp, key).to_string();
     let prefix = format!("{ns_str}::");
-    let victims: Vec<String> = oo!(interp)
-        .creation_order
-        .iter()
-        .copied()
-        .filter_map(|id| {
-            let k = oo!(interp).name_of(id).to_string();
-            (k.starts_with(&prefix) && oo!(interp).obj_contains(&k)).then(|| k.clone())
-        })
+    let victims: Vec<String> = creation_order_get(interp)
+        .into_iter()
+        .filter(|k| k.starts_with(&prefix) && oo!(interp).obj_contains(k))
         .collect();
     for v in victims {
         destroy_object_implicit(interp, &v, false)?;
@@ -1004,17 +988,7 @@ fn move_renamed_cmd(interp: &mut Interp, old_key: &str, new_key: &str) {
             linked_insert(interp, TBL_MY_COMMANDS, &k, &oo_new_c);
         }
     }
-    let old_id = oo!(interp).lookup_name(oo_old_c.as_str());
-    if let Some(old_id) = old_id {
-        let new_id = oo_mut!(interp).intern_name(oo_new_c.as_str());
-        if let Some(p) = oo_mut!(interp)
-            .creation_order
-            .iter_mut()
-            .find(|k| **k == old_id)
-        {
-            *p = new_id;
-        }
-    }
+    creation_order_rename(interp, &oo_old_c, &oo_new_c);
 }
 #[inline]
 pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<()> {
@@ -1220,7 +1194,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         let full = qualify(&interp.syms.borrow().get(interp.current_namespace), &name);
         (name, full, None)
     } else {
-        let id = oo!(interp).alloc_obj_id();
+        let id = oo!(interp).alloc_obj_id(interp);
         let name = format!("::oo::Obj{id}");
         (name.clone(), name, None)
     };
@@ -1245,7 +1219,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         let ic = o.is_class();
         (o, ns, ic, del_key, del_part)
     };
-    let copy_id = oo!(interp).alloc_obj_id();
+    let copy_id = oo!(interp).alloc_obj_id(interp);
     let new_ns = ns_override.unwrap_or_else(|| format!("::oo::Obj{copy_id}"));
     let mut copy = source;
     copy.ns = oo_mut!(interp).intern_name(new_ns.as_str());
@@ -1325,36 +1299,33 @@ pub(crate) extern "Rust" fn cmd_namespace_entry(
                         .any(|w| w != "delete" && w.starts_with(word))
                 });
         if is_delete {
-            let mut victims: Vec<u32> = Vec::new();
+            let mut victims: Vec<String> = Vec::new();
             for arg in &args[2..] {
                 let qualified = qualify(
                     &interp.syms.borrow().get(interp.current_namespace),
                     arg.as_str(),
                 ); /* perf-lint:expect(PERF012, reason = "once-per-operation prefix construction") */
                 let cmd_prefix = format!("{qualified}::");
-                for &id in &oo!(interp).creation_order {
-                    if victims.contains(&id) {
+                for k in creation_order_get(interp) {
+                    if victims.contains(&k) {
                         continue;
                     }
-                    let k = oo!(interp).name_of(id).to_string();
                     let ns = object_ns_of(interp, &k);
                     let hit = ns == qualified.as_str()
                         || ns.starts_with(&cmd_prefix)
                         || k.as_str() == qualified.as_str()
                         || k.starts_with(&cmd_prefix);
                     if hit {
-                        victims.push(id);
+                        victims.push(k);
                     }
                 }
             }
-            for vid in victims {
-                with_oo_name(interp, vid, |interp, v| {
-                    let vns_id = object_ns_id_of(interp, v);
-                    with_oo_name(interp, vns_id, |interp, vns| {
-                        interp.ensure_ns_materialized(vns);
-                    });
-                    destroy_object_implicit(interp, v, true)
-                })?;
+            for v in victims {
+                let vns_id = object_ns_id_of(interp, &v);
+                with_oo_name(interp, vns_id, |interp, vns| {
+                    interp.ensure_ns_materialized(vns);
+                });
+                destroy_object_implicit(interp, &v, true)?;
             }
         }
     }

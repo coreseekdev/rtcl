@@ -129,9 +129,7 @@ fn current_key_of_ns(interp: &Interp, ns_id: u32) -> Option<String> {
 
 #[inline]
 fn outer_caller_ns(interp: &Interp, default: &str) -> String {
-    oo!(interp)
-        .define_caller_ns
-        .get()
+    scalar_u32(interp, "define_caller_ns")
         .map(|id| oo!(interp).name_of(id).to_string())
         .unwrap_or_else(|| default.to_string())
 }
@@ -230,7 +228,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
             args.len(),
             None,
         );
-        oo!(interp).define_caller_ns.set(prev_caller);
+        scalar_u32_set(interp, "define_caller_ns", prev_caller);
         return r;
     }
     let target = make_define_target(canonical.clone(), is_class);
@@ -243,7 +241,11 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
         let mut st = oo_mut!(interp);
         st.intern_name(interp.syms.borrow().get(prev))
     };
-    let prev_caller = oo!(interp).define_caller_ns.replace(Some(caller_id));
+    let prev_caller = {
+        let prev = scalar_u32(interp, "define_caller_ns");
+        scalar_u32_set(interp, "define_caller_ns", Some(caller_id));
+        prev
+    };
     let saved_srcs = if interp.cur_cmd_word_srcs.len() == args.len() && args.len() > 2 {
         let sliced = interp.cur_cmd_word_srcs.offset_skip(2);
         Some(std::mem::replace(&mut interp.cur_cmd_word_srcs, sliced))
@@ -274,7 +276,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     if let Some(saved) = saved_srcs {
         interp.cur_cmd_word_srcs = saved;
     }
-    oo!(interp).define_caller_ns.set(prev_caller);
+    scalar_u32_set(interp, "define_caller_ns", prev_caller);
     interp.current_namespace = prev;
     set_define_cmd_prefix(interp, prev_prefix);
     r
@@ -345,9 +347,7 @@ pub(super) extern "Rust" fn cmd_oo_define_word(
 
 #[inline]
 pub(super) fn resolve_object_key_in_outer_context(interp: &Interp, typed: &str) -> Option<String> {
-    let outer = oo!(interp)
-        .define_caller_ns
-        .get()
+    let outer = scalar_u32(interp, "define_caller_ns")
         .map(|id| oo!(interp).name_of(id).to_string())
         .unwrap_or_else(|| current_ns_str(interp));
     resolve_object_key_id_in(interp, &outer, typed).map(|id| oo!(interp).name_of(id).to_string())
@@ -423,7 +423,7 @@ pub(super) fn slot_read_storage(
     let st = oo!(interp);
     let cls = |c: &str| st.class_of(c);
     let obj = |o: &str| st.obj_get(o);
-    let private = st.define_private.get();
+    let private = scalar_flag(interp, "define_private");
     let items: Vec<String> = match (word, target) {
         ("filter", DefineTarget::Class(c)) => cls(c).map(|cl| cl.filters.clone()),
         ("filter", DefineTarget::Object(o)) => obj(o).map(|ob| ob.filters().to_vec()),
@@ -597,7 +597,8 @@ pub(super) fn slot_write_storage(
                     oo_bail!(msg format!("invalid declared variable name \"{name}\": must not refer to an array element"));
                 }
             }
-            let (uniq, in_private_ctx) = (dedup_in_order(items), oo!(interp).define_private.get());
+            let (uniq, in_private_ctx) =
+                (dedup_in_order(items), scalar_flag(interp, "define_private"));
             update_target(interp, target, |part| {
                 if in_private_ctx {
                     uniq.iter()
@@ -955,21 +956,22 @@ pub(super) fn def_word_spec(word: &str) -> Option<DefWordSpec> {
 #[inline]
 fn class_demotion_victims(interp: &Interp, cname: &str, cid: u32) -> Vec<String> {
     let st = oo!(interp);
-    st.creation_order
-        .iter()
+    creation_order_get(interp)
+        .into_iter()
         .rev()
-        .filter_map(|&kid| {
-            let kn = st.name_of(kid);
+        .filter(|kn| {
             if kn == cname {
-                return None;
+                return false;
             }
-            let o = st.obj_get(kn)?;
+            let Some(o) = st.obj_get(kn) else {
+                return false;
+            };
             let is_sub = o.as_class().is_some_and(|c| {
                 c.superclasses
                     .iter()
                     .any(|s| st.lookup_name(s) == Some(cid))
             });
-            (is_sub || (o.class == cid && !o.is_class())).then(|| kn.to_string())
+            is_sub || (o.class == cid && !o.is_class())
         })
         .collect()
 }
@@ -981,14 +983,14 @@ fn arm_method(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -> Res
     let exported = if explicit_export {
         parse_export_flag(interp, rest[1].as_str())?
     } else {
-        !oo!(interp).define_private.get() && name_exports(name)
+        !scalar_flag(interp, "define_private") && name_exports(name)
     };
     let arg_idx = rest.len() - 2;
     let params = parse_param_list(interp, rest[arg_idx].as_str())?;
     let body_val = &rest[arg_idx + 1];
     let (file, line, _) = body_provenance(interp, rest.len(), body_val, rest.len() + 1);
     let src = file.map(|f| (f, line));
-    let private = oo!(interp).define_private.get()
+    let private = scalar_flag(interp, "define_private")
         || (!exported && explicit_export && rest[1].as_str() == "-private");
     let def = tcl_method_def(interp, params, body_val.as_str(), exported, private, src);
     set_method(interp, target, name, def)
@@ -1011,7 +1013,7 @@ fn arm_constructor(
     } else {
         (Vec::new(), 0)
     };
-    let private = oo!(interp).define_private.get();
+    let private = scalar_flag(interp, "define_private");
     let def = tcl_method_def(
         interp,
         params,
@@ -1169,16 +1171,16 @@ fn arm_definitionnamespace(
 #[inline]
 fn arm_private(interp: &mut Interp, target: DefineTarget, rest: &[Value]) -> Result<Value> {
     if rest.is_empty() {
-        return Ok(Value::from_bool(oo!(interp).define_private.get()));
+        return Ok(Value::from_bool(scalar_flag(interp, "define_private")));
     }
-    let saved = oo!(interp).define_private.get();
-    oo!(interp).define_private.set(true);
+    let saved = scalar_flag(interp, "define_private");
+    scalar_flag_set(interp, "define_private", true);
     if rest.len() == 1 {
         let tag = target_kind(&target);
         let prev_prefix = set_define_cmd_prefix(interp, None);
         let r = run_define_script(interp, target, &rest[0], tag, 1, 2, None);
         set_define_cmd_prefix(interp, prev_prefix);
-        oo!(interp).define_private.set(saved);
+        scalar_flag_set(interp, "define_private", saved);
         return r;
     }
     let prev_prefix = append_define_prefix(interp, "private");
@@ -1188,7 +1190,7 @@ fn arm_private(interp: &mut Interp, target: DefineTarget, rest: &[Value]) -> Res
         interp.dispatch_values(rest)
     };
     set_define_cmd_prefix(interp, prev_prefix);
-    oo!(interp).define_private.set(saved);
+    scalar_flag_set(interp, "define_private", saved);
     r
 }
 
@@ -1197,7 +1199,7 @@ fn arm_classmethod(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -
     let cname = def_target_name(target);
     let del_key = class_delegate_key(interp, &cname);
     if rest.len() == 1 {
-        if let Some(dk) = del_key.filter(|_| !oo!(interp).define_private.get()) {
+        if let Some(dk) = del_key.filter(|_| !scalar_flag(interp, "define_private")) {
             let dtarget = DefineTarget::Class(dk);
             if take_method_place(interp, &dtarget, rest[0].as_str()) {
                 set_export(interp, &dtarget, rest[0].as_str(), true);
@@ -1206,9 +1208,9 @@ fn arm_classmethod(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -
         return Ok(Value::empty());
     }
     let name = rest[0].as_str();
-    let exported = !oo!(interp).define_private.get() && name_exports(name);
+    let exported = !scalar_flag(interp, "define_private") && name_exports(name);
     let params = parse_param_list(interp, rest[1].as_str())?;
-    let private = oo!(interp).define_private.get();
+    let private = scalar_flag(interp, "define_private");
     let def = tcl_method_def(interp, params, rest[2].as_str(), exported, private, None);
     let dest = del_key.map_or_else(|| DefineTarget::Object(cname.clone()), DefineTarget::Class);
     set_method(interp, &dest, name, def)?;
@@ -1225,13 +1227,13 @@ fn arm_classmethod(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -
 #[inline]
 fn arm_forward(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -> Result<Value> {
     let name = rest[0].as_str();
-    let exported = !oo!(interp).define_private.get() && name_exports(name);
+    let exported = !scalar_flag(interp, "define_private") && name_exports(name);
     let def = MethodDef::forward(
         interp,
         rest[1].as_str().to_string(),
         rest[2..].iter().map(|v| v.as_str().to_string()).collect(),
         exported,
-        oo!(interp).define_private.get(),
+        scalar_flag(interp, "define_private"),
     );
     set_method(interp, target, name, def)
 }

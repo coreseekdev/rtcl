@@ -616,34 +616,24 @@ impl OoCaches {
 /// All OO state, hanging off [`Interp`].
 #[derive(Debug, Default)]
 pub(crate) struct OoState {
-    pub ns_counter: Rc<std::cell::Cell<usize>>,
     pub interner: perf_guard::StringArena,
     pub root_ns_id: u32,
     pub empty_id: u32,
-    pub define_private: std::cell::Cell<bool>,
-    pub define_caller_ns: std::cell::Cell<Option<u32>>,
     pub objects: FxMapK<u32, OoObject>,
-    pub creation_order: Vec<u32>,
     pub active: Vec<ActiveMethod>,
-    pub args_pool: Vec<Vec<Value>>,
     pub mutation_ctr: u64,
-    pub has_any_class_filter: std::cell::Cell<bool>,
-    pub filter_handling: std::cell::Cell<bool>,
-    pub has_renamed_my: std::cell::Cell<bool>,
     pub caches: OoCaches,
     /// Coroutine snapshot tokens → saved ActiveMethod stacks (owned by
     /// module state; core only carries opaque token strings across freeze).
     pub coro_states: std::collections::HashMap<u64, Vec<ActiveMethod>>,
-    pub coro_token: std::cell::Cell<u64>,
 }
 
 impl OoState {
-    pub(crate) fn new_with_counter(ns_counter: Rc<std::cell::Cell<usize>>) -> Self {
+    pub(crate) fn new() -> Self {
         let mut interner = perf_guard::StringArena::new();
         let root_ns_id = interner.intern("::").as_u32();
         let empty_id = interner.intern("").as_u32();
         OoState {
-            ns_counter,
             interner,
             root_ns_id,
             empty_id,
@@ -652,8 +642,11 @@ impl OoState {
     }
 
     #[inline]
-    pub(crate) fn alloc_obj_id(&self) -> usize {
-        self.ns_counter.replace(self.ns_counter.get() + 1) + 1
+    pub(crate) fn alloc_obj_id(&self, interp: &Interp) -> usize {
+        let Some(counter) = interp.shared_data::<std::cell::Cell<usize>>("oo.ns_counter") else {
+            return 0;
+        };
+        counter.replace(counter.get() + 1) + 1
     }
 
     pub(crate) fn obj_insert(&mut self, key: &str, v: OoObject) -> Option<OoObject> {
@@ -662,8 +655,10 @@ impl OoState {
     }
 
     #[inline]
-    pub(crate) fn cur_obj_id(&self) -> usize {
-        self.ns_counter.get()
+    pub(crate) fn cur_obj_id(&self, interp: &Interp) -> usize {
+        interp
+            .shared_data::<std::cell::Cell<usize>>("oo.ns_counter")
+            .map_or(0, |counter| counter.get())
     }
     #[inline]
     pub(crate) fn obj_get(&self, key: &str) -> Option<&OoObject> {
@@ -764,7 +759,7 @@ fn materialize_virtual(
         interp.cmd.builtin_insert(cand.clone(), cmd_oo_my);
         linked_insert(interp, TBL_MY_COMMANDS, &cand, &owner);
     }
-    oo!(interp).has_renamed_my.set(true);
+    scalar_flag_set(interp, "has_renamed_my", true);
 }
 
 // Materialise a virtual `::oo::ObjN::my` before `rename` resolves it.

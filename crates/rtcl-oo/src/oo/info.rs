@@ -1068,12 +1068,9 @@ fn info_methods_value(
 }
 #[inline]
 fn creation_names(interp: &Interp, pred: impl Fn(&str) -> bool) -> Vec<String> {
-    oo!(interp)
-        .creation_order
-        .iter()
-        .filter_map(|&kid| {
-            pred(oo!(interp).name_of(kid)).then(|| oo!(interp).name_of(kid).to_string())
-        })
+    creation_order_get(interp)
+        .into_iter()
+        .filter(|k| pred(k))
         .collect()
 }
 

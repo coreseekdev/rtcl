@@ -328,6 +328,23 @@ fn scalar_flag_set(interp: &mut Interp, name: &str, value: bool) {
         scalar_remove(interp, name);
     }
 }
+fn scalar_u32(interp: &Interp, name: &str) -> Option<u32> {
+    scalar_get(interp, name).and_then(|raw| raw.parse().ok())
+}
+fn scalar_u32_set(interp: &mut Interp, name: &str, value: Option<u32>) {
+    match value {
+        Some(v) => scalar_set(interp, name, &v.to_string()),
+        None => scalar_remove(interp, name),
+    }
+}
+fn scalar_u64(interp: &Interp, name: &str) -> u64 {
+    scalar_get(interp, name)
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(0)
+}
+fn scalar_u64_set(interp: &mut Interp, name: &str, value: u64) {
+    scalar_set(interp, name, &value.to_string());
+}
 fn scalar_usize(interp: &Interp, name: &str) -> Option<usize> {
     scalar_get(interp, name).and_then(|raw| raw.parse().ok())
 }
@@ -354,6 +371,40 @@ fn scalar_usize_list_set(interp: &mut Interp, name: &str, values: &[usize]) {
     } else {
         let vals: Vec<Value> = values.iter().map(|&v| Value::from_int(v as i64)).collect();
         scalar_set(interp, name, Value::from_list(&vals).as_str());
+    }
+}
+fn scalar_string_list(interp: &Interp, name: &str) -> Vec<String> {
+    scalar_get(interp, name)
+        .and_then(|raw| Value::from_str(&raw).as_list())
+        .map(|items| items.iter().map(|v| v.as_str().to_string()).collect())
+        .unwrap_or_default()
+}
+fn scalar_string_list_set(interp: &mut Interp, name: &str, values: &[String]) {
+    if values.is_empty() {
+        scalar_remove(interp, name);
+    } else {
+        let vals: Vec<Value> = values.iter().map(|s| Value::from_str(s)).collect();
+        scalar_set(interp, name, Value::from_list(&vals).as_str());
+    }
+}
+pub(super) fn creation_order_get(interp: &Interp) -> Vec<String> {
+    scalar_string_list(interp, "creation_order")
+}
+pub(super) fn creation_order_push(interp: &mut Interp, key: &str) {
+    let mut order = creation_order_get(interp);
+    order.push(key.to_string());
+    scalar_string_list_set(interp, "creation_order", &order);
+}
+pub(super) fn creation_order_remove(interp: &mut Interp, key: &str) {
+    let mut order = creation_order_get(interp);
+    order.retain(|k| k != key);
+    scalar_string_list_set(interp, "creation_order", &order);
+}
+fn creation_order_rename(interp: &mut Interp, old: &str, new: &str) {
+    let mut order = creation_order_get(interp);
+    if let Some(slot) = order.iter_mut().find(|k| k.as_str() == old) {
+        *slot = new.to_string();
+        scalar_string_list_set(interp, "creation_order", &order);
     }
 }
 const TBL_MY_DETACHED: &str = "ext.oo.my_detached";
@@ -455,7 +506,11 @@ pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) {
 
 pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
     let caller_id = oo_mut!(interp).intern_name(interp.syms.borrow().get(interp.current_namespace));
-    oo!(interp).define_caller_ns.replace(Some(caller_id))
+    {
+        let prev = scalar_u32(interp, "define_caller_ns");
+        scalar_u32_set(interp, "define_caller_ns", Some(caller_id));
+        prev
+    }
 }
 
 pub(super) fn enter_namespace(interp: &mut Interp, ns_name: &str) -> perf_guard::SymId {
@@ -706,7 +761,7 @@ fn register_boot_class(
         )
     };
     oo_mut!(interp).obj_insert(key, OoObject::new_class(ns, base + offset, class, part));
-    oo_mut!(interp).creation_order.push(kid);
+    creation_order_push(interp, key);
 
     ns_owner_set(interp, &ns_str, key);
 }
@@ -735,7 +790,7 @@ pub(crate) fn init(interp: &mut Interp) {
     if let Some(info) = interp.ns.namespaces.get_mut("::oo") {
         info.export_patterns = vec!["[a-z]*".to_string()];
     }
-    let base = oo!(interp).cur_obj_id();
+    let base = oo!(interp).cur_obj_id(interp);
     let boot_ns = |offset: usize| format!("::oo::Obj{}", base + offset);
     for ns in oo_rows! { flat
         boot_ns(7), boot_ns(6), "::oo::define".to_string(), boot_ns(10), "::oo::Helpers".to_string(),
@@ -839,7 +894,7 @@ pub(crate) fn init(interp: &mut Interp) {
         obj.extra_mut().methods = methods;
         oo_mut!(interp).obj_insert(key, obj);
         ns_owner_set(interp, &ns_str, key);
-        oo_mut!(interp).creation_order.push(kid);
+        creation_order_push(interp, key);
 
         map_slot_word(interp, key, word);
     }
@@ -952,7 +1007,9 @@ pub(crate) fn init(interp: &mut Interp) {
         reg_obj(interp, key, cmd_oo_object);
     }
 
-    oo!(interp).ns_counter.set(base + 19);
+    if let Some(counter) = interp.shared_data::<std::cell::Cell<usize>>("oo.ns_counter") {
+        counter.set(base + 19);
+    }
 }
 
 #[inline]
@@ -2180,7 +2237,7 @@ fn h_rename_detach_aux(interp: &mut Interp, old_key: &str, alt_key: &str, deleti
     let myclass_owner = linked_remove(interp, TBL_MYCLASS_COMMANDS, old_key)
         .or_else(|| linked_remove(interp, TBL_MYCLASS_COMMANDS, alt_key));
     if my_owner.is_some() || myclass_owner.is_some() {
-        oo!(interp).has_renamed_my.set(true);
+        scalar_flag_set(interp, "has_renamed_my", true);
     }
     if deleting {
         if let Some(owner) = &my_owner {
@@ -2269,8 +2326,8 @@ fn h_namespace_entry(interp: &mut Interp, args: &[Value]) -> Option<Result<Value
     Some(cmd_namespace_entry(interp, args))
 }
 fn coro_store(interp: &mut Interp, state: Vec<ActiveMethod>) -> String {
-    let tok = oo!(interp).coro_token.get();
-    oo!(interp).coro_token.set(tok + 1);
+    let tok = scalar_u64(interp, "coro_token");
+    scalar_u64_set(interp, "coro_token", tok + 1);
     oo_mut!(interp).coro_states.insert(tok, state);
     tok.to_string()
 }
@@ -2466,10 +2523,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     }
     let counter = interp
         .shared_data_or_init::<std::cell::Cell<usize>>("oo.ns_counter", || std::cell::Cell::new(0));
-    interp.set_module_state(
-        "oo",
-        std::cell::RefCell::new(OoState::new_with_counter(counter)),
-    );
+    interp.set_module_state("oo", std::cell::RefCell::new(OoState::new()));
     for table in [
         TBL_SLOT_WORDS,
         TBL_MY_COMMANDS,

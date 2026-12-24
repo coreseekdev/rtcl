@@ -27,13 +27,10 @@ fn with_class_mut(interp: &mut Interp, target: &DefineTarget, f: impl FnOnce(&mu
 }
 #[inline]
 fn check_define_deleted(interp: &mut Interp) -> Result<()> {
-    if oo!(interp).define_deleted.last().is_some_and(|set| {
-        oo!(interp)
-            .define_stack
-            .last()
-            .is_some_and(|t| set.contains(&def_target_name(t)))
-    }) {
-        oo_bail!(interp; ec::TCL_OO_MONKEY_BUSINESS; "this command cannot be called when the object has been deleted");
+    if let Some(target) = define_stack_last(interp) {
+        if define_deleted_contains_last(interp, &def_target_name(&target)) {
+            oo_bail!(interp; ec::TCL_OO_MONKEY_BUSINESS; "this command cannot be called when the object has been deleted");
+        }
     }
     Ok(())
 }
@@ -61,10 +58,10 @@ pub(super) fn run_define_script(
     let for_class = matches!(target, DefineTarget::Class(_));
     let ns_name = require_defns_ns(interp, &name, for_class)?;
     let ns_id = oo!(interp).obj_get(&name).map(|o| o.ns);
-    oo_mut!(interp).define_stack.push(target);
-    oo_mut!(interp).define_deleted.push(Default::default());
+    define_stack_push(interp, target);
+    define_deleted_push(interp);
     let define_body_depth = interp.frames.len();
-    oo_mut!(interp).define_frame_depths.push(define_body_depth);
+    define_depth_push(interp, define_body_depth);
     sync_define_body_active(interp);
     sync_frame_metadata(interp, false);
     let prev = interp.current_namespace;
@@ -99,11 +96,11 @@ pub(super) fn run_define_script(
     interp.ns.ns_call_text.pop();
     interp.current_namespace = prev;
     interp.finish_deferred_ns_deletes();
-    oo_mut!(interp).define_frame_depths.pop();
-    oo_mut!(interp).define_stack.pop();
+    define_depth_pop(interp);
+    define_stack_pop(interp);
     sync_define_body_active(interp);
     sync_frame_metadata(interp, false);
-    oo_mut!(interp).define_deleted.pop();
+    define_deleted_pop(interp);
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             let cur_name = match ns_id {
@@ -140,11 +137,8 @@ fn outer_caller_ns(interp: &Interp, default: &str) -> String {
 }
 #[inline]
 fn in_define_context(interp: &Interp) -> bool {
-    !oo!(interp).define_stack.is_empty()
-        && oo!(interp)
-            .define_frame_depths
-            .last()
-            .is_some_and(|d| *d == interp.frames.len())
+    !define_stack_is_empty(interp)
+        && define_depth_last(interp).is_some_and(|d| d == interp.frames.len())
 }
 #[inline]
 fn defns_push_late(chain: &mut Vec<String>, k: String) {
@@ -240,7 +234,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
         return r;
     }
     let target = make_define_target(canonical.clone(), is_class);
-    oo_mut!(interp).define_stack.push(target);
+    define_stack_push(interp, target);
     let prev_prefix = set_define_cmd_prefix(interp, Some(format!("{cmd} {typed}")));
     let prev = interp.current_namespace;
     let ns_name = require_defns_ns(interp, &canonical, is_class)?;
@@ -256,12 +250,10 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     } else {
         None
     };
-    oo_mut!(interp)
-        .define_frame_depths
-        .push(interp.frames.len());
+    define_depth_push(interp, interp.frames.len());
     sync_define_body_active(interp);
     sync_frame_metadata(interp, false);
-    oo_mut!(interp).define_deleted.push(Default::default());
+    define_deleted_push(interp);
     let level0 = Value::from_list(&args[2..]).as_str().to_string();
     let saved_unknown = interp.ns.ns_unknown.get(&ns_name).cloned();
     interp
@@ -274,9 +266,9 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     } else {
         interp.ns.ns_unknown.remove(&ns_name);
     }
-    oo_mut!(interp).define_deleted.pop();
-    oo_mut!(interp).define_frame_depths.pop();
-    oo_mut!(interp).define_stack.pop();
+    define_deleted_pop(interp);
+    define_depth_pop(interp);
+    define_stack_pop(interp);
     sync_define_body_active(interp);
     sync_frame_metadata(interp, false);
     if let Some(saved) = saved_srcs {
@@ -339,7 +331,7 @@ pub(super) extern "Rust" fn cmd_oo_define_word(
     let cur_ns = current_ns_str(interp);
     let class_side = key.starts_with("::oo::define::") || cur_ns == "::oo::define";
     if class_side {
-        let misuse = match oo!(interp).define_stack.last() {
+        let misuse = match define_stack_last(interp) {
             Some(DefineTarget::Object(_)) => true,
             Some(DefineTarget::Class(c)) => !oo!(interp).is_class(c.as_str()),
             None => false,
@@ -1048,10 +1040,7 @@ fn arm_self(interp: &mut Interp, target: DefineTarget, rest: &[Value]) -> Result
         return Ok(Value::empty());
     };
     let obj_target = DefineTarget::Object(cname.clone());
-    let outer_target = oo_mut!(interp)
-        .define_stack
-        .pop()
-        .unwrap_or_else(|| obj_target.clone());
+    let outer_target = define_stack_pop(interp).unwrap_or_else(|| obj_target.clone());
     let prev_prefix = if rest.len() == 1 {
         set_define_cmd_prefix(interp, None)
     } else {
@@ -1060,23 +1049,23 @@ fn arm_self(interp: &mut Interp, target: DefineTarget, rest: &[Value]) -> Result
     if rest.len() == 1 {
         let r = run_define_script(interp, obj_target, &rest[0], "class object", 1, 2, None);
         set_define_cmd_prefix(interp, prev_prefix);
-        oo_mut!(interp).define_stack.push(outer_target);
+        define_stack_push(interp, outer_target);
         sync_frame_metadata(interp, false);
         return r;
     }
     let Some(ns_name) = resolve_defns_ns(interp, &cname, false) else {
-        oo_mut!(interp).define_stack.push(outer_target);
+        define_stack_push(interp, outer_target);
         sync_frame_metadata(interp, false);
         oo_bail!(interp; ec::TCL_OO_MONKEY_BUSINESS; "no definition namespace available");
     };
-    oo_mut!(interp).define_stack.push(obj_target);
+    define_stack_push(interp, obj_target);
     sync_frame_metadata(interp, false);
     let prev = enter_namespace(interp, &ns_name);
     let r = interp.dispatch_values(rest);
     interp.current_namespace = prev;
-    oo_mut!(interp).define_stack.pop();
+    define_stack_pop(interp);
     set_define_cmd_prefix(interp, prev_prefix);
-    oo_mut!(interp).define_stack.push(outer_target);
+    define_stack_push(interp, outer_target);
     sync_frame_metadata(interp, false);
     r
 }
@@ -1334,7 +1323,7 @@ fn arm_initialise(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) ->
 }
 
 pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value> {
-    let Some(target) = oo!(interp).define_stack.last().cloned() else {
+    let Some(target) = define_stack_last(interp) else {
         return Err(Error::invalid_command(word));
     };
     let cmd_name = scalar_get(interp, "define_cmd_prefix")

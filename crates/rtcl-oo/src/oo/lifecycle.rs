@@ -1020,19 +1020,12 @@ fn move_renamed_cmd(interp: &mut Interp, old_key: &str, new_key: &str) {
 pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<()> {
     let oo_old = canonical_name(old_key);
     if new_key.is_empty() {
-        if let Some(set) = oo_mut!(interp).define_deleted.last_mut() {
-            set.insert(oo_old.clone());
-        }
+        define_deleted_add(interp, &oo_old);
         destroy_object_implicit(interp, &oo_old, false)?;
         return Ok(());
     }
     let oo_new = canonical_name(new_key);
-    for t in oo_mut!(interp).define_stack.iter_mut() {
-        let (DefineTarget::Class(k) | DefineTarget::Object(k)) = t;
-        if *k == oo_old {
-            *k = oo_new.clone();
-        }
-    }
+    define_stack_rename(interp, &oo_old, &oo_new);
     bump_mutation_stamp(interp);
     oo_mut!(interp).caches.clear_all();
     let removed_obj = oo_mut!(interp).obj_remove(oo_old.as_str());

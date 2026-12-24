@@ -105,6 +105,184 @@ pub(super) fn linked_cmds_owners(interp: &Interp) -> Vec<String> {
         .map(|((owner, _), _)| owner)
         .collect()
 }
+const TBL_DEFINE_STATE: &str = "ext.oo.define_state";
+fn define_state_key(field: &str) -> (String, String) {
+    (field.to_string(), String::new())
+}
+fn define_state_raw(interp: &Interp, field: &str) -> Option<String> {
+    interp.module_table_value(TBL_DEFINE_STATE, field, "")
+}
+fn define_state_set(interp: &mut Interp, field: &str, value: String) {
+    interp.module_table_insert(TBL_DEFINE_STATE, define_state_key(field), value);
+}
+fn define_state_remove(interp: &mut Interp, field: &str) {
+    interp.module_table_remove(TBL_DEFINE_STATE, &define_state_key(field));
+}
+fn encode_define_target(target: &DefineTarget) -> Value {
+    let (kind, name) = match target {
+        DefineTarget::Class(name) => ("class", name),
+        DefineTarget::Object(name) => ("object", name),
+    };
+    Value::from_list(&[Value::from_str(kind), Value::from_str(name)])
+}
+fn decode_define_target(raw: &Value) -> Option<DefineTarget> {
+    let elems = raw.as_list()?;
+    let kind = elems.first()?.as_str();
+    let name = elems.get(1)?.as_str().to_string();
+    match kind {
+        "class" => Some(DefineTarget::Class(name)),
+        "object" => Some(DefineTarget::Object(name)),
+        _ => None,
+    }
+}
+fn define_stack_get(interp: &Interp) -> Vec<DefineTarget> {
+    let Some(raw) = define_state_raw(interp, "stack") else {
+        return Vec::new();
+    };
+    Value::from_str(&raw)
+        .as_list()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(decode_define_target)
+        .collect()
+}
+fn define_stack_set(interp: &mut Interp, stack: &[DefineTarget]) {
+    let vals: Vec<Value> = stack.iter().map(encode_define_target).collect();
+    if vals.is_empty() {
+        define_state_remove(interp, "stack");
+    } else {
+        define_state_set(
+            interp,
+            "stack",
+            Value::from_list(&vals).as_str().to_string(),
+        );
+    }
+}
+pub(super) fn define_stack_is_empty(interp: &Interp) -> bool {
+    define_stack_get(interp).is_empty()
+}
+pub(super) fn define_stack_last(interp: &Interp) -> Option<DefineTarget> {
+    define_stack_get(interp).last().cloned()
+}
+pub(super) fn define_stack_push(interp: &mut Interp, target: DefineTarget) {
+    let mut stack = define_stack_get(interp);
+    stack.push(target);
+    define_stack_set(interp, &stack);
+}
+pub(super) fn define_stack_pop(interp: &mut Interp) -> Option<DefineTarget> {
+    let mut stack = define_stack_get(interp);
+    let last = stack.pop();
+    define_stack_set(interp, &stack);
+    last
+}
+pub(super) fn define_stack_rename(interp: &mut Interp, old: &str, new: &str) {
+    let mut stack = define_stack_get(interp);
+    for target in &mut stack {
+        let key = match target {
+            DefineTarget::Class(k) | DefineTarget::Object(k) => k,
+        };
+        if key == old {
+            *key = new.to_string();
+        }
+    }
+    define_stack_set(interp, &stack);
+}
+fn define_deleted_get(interp: &Interp) -> Vec<Vec<String>> {
+    let Some(raw) = define_state_raw(interp, "deleted") else {
+        return Vec::new();
+    };
+    Value::from_str(&raw)
+        .as_list()
+        .unwrap_or_default()
+        .iter()
+        .map(|set| {
+            set.as_list()
+                .map(|items| items.iter().map(|v| v.as_str().to_string()).collect())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+fn define_deleted_set(interp: &mut Interp, sets: &[Vec<String>]) {
+    if sets.is_empty() {
+        define_state_remove(interp, "deleted");
+        return;
+    }
+    let vals: Vec<Value> = sets
+        .iter()
+        .map(|set| {
+            let items: Vec<Value> = set.iter().map(|s| Value::from_str(s)).collect();
+            Value::from_list(&items)
+        })
+        .collect();
+    define_state_set(
+        interp,
+        "deleted",
+        Value::from_list(&vals).as_str().to_string(),
+    );
+}
+pub(super) fn define_deleted_push(interp: &mut Interp) {
+    let mut sets = define_deleted_get(interp);
+    sets.push(Vec::new());
+    define_deleted_set(interp, &sets);
+}
+pub(super) fn define_deleted_pop(interp: &mut Interp) {
+    let mut sets = define_deleted_get(interp);
+    sets.pop();
+    define_deleted_set(interp, &sets);
+}
+pub(super) fn define_deleted_add(interp: &mut Interp, key: &str) {
+    let mut sets = define_deleted_get(interp);
+    if let Some(set) = sets.last_mut() {
+        if !set.iter().any(|x| x == key) {
+            set.push(key.to_string());
+        }
+        define_deleted_set(interp, &sets);
+    }
+}
+pub(super) fn define_deleted_contains_last(interp: &Interp, key: &str) -> bool {
+    define_deleted_get(interp)
+        .last()
+        .is_some_and(|set| set.iter().any(|x| x == key))
+}
+fn define_depths_get(interp: &Interp) -> Vec<usize> {
+    define_state_raw(interp, "depths")
+        .and_then(|raw| {
+            Value::from_str(&raw).as_list().map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_int().and_then(|n| usize::try_from(n).ok()))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+pub(super) fn define_depth_push(interp: &mut Interp, depth: usize) {
+    let mut depths = define_depths_get(interp);
+    depths.push(depth);
+    let vals: Vec<Value> = depths.iter().map(|&d| Value::from_int(d as i64)).collect();
+    define_state_set(
+        interp,
+        "depths",
+        Value::from_list(&vals).as_str().to_string(),
+    );
+}
+pub(super) fn define_depth_pop(interp: &mut Interp) {
+    let mut depths = define_depths_get(interp);
+    depths.pop();
+    if depths.is_empty() {
+        define_state_remove(interp, "depths");
+    } else {
+        let vals: Vec<Value> = depths.iter().map(|&d| Value::from_int(d as i64)).collect();
+        define_state_set(
+            interp,
+            "depths",
+            Value::from_list(&vals).as_str().to_string(),
+        );
+    }
+}
+pub(super) fn define_depth_last(interp: &Interp) -> Option<usize> {
+    define_depths_get(interp).last().copied()
+}
 const TBL_FLAGS: &str = "ext.oo.flags";
 fn flag_contains(interp: &Interp, key: &str, kind: &str) -> bool {
     interp.module_table_value(TBL_FLAGS, key, kind).is_some()
@@ -1765,7 +1943,7 @@ fn sync_frame_metadata(interp: &mut Interp, force_full: bool) {
             set_frame_meta(interp, depth, meta);
         }
     }
-    let define_active = !oo!(interp).define_stack.is_empty();
+    let define_active = !define_stack_is_empty(interp);
     let define_key = ("define".to_string(), String::new());
     let has_define = interp
         .module_table_value(TBL_FRAME_METADATA, "define", "")
@@ -1778,7 +1956,7 @@ fn sync_frame_metadata(interp: &mut Interp, force_full: bool) {
 }
 
 fn sync_define_body_active(interp: &mut Interp) {
-    let depth = oo!(interp).define_frame_depths.last().copied();
+    let depth = define_depth_last(interp);
     let old = oo!(interp).define_active_depth.get();
     if old == depth {
         return;
@@ -2272,6 +2450,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         TBL_MY_DETACHED,
         TBL_MYCLASS_DETACHED,
         TBL_FLAGS,
+        TBL_DEFINE_STATE,
     ] {
         interp.register_module_table(table, std::collections::BTreeMap::new());
     }

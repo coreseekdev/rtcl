@@ -301,7 +301,7 @@ fn exec_slot_accessor(
     method: &str,
     call_args: &[Value],
 ) -> Result<Value> {
-    let Some(target) = oo!(interp).define_stack.last().cloned() else {
+    let Some(target) = define_stack_last(interp) else {
         oo_bail!(interp; ec::TCL_OO_MONKEY_BUSINESS; DEF_CONTEXT_ERR);
     };
     match which {

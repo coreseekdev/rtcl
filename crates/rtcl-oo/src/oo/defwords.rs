@@ -1298,10 +1298,26 @@ fn arm_delete_method(interp: &mut Interp, target: &DefineTarget, rest: &[Value])
     }
     Ok(Value::empty())
 }
+fn has_method_or_mention(interp: &mut Interp, target: &DefineTarget, name: &str) -> bool {
+    with_target_mut(interp, target, |part| {
+        part.methods_mut().iter().any(|(n, _)| n == name)
+            || part.mentioned_mut().iter().any(|m| m == name)
+    })
+    .unwrap_or(false)
+}
 #[inline]
 fn arm_rename_method(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -> Result<Value> {
     let from = rest[0].as_str();
     let to = rest[1].as_str();
+    if !has_method_or_mention(interp, target, from) {
+        return Err(missing_method(from));
+    }
+    if from == to {
+        oo_bail!(interp; "TCL OO RENAME_TO_SELF"; "cannot rename method to itself");
+    }
+    if has_method_or_mention(interp, target, to) {
+        oo_bail!(interp; "TCL OO RENAME_OVER"; format!("method called {to} already exists"));
+    }
     match take_method(interp, target, from) {
         Some(mut def) => {
             def.exported = name_exports(to);

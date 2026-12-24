@@ -48,7 +48,7 @@
 - [ ] bare `dynmod`（无 rtcl_std、io 关）三处 interp_cmd 未接线（不在支持矩阵，随 MODULARIZATION 重整）。
 - [ ] 审计余项：M4 C16/C17/C18/C28；M5 C31–C34/S38–S40；M6 S23、interp limit/bgerror/cancel/share/transfer、C39；M7 C47/C51。
 - [ ] 工具化：`rtcl-vm` clippy `unwrap_used/indexing_slicing/arithmetic_side_effects` 文件棘轮；`judge/panic-census.sh` 只许降；perf_event 环境。
-- [ ] P2 ctor/dtor 未迁移 prelink；`oo::objdefine renamemethod` 类方法静默成功；PrelinkEntry 无 ns 重建重注册；Tier1 折叠不计步（文档化）。
+- [ ] P2 ctor/dtor 未迁移 prelink；PrelinkEntry 无 ns 重建重注册；Tier1 折叠不计步（文档化）。
 - [ ] Tk/nsh：渲染器 wrap 一致性、a11y 深度、IME 深度（建议收口）、MSVC/macOS 矩阵、treeview DnD。
 
 ## ARCH 归属索引（根因在 `ARCH-TODO.md` §1，本清单只留执行拆解）

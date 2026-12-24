@@ -1613,6 +1613,69 @@ mod tests {
     }
 
     #[test]
+    fn renamemethod_reports_self_and_target_conflicts() {
+        let mut interp = new_interp();
+        interp
+            .eval(
+                "oo::class create Z {
+                    method m {} { return m }
+                    method n {} { return n }
+                }
+                oo::object create zo
+                oo::objdefine zo {
+                    method a {} { return a }
+                    method b {} { return b }
+                }",
+            )
+            .unwrap();
+        assert_eq!(
+            interp
+                .eval("oo::define Z renamemethod m m")
+                .unwrap_err()
+                .to_string(),
+            "cannot rename method to itself"
+        );
+        assert_eq!(
+            interp
+                .eval("oo::define Z renamemethod m n")
+                .unwrap_err()
+                .to_string(),
+            "method called n already exists"
+        );
+        assert_eq!(
+            interp
+                .eval("oo::define Z renamemethod nosuch nosuch")
+                .unwrap_err()
+                .to_string(),
+            "method nosuch does not exist"
+        );
+        assert_eq!(
+            interp
+                .eval("oo::objdefine zo renamemethod a a")
+                .unwrap_err()
+                .to_string(),
+            "cannot rename method to itself"
+        );
+        assert_eq!(
+            interp
+                .eval("oo::objdefine zo renamemethod a b")
+                .unwrap_err()
+                .to_string(),
+            "method called b already exists"
+        );
+        interp
+            .eval("oo::define Z unexport inherited; oo::define Z renamemethod n inherited")
+            .unwrap_err();
+        assert_eq!(
+            interp
+                .eval("oo::define Z renamemethod n inherited")
+                .unwrap_err()
+                .to_string(),
+            "method called inherited already exists"
+        );
+    }
+
+    #[test]
     fn bytecode_unit_hooks_preserve_oo_entry_and_lifecycle_queries() {
         let mut interp = new_interp();
         assert_eq!(

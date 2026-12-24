@@ -622,10 +622,6 @@ pub(crate) struct OoState {
     pub empty_id: u32,
     pub define_private: std::cell::Cell<bool>,
     pub define_caller_ns: std::cell::Cell<Option<u32>>,
-    pub destroying: rtcl_vm::interp::varmap::FxHashedSet<String>,
-    pub constructing: rtcl_vm::interp::varmap::FxHashedSet<String>,
-    pub torn_down: rtcl_vm::interp::varmap::FxHashedSet<String>,
-    pub stillborn: rtcl_vm::interp::varmap::FxHashedSet<String>,
     pub objects: FxMapK<u32, OoObject>,
     pub creation_order: Vec<u32>,
     pub active: Vec<ActiveMethod>,
@@ -644,9 +640,6 @@ pub(crate) struct OoState {
     pub filter_handling: std::cell::Cell<bool>,
     pub has_renamed_my: std::cell::Cell<bool>,
     pub caches: OoCaches,
-    pub prop_cfg_busy: std::cell::Cell<bool>,
-    /// OO object-command extension dispatch id (ExtCall service entry).
-    pub obj_ext_id: u16,
     /// Coroutine snapshot tokens → saved ActiveMethod stacks (owned by
     /// module state; core only carries opaque token strings across freeze).
     pub coro_states: std::collections::HashMap<u64, Vec<ActiveMethod>>,

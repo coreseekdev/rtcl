@@ -105,6 +105,51 @@ pub(super) fn linked_cmds_owners(interp: &Interp) -> Vec<String> {
         .map(|((owner, _), _)| owner)
         .collect()
 }
+const TBL_FLAGS: &str = "ext.oo.flags";
+fn flag_contains(interp: &Interp, key: &str, kind: &str) -> bool {
+    interp.module_table_value(TBL_FLAGS, key, kind).is_some()
+}
+fn flag_insert(interp: &mut Interp, key: &str, kind: &str) -> bool {
+    if flag_contains(interp, key, kind) {
+        return false;
+    }
+    interp.module_table_insert(
+        TBL_FLAGS,
+        (key.to_string(), kind.to_string()),
+        "1".to_string(),
+    );
+    true
+}
+fn flag_remove(interp: &mut Interp, key: &str, kind: &str) -> bool {
+    if !flag_contains(interp, key, kind) {
+        return false;
+    }
+    interp.module_table_remove(TBL_FLAGS, &(key.to_string(), kind.to_string()));
+    true
+}
+fn scalar_get(interp: &Interp, name: &str) -> Option<String> {
+    interp.module_table_value(TBL_FLAGS, "", name)
+}
+fn scalar_set(interp: &mut Interp, name: &str, value: &str) {
+    interp.module_table_insert(
+        TBL_FLAGS,
+        (String::new(), name.to_string()),
+        value.to_string(),
+    );
+}
+fn scalar_remove(interp: &mut Interp, name: &str) {
+    interp.module_table_remove(TBL_FLAGS, &(String::new(), name.to_string()));
+}
+fn scalar_flag(interp: &Interp, name: &str) -> bool {
+    scalar_get(interp, name).is_some()
+}
+fn scalar_flag_set(interp: &mut Interp, name: &str, value: bool) {
+    if value {
+        scalar_set(interp, name, "1");
+    } else {
+        scalar_remove(interp, name);
+    }
+}
 const TBL_MY_DETACHED: &str = "ext.oo.my_detached";
 const TBL_MYCLASS_DETACHED: &str = "ext.oo.myclass_detached";
 fn detached_key(ns: &str) -> (String, String) {
@@ -408,7 +453,9 @@ fn object_command_guard(interp: &Interp, name: &str) -> bool {
 
 /// 为对象命令登记 ExtCall emitter（按名 guard；模块卸载随 owner 撤销）。
 pub(super) fn register_object_emitter(interp: &mut Interp, key: &str) {
-    let ext_id = oo!(interp).obj_ext_id;
+    let ext_id = scalar_get(interp, "obj_ext_id")
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
     if ext_id == 0 {
         return;
     }
@@ -2223,13 +2270,14 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         TBL_NS_OWNER,
         TBL_MY_DETACHED,
         TBL_MYCLASS_DETACHED,
+        TBL_FLAGS,
     ] {
         interp.register_module_table(table, std::collections::BTreeMap::new());
     }
     let ext_id = interp
         .alloc_ext_dispatch(ExtRegistryEntry::Dispatch)
         .map_err(|e| format!("oo: {e}"))?;
-    oo_mut!(interp).obj_ext_id = ext_id;
+    scalar_set(interp, "obj_ext_id", &ext_id.to_string());
     for prefix in ["::oo::", "oo::", "::tcl::oo::", "tcl::oo::"] {
         interp.register_command_emitter_prefix("oo", prefix, ext_id, object_command_guard);
     }

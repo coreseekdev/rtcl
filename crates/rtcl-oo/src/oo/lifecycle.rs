@@ -100,7 +100,7 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
         }
     }
     oo_mut!(interp).obj_remove(key);
-    oo_mut!(interp).torn_down.remove(key);
+    flag_remove(interp, key, "torn_down");
     bump_mutation_stamp(interp);
     let kid = oo!(interp).lookup_name(key);
     if let Some(kid) = kid {
@@ -297,17 +297,17 @@ pub(super) fn oo_class_builtin_ctor(
 
 #[inline]
 fn begin_construct(interp: &mut Interp, key: &str) {
-    oo_mut!(interp).constructing.insert(key.to_string());
+    flag_insert(interp, key, "constructing");
 }
 #[inline]
 fn abandon_construct(interp: &mut Interp, key: &str) {
-    oo_mut!(interp).constructing.remove(key);
-    oo_mut!(interp).stillborn.remove(key);
+    flag_remove(interp, key, "constructing");
+    flag_remove(interp, key, "stillborn");
 }
 #[inline]
 fn finish_construct(interp: &mut Interp, key: &str) -> Result<()> {
-    oo_mut!(interp).constructing.remove(key);
-    if oo_mut!(interp).stillborn.remove(key) {
+    flag_remove(interp, key, "constructing");
+    if flag_remove(interp, key, "stillborn") {
         oo_bail!(interp; ec::TCL_OO_STILLBORN; "object deleted in constructor");
     }
     Ok(())
@@ -846,15 +846,15 @@ fn destroy_object_mode(
     if !oo!(interp).obj_contains(key) {
         return Ok(Value::empty());
     }
-    if !oo_mut!(interp).destroying.insert(key.to_string()) {
+    if !flag_insert(interp, key, "destroying") {
         return Ok(Value::empty());
     }
-    let constructing = oo!(interp).constructing.contains(key);
+    let constructing = flag_contains(interp, key, "constructing");
     if constructing {
-        oo_mut!(interp).stillborn.insert(key.to_string());
+        flag_insert(interp, key, "stillborn");
     }
     let r = destroy_object_inner(interp, key, keep_ns, mode);
-    oo_mut!(interp).destroying.remove(key);
+    flag_remove(interp, key, "destroying");
     r
 }
 
@@ -953,7 +953,7 @@ pub(super) fn destroy_object_inner(
     if is_class {
         destroy_class_children(interp, key, delegate_key)?;
     }
-    oo_mut!(interp).torn_down.insert(key.to_string());
+    flag_insert(interp, key, "torn_down");
     if !keep_ns {
         destroy_nested_objects(interp, key)?;
     }

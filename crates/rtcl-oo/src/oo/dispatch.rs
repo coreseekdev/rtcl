@@ -1154,7 +1154,7 @@ pub(super) fn invoke_method(
     include_private: bool,
     ctx: Option<Owner>,
 ) -> Result<Value> {
-    if oo!(interp).torn_down.contains(key) {
+    if flag_contains(interp, key, "torn_down") {
         return Err(torn_down_error(interp, method));
     }
     let lctx = ctx.or_else(|| my_call_ctx(interp, key));
@@ -1333,7 +1333,7 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
     let Some(key_id) = resolve_object_key_id(interp, typed) else {
         oo_bail!(invalid typed);
     };
-    if args.len() >= 2 && oo!(interp).torn_down.contains(oo!(interp).name_of(key_id)) {
+    if args.len() >= 2 && flag_contains(interp, oo!(interp).name_of(key_id), "torn_down") {
         return Err(torn_down_error(interp, args[1].as_str()));
     }
     if args.len() >= 2 {
@@ -1514,11 +1514,11 @@ pub(super) fn cmd_configure(
     args: &[Value],
     typed: &str,
 ) -> Result<Value> {
-    let saved = oo!(interp).prop_cfg_busy.get();
-    oo!(interp).prop_cfg_busy.set(true);
+    let saved = scalar_flag(interp, "prop_cfg_busy");
+    scalar_flag_set(interp, "prop_cfg_busy", true);
     set_suspended_busy_table(interp, true);
     let r = configure_impl(interp, obj_key, args, typed);
-    oo!(interp).prop_cfg_busy.set(saved);
+    scalar_flag_set(interp, "prop_cfg_busy", saved);
     set_suspended_busy_table(interp, saved);
     r
 }

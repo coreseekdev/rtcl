@@ -662,7 +662,6 @@ pub(crate) struct OoState {
     pub stillborn: rtcl_vm::interp::varmap::FxHashedSet<String>,
     pub objects: FxMapK<u32, OoObject>,
     pub creation_order: Vec<u32>,
-    pub oo_ns_table: rtcl_vm::interp::tclhash::TclTableOwned,
     pub active: Vec<ActiveMethod>,
     pub linked_cmds: std::collections::HashMap<String, Vec<String>>,
     pub args_pool: Vec<Vec<Value>>,
@@ -754,18 +753,6 @@ impl OoState {
     pub(crate) fn obj_get_mut(&mut self, key: &str) -> Option<&mut OoObject> {
         self.lookup_name(key)
             .and_then(|id| self.objects.get_mut(&id))
-    }
-    #[inline]
-    pub(crate) fn record_ns_insert(&mut self, ns: &str) {
-        if let Some(t) = ns.strip_prefix("::oo::").filter(|t| !t.contains("::")) {
-            self.oo_ns_table.insert_find(t, ());
-        }
-    }
-    #[inline]
-    pub(crate) fn record_ns_delete(&mut self, ns: &str) {
-        if let Some(t) = ns.strip_prefix("::oo::").filter(|t| !t.contains("::")) {
-            self.oo_ns_table.delete(t);
-        }
     }
     #[inline]
     pub(crate) fn obj_contains(&self, key: &str) -> bool {

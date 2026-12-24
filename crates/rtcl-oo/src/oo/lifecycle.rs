@@ -135,7 +135,6 @@ pub(super) fn purge_ns_storage(interp: &mut Interp, ns: &str, keep_ns: bool) {
             oo_mut!(interp).my_detached.remove(&nid);
             oo_mut!(interp).myclass_detached.remove(&nid);
         }
-        oo_mut!(interp).record_ns_delete(ns);
         interp.ns.namespaces.remove(ns);
         with_joined_str(ns, ":: oo ", |k| {
             interp.ns.namespaces.remove(k);
@@ -167,7 +166,6 @@ pub(super) fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_g
     }
     let kid = oo_mut!(interp).intern_name(key.as_ref());
     oo_mut!(interp).creation_order.push(kid);
-    oo_mut!(interp).record_ns_insert(ns);
     sync_namespace_predicates(interp, ns);
 }
 #[inline]

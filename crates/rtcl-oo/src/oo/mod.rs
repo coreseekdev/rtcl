@@ -296,7 +296,7 @@ fn register_boot_class(
     };
     oo_mut!(interp).obj_insert(key, OoObject::new_class(ns, base + offset, class, part));
     oo_mut!(interp).creation_order.push(kid);
-    oo_mut!(interp).record_ns_insert(&ns_str);
+
     oo_mut!(interp).ns_to_owner.insert(ns, kid);
 }
 
@@ -429,7 +429,7 @@ pub(crate) fn init(interp: &mut Interp) {
         oo_mut!(interp).obj_insert(key, obj);
         oo_mut!(interp).ns_to_owner.insert(nid, kid);
         oo_mut!(interp).creation_order.push(kid);
-        oo_mut!(interp).record_ns_insert(&ns_str);
+
         map_slot_word(interp, key, word);
     }
 
@@ -1170,21 +1170,35 @@ fn sync_namespace_predicates(interp: &mut Interp, ns: &str) {
     sync_namespace_children(interp, ns);
 }
 
+fn oo_children_list(interp: &Interp) -> String {
+    const PREFIX: &str = "::oo::";
+    let mut seen = std::collections::BTreeSet::new();
+    let mut tails: Vec<&str> = interp
+        .ns
+        .ns_order
+        .iter()
+        .rev()
+        .filter(|key| {
+            key.as_str() != "::oo"
+                && key
+                    .strip_prefix(PREFIX)
+                    .is_some_and(|tail| !tail.contains("::"))
+                && interp.ns.namespaces.contains_key(key.as_str())
+                && seen.insert(key.as_str())
+        })
+        .map(|key| key.strip_prefix(PREFIX).unwrap_or(key))
+        .collect();
+    tails.reverse();
+    let words: Vec<Value> = rtcl_vm::interp::tclhash::tcl_order(tails)
+        .into_iter()
+        .map(Value::from_str)
+        .collect();
+    Value::from_list(&words).as_str().to_string()
+}
+
 fn sync_namespace_children(interp: &mut Interp, ns: &str) {
-    let (has_delegate_child, oo_children) = {
-        let st = oo!(interp);
-        let has_delegate_child = st.ns_has_delegate_child(ns);
-        let oo_children = ns.starts_with("::oo::").then(|| {
-            let words: Vec<Value> = st
-                .oo_ns_table
-                .iteration_order_keys()
-                .into_iter()
-                .map(Value::from_str)
-                .collect();
-            Value::from_list(&words).as_str().to_string()
-        });
-        (has_delegate_child, oo_children)
-    };
+    let has_delegate_child = oo!(interp).ns_has_delegate_child(ns);
+    let oo_children = ns.starts_with("::oo::").then(|| oo_children_list(interp));
     if let Some(children) = oo_children {
         interp.module_table_insert(
             TBL_NS_CHILDREN,
@@ -1408,16 +1422,7 @@ fn refresh_namespace_predicates(interp: &mut Interp) {
             parent_table.insert(predicate_key(&ns), "1".to_string());
         }
     }
-    let oo_children = {
-        let st = oo!(interp);
-        let words: Vec<Value> = st
-            .oo_ns_table
-            .iteration_order_keys()
-            .into_iter()
-            .map(Value::from_str)
-            .collect();
-        Value::from_list(&words).as_str().to_string()
-    };
+    let oo_children = oo_children_list(interp);
     if !oo_children.is_empty() {
         children_table.insert(("::oo".to_string(), String::new()), oo_children);
     }
@@ -1625,31 +1630,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     for prefix in ["::oo::", "oo::", "::tcl::oo::", "tcl::oo::"] {
         interp.register_command_emitter_prefix("oo", prefix, ext_id, object_command_guard);
     }
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.namespace.inserted".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let ns = args.first().map(Value::as_str).unwrap_or("");
-            oo_mut!(interp).record_ns_insert(ns);
-            Ok(Value::empty())
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.namespace.deleted".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let ns = args.first().map(Value::as_str).unwrap_or("");
-            oo_mut!(interp).record_ns_delete(ns);
-            Ok(Value::empty())
-        }),
-    );
-
     interp.register_dynamic_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {
             name: "ext.info.entry".to_string(),

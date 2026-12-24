@@ -790,7 +790,7 @@ pub(super) fn memoised_proc_def(
                         return (
                             Rc::clone(&e.def),
                             Some(FramePrelink::Direct {
-                                ns_id,
+                                ns: ns.to_string(),
                                 specs: Rc::clone(&e.var_specs),
                             }),
                         );
@@ -830,7 +830,13 @@ pub(super) fn memoised_proc_def(
                     if empty_specs {
                         return (proc_def, None);
                     }
-                    return (proc_def, Some(FramePrelink::Direct { ns_id, specs }));
+                    return (
+                        proc_def,
+                        Some(FramePrelink::Direct {
+                            ns: ns.to_string(),
+                            specs,
+                        }),
+                    );
                 }
             };
             let links: Rc<[PrelinkEntry]> = Rc::from(

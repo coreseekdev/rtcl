@@ -1630,9 +1630,6 @@ fn h_frame_metadata(
 fn h_error_frame_label(interp: &Interp) -> Option<String> {
     oo_method_exit_tag(interp)
 }
-fn h_prelink_ns_name(interp: &Interp, ns_id: u32) -> String {
-    oo!(interp).name_of(ns_id).to_string()
-}
 fn h_bytecode_resolve_type(interp: &mut Interp, typed: &str, on_object: bool) -> Result<String> {
     if on_object {
         bytecode_lookup_object(interp, typed)
@@ -1971,17 +1968,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
                 None => vec![Value::from_int(0)],
             };
             Ok(Value::from_list(&out))
-        }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.prelink.ns_name".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let ns_id = args.first().and_then(|v| v.as_int()).unwrap_or(0) as u32;
-            Ok(Value::from_str(&h_prelink_ns_name(interp, ns_id)))
         }),
     );
     interp.register_dynamic_service(

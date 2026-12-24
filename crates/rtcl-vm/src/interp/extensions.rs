@@ -378,7 +378,6 @@ pub fn define_body_active(interp: &mut Interp, frame_len: usize) -> bool {
 }
 const SVC_DEFINE_PREFIX_ACTIVE: &str = "ext.define.prefix_active";
 const SVC_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
-const SVC_PRELINK_NS_NAME: &str = "ext.prelink.ns_name";
 
 pub fn define_prefix_active(interp: &mut Interp) -> bool {
     if let Some(active) = interp.module_table_value(SVC_DEFINE_PREFIX_ACTIVE, "", "") {
@@ -416,17 +415,6 @@ pub fn next_frame_active(interp: &mut Interp, frame_depth: usize) -> bool {
         .call_dynamic_service(SVC_NEXT_FRAME_ACTIVE, &args)
         .is_ok_and(|v| v.as_str() == "1")
 }
-pub fn prelink_ns_name(interp: &mut Interp, ns_id: u32) -> String {
-    if !interp.has_dynamic_service(SVC_PRELINK_NS_NAME) {
-        return String::new();
-    }
-    let args = [Value::from_int(ns_id as i64)];
-    interp
-        .call_dynamic_service(SVC_PRELINK_NS_NAME, &args)
-        .map(|v| v.as_str().to_string())
-        .unwrap_or_default()
-}
-
 const SVC_BYTECODE_RESOLVE_TYPE: &str = "ext.bytecode.resolve_type";
 const SVC_BYTECODE_MEMBER_BODY: &str = "ext.bytecode.member_body";
 const SVC_BYTECODE_CTOR_DTOR_BODY: &str = "ext.bytecode.ctor_dtor_body";

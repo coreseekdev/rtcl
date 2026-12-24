@@ -447,9 +447,8 @@ impl Interp {
                             self.install_prelink_link(frame_idx, name, entry.slot, qualified);
                         }
                     }
-                    Some(crate::interp::FramePrelink::Direct { ns_id, specs }) => {
-                        let ns_owned = crate::interp::extensions::prelink_ns_name(self, *ns_id);
-                        let ns = ns_owned.as_str();
+                    Some(crate::interp::FramePrelink::Direct { ns, specs }) => {
+                        let ns = ns.as_str();
                         let ns_stripped = ns.strip_prefix("::").unwrap_or(ns);
                         let ns_sym = self.syms.borrow_mut().intern(ns);
                         for spec in specs.iter() {

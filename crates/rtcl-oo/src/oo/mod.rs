@@ -1136,6 +1136,7 @@ const TBL_VIRTUAL_LOCAL: &str = "ext.virtual.local";
 const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
 const TBL_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
 const TBL_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
+const TBL_SUSPENDED_BUSY: &str = "ext.coro.suspended_busy";
 const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
 const TBL_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
@@ -1433,6 +1434,16 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     interp.register_module_table(TBL_HELPER_COMMAND_NAME, helper_command_table);
     interp.register_module_table(TBL_VIRTUAL_FALLBACK, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_NEXT_FRAME_ACTIVE, std::collections::BTreeMap::new());
+    interp.register_module_table(TBL_SUSPENDED_BUSY, std::collections::BTreeMap::new());
+}
+
+fn set_suspended_busy_table(interp: &mut Interp, busy: bool) {
+    let key = (String::new(), String::new());
+    if busy {
+        interp.module_table_insert(TBL_SUSPENDED_BUSY, key, "1".to_string());
+    } else {
+        interp.module_table_remove(TBL_SUSPENDED_BUSY, &key);
+    }
 }
 
 fn refresh_namespace_predicates(interp: &mut Interp) {
@@ -1588,9 +1599,6 @@ fn h_define_body_active(interp: &Interp, frame_len: usize) -> bool {
 }
 fn h_define_prefix_active(interp: &Interp) -> bool {
     oo!(interp).define_cmd_prefix.is_some()
-}
-fn h_suspended_busy(interp: &Interp) -> bool {
-    oo!(interp).prop_cfg_busy
 }
 fn h_prelink_ns_name(interp: &Interp, ns_id: u32) -> String {
     oo!(interp).name_of(ns_id).to_string()
@@ -1964,14 +1972,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             let ns_id = args.first().and_then(|v| v.as_int()).unwrap_or(0) as u32;
             Ok(Value::from_str(&h_prelink_ns_name(interp, ns_id)))
         }),
-    );
-    interp.register_dynamic_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.coro.suspended_busy".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, _args| Ok(Value::from_bool(h_suspended_busy(interp)))),
     );
     interp.register_dynamic_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {

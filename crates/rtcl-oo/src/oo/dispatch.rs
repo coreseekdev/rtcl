@@ -1503,10 +1503,12 @@ pub(super) fn cmd_configure(
     args: &[Value],
     typed: &str,
 ) -> Result<Value> {
-    let saved = oo!(interp).prop_cfg_busy;
-    oo_mut!(interp).prop_cfg_busy = true;
+    let saved = oo!(interp).prop_cfg_busy.get();
+    oo!(interp).prop_cfg_busy.set(true);
+    set_suspended_busy_table(interp, true);
     let r = configure_impl(interp, obj_key, args, typed);
-    oo_mut!(interp).prop_cfg_busy = saved;
+    oo!(interp).prop_cfg_busy.set(saved);
+    set_suspended_busy_table(interp, saved);
     r
 }
 #[inline]

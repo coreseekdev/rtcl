@@ -684,7 +684,7 @@ pub(crate) struct OoState {
     pub my_detached: FxMapK<u32, ()>,
     pub myclass_detached: FxMapK<u32, ()>,
     pub caches: OoCaches,
-    pub prop_cfg_busy: bool,
+    pub prop_cfg_busy: std::cell::Cell<bool>,
     /// OO object-command extension dispatch id (ExtCall service entry).
     pub obj_ext_id: u16,
     /// Coroutine snapshot tokens → saved ActiveMethod stacks (owned by

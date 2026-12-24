@@ -384,6 +384,9 @@ pub fn define_prefix_active(interp: &mut Interp) -> bool {
         .is_ok_and(|v| v.as_str() == "1")
 }
 pub fn suspended_busy(interp: &mut Interp) -> bool {
+    if let Some(busy) = interp.module_table_value(SVC_SUSPENDED_BUSY, "", "") {
+        return busy == "1";
+    }
     if !interp.has_dynamic_service(SVC_SUSPENDED_BUSY) {
         return false;
     }

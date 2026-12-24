@@ -229,14 +229,6 @@ pub(crate) fn method_exit_tag_for(interp: &Interp, a: &ActiveMethod) -> Option<S
     }
 }
 
-pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
-    if !oo_method_frame(interp) {
-        return None;
-    }
-    let top = oo!(interp).active.last().cloned()?;
-    method_exit_tag_for(interp, &top)
-}
-
 #[inline]
 fn frame_keys_for(interp: &Interp, a: &ActiveMethod) -> Option<(String, &'static str, String)> {
     match a.chain.get(a.index)?.owner {

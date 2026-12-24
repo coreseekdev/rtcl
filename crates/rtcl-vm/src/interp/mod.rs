@@ -2815,9 +2815,6 @@ impl Interp {
                     .namespaces
                     .insert(qualified.to_string(), Default::default());
                 self.ns.ns_order.push(qualified.to_string());
-                // ::oo 子表插入事件（audit oo4 x2）：懒物质化漏斗与
-                // ensure_ns_path 同一在席尾集去重。
-                extensions::namespace_inserted(self, qualified);
             } else if extensions::namespace_alias_parent(self, qualified) {
                 if let Some(parent) = qualified.strip_suffix(":: oo ") {
                     self.ensure_ns_materialized(parent);
@@ -2849,10 +2846,6 @@ impl Interp {
             if !self.ns.namespaces.contains_key(&path) {
                 self.ns.namespaces.insert(path.clone(), Default::default());
                 self.ns.ns_order.push(path.clone());
-                // ::oo 子表插入事件（audit oo4 x2）：命名子命名空间的
-                // 真实表插入时点在这里——与对象 ns 事件同一日志、同一
-                // 交错史（在席尾集去重物质化二次 ensure）。
-                extensions::namespace_inserted(self, &path);
             }
         }
     }

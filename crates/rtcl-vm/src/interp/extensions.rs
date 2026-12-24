@@ -11,7 +11,6 @@ use crate::value::Value;
 
 const SVC_NAMESPACE_VIRTUAL: &str = "ext.namespace.virtual";
 const SVC_NAMESPACE_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
-const SVC_NAMESPACE_ALIAS_CHILD: &str = "ext.namespace.alias_child";
 
 /// Read-only dynamic query (`&Interp`) asking a peeled module whether `ns`
 /// has the named classification.  Absent service = false (no extension).
@@ -34,25 +33,8 @@ pub fn namespace_virtual(interp: &Interp, ns: &str) -> bool {
 pub fn namespace_alias_parent(interp: &Interp, ns: &str) -> bool {
     namespace_predicate(interp, SVC_NAMESPACE_ALIAS_PARENT, ns)
 }
-pub fn namespace_alias_child(interp: &Interp, ns: &str) -> bool {
-    namespace_predicate(interp, SVC_NAMESPACE_ALIAS_CHILD, ns)
-}
-const SVC_NAMESPACE_INSERTED: &str = "ext.namespace.inserted";
-const SVC_NAMESPACE_DELETED: &str = "ext.namespace.deleted";
 const SVC_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
 
-pub fn namespace_inserted(interp: &mut Interp, ns: &str) {
-    if interp.has_dynamic_service(SVC_NAMESPACE_INSERTED) {
-        let args = [Value::from_str(ns)];
-        let _ = interp.call_dynamic_service(SVC_NAMESPACE_INSERTED, &args);
-    }
-}
-pub fn namespace_deleted(interp: &mut Interp, ns: &str) {
-    if interp.has_dynamic_service(SVC_NAMESPACE_DELETED) {
-        let args = [Value::from_str(ns)];
-        let _ = interp.call_dynamic_service(SVC_NAMESPACE_DELETED, &args);
-    }
-}
 const SVC_NAMESPACE_CHILDREN: &str = "ext.namespace.children";
 const SVC_INFO_ENTRY: &str = "ext.info.entry";
 const SVC_NAMESPACE_ENTRY: &str = "ext.namespace.entry";

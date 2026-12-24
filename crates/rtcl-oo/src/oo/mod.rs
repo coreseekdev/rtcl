@@ -173,8 +173,7 @@ pub(crate) use info::cmd_info_entry;
 pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use model::{
     cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, materialize_virtual_myclass,
-    oo_ctx_resume, oo_ctx_suspend, oo_frame_keys, oo_frame_keys_at, oo_method_exit_tag,
-    ActiveMethod, OoState,
+    oo_ctx_resume, oo_ctx_suspend, oo_frame_keys, oo_frame_keys_at, ActiveMethod, OoState,
 };
 pub(crate) use resolve::method_context_live;
 
@@ -1130,7 +1129,6 @@ mod tests {
 // ── 通用扩展点钩子实现（模块装载时由 install 注册）────────────────────
 
 const TBL_NS_VIRTUAL: &str = "ext.namespace.virtual";
-const TBL_NS_ALIAS_CHILD: &str = "ext.namespace.alias_child";
 const TBL_NS_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
 const TBL_VIRTUAL_LOCAL: &str = "ext.virtual.local";
 const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
@@ -1168,7 +1166,6 @@ fn sync_namespace_predicates(interp: &mut Interp, ns: &str) {
         )
     };
     set_namespace_predicate(interp, TBL_NS_VIRTUAL, ns, is_virtual);
-    set_namespace_predicate(interp, TBL_NS_ALIAS_CHILD, ns, has_delegate_child);
     set_namespace_predicate(interp, TBL_NS_ALIAS_PARENT, ns, is_delegate_parent);
     let derived = format!("{ns}:: oo ");
     set_namespace_predicate(interp, TBL_NS_ALIAS_PARENT, &derived, has_delegate_child);
@@ -1526,7 +1523,6 @@ fn refresh_namespace_predicates(interp: &mut Interp) {
             .collect()
     };
     let mut virtual_table = std::collections::BTreeMap::new();
-    let mut child_table = std::collections::BTreeMap::new();
     let mut parent_table = std::collections::BTreeMap::new();
     let mut children_table = std::collections::BTreeMap::new();
     for (ns, is_virtual, has_child, is_parent) in rows {
@@ -1534,7 +1530,6 @@ fn refresh_namespace_predicates(interp: &mut Interp) {
             virtual_table.insert(predicate_key(&ns), "1".to_string());
         }
         if has_child {
-            child_table.insert(predicate_key(&ns), "1".to_string());
             parent_table.insert(predicate_key(&format!("{ns}:: oo ")), "1".to_string());
             children_table.insert(
                 (ns.clone(), "extra".to_string()),
@@ -1552,7 +1547,6 @@ fn refresh_namespace_predicates(interp: &mut Interp) {
         children_table.insert(("::oo".to_string(), String::new()), oo_children);
     }
     interp.register_module_table(TBL_NS_VIRTUAL, virtual_table);
-    interp.register_module_table(TBL_NS_ALIAS_CHILD, child_table);
     interp.register_module_table(TBL_NS_ALIAS_PARENT, parent_table);
     interp.register_module_table(TBL_NS_CHILDREN, children_table);
 }

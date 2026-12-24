@@ -801,11 +801,6 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else {
             interp.ns.ns_dying.insert(qualified.clone());
         }
-        // ::oo 命名子路径的子表删除事件（ARCH-TODO B1 止血挂账：原
-        // 只有 detach_object 漏斗——`namespace delete ::oo::tmp` 后
-        // tmp 残留 children 列表，oracle 当场证伪 2026-12-05）。子 ns
-        // 的删除不连锁（::oo::X::Y 不是 ::oo 的直接子表成员）。
-        crate::interp::extensions::namespace_deleted(interp, &qualified);
         // 本命名空间自己的 path 随其消亡；**其他**命名空间引用本树的
         // path 条目延迟到命令删除 trace 之后再摘（tclsh 的删除回调
         // 仍可经 path 解析到正在拆除的命令——namespace-7.9/51.13）。

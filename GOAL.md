@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `babb4ec1`）
+## 6. 当前基线（2026-12-25，HEAD `71975dac`）
 
 ### 6.1 分支与工作树状态
 
@@ -257,10 +257,12 @@ Frame body:
 | `10056192` | 新增 `rtcl-vm::interp::frame_stack` 帧栈页原型：`FrameDesc`/`FrameHeader`（fp/sp/caller_fp/pc/ns/flags）/`FrameStack`（压帧/弹帧、局部槽、操作数栈边界、快照恢复、页表 Stack typed 页）+ 5 单测；尚未接入 `Interp.frames`/协程 |
 | `abb8097c` | GOAL 基线同步记录 method id 页与帧栈原型 |
 | `babb4ec1` | `region_stats()` 无 borrow 快速统计读取，`region.rs` 单测去 2 个 `RefCell::borrow()` 站点；audit 240→238 |
+| `c557cc0c` | `frame_stack` 增加尾调用复用帧槽（`tailcall_frame`）与异常展开（`unwind_to`）原语 + 2 单测 |
+| `71975dac` | `PageTable` 增加 `PageData::Released`、`release_retired`/`reclaim_retired`/`is_released`，显式安全点释放 retired 页 payload（保留页号不复用）+ 单测 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**983 passed / 0 failed**；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**986 passed / 0 failed**（含 frame_stack 7、page_table 4）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **238**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
@@ -268,11 +270,11 @@ Frame body:
 
 ### 6.4 已知当前实现缺口/技术债
 
-1. `PageTable` 已有统一页头/页类型/epoch/typed data 页，但 `code_pages` 字段名仍保留；页回收只做 retire 标记，尚无安全回收/复用；`CodeAddr` 的跨页 offset 仍只支持 0（Wasm 入口/多入口未接）。
+1. `PageTable` 已有统一页头/页类型/epoch/typed data 页，但 `code_pages` 字段名仍保留；新增显式 retire payload 释放（`release_retired`/`reclaim_retired`，页号不复用），尚无页号复用/代际回收；`CodeAddr` 的跨页 offset 仍只支持 0（Wasm 入口/多入口未接）。
 2. `const_pool`/`CmdSites`/`shadow_fold_cache`/compile caches 仍以 `Rc` 指针地址或 `Cell` 存储，尚未接入页表；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
 3. `OoState` 类型已删除，OO 句柄经模块根页；余项：缓存键仍为 `MethodDefId`/HashMap 句柄，模块根页清理仅对 OO 接入，OO 内部服务/虚拟命令仍依赖 Rust 回调。
 4. `StringPages` 仍内嵌独立 `PageTable`（OO interner 与 `Interp.syms` 各一组页，页面嵌套在 typed 页中），尚未共享同一 VM 顶层页表；`host_string`/Value 字符串/外部资源尚未资源页化。
-5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具原型模块与单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。
+5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具压/弹帧、尾调用、展开、快照原语与单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。
 6. `commands/namespace.rs`（29）、`vars.rs`（69）、`call.rs`（17）、`channel.rs`（17）、`host_string.rs`（17，多含测试）等 borrow 热点未降；`RuntimeShared` 仍有共享 `RefCell` 状态。
 7. 完整验收门禁尚未在本分支重跑；OO 内部服务/虚拟命令（`oo.internal`、`oo.my`/`oo.myclass`、`ext.oo.*` 模块单元）与剩余动态服务入口尚未全部清零。
 

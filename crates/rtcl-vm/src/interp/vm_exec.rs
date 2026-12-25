@@ -738,7 +738,7 @@ fn incr_name(code: &ByteCode, is_array: bool, slot: Option<usize>, imm: bool) ->
 }
 
 fn unset_name(code: &ByteCode, is_array: bool) -> &'static str {
-    const T: [[&str; 2]; 2] = [["unsetScalar", "unsetArray"], ["unsetStk", "unsetArrayStk"]];
+    const T: [[&str; 2]; 2] = [["unsetStk", "unsetArrayStk"], ["unsetScalar", "unsetArray"]];
     T[code.locals_mode as usize][is_array as usize]
 }
 

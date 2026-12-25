@@ -144,7 +144,11 @@ impl Interp {
         }
     }
     fn loc_name(&self, loc: &VarLoc) -> String {
-        loc.base_name(&self.syms.borrow()).to_string()
+        match loc {
+            VarLoc::Global(n) | VarLoc::FrameOwned(_, n) => n.clone(),
+            VarLoc::Frame(_, n) => self.sym_str(*n),
+            VarLoc::Missing => String::new(),
+        }
     }
     fn frame_upvar_blocked(&self, frame: &CallFrame, name: &str) -> bool {
         !frame.upvars.is_empty() && frame.upvar_contains(&self.syms, name)
@@ -3907,35 +3911,37 @@ impl Interp {
             VarLoc::Missing => return,
         };
         let elem_prefix = format!("{}(", base);
-        let syms = self.syms.borrow();
-        for f in self.frames.iter_mut() {
-            for link in f.upvars.values_mut() {
-                match link {
-                    UpvarLink::Frame {
-                        frame_index,
-                        var_name,
-                    } if Some(*frame_index) == scope_idx
-                        && syms.get(*var_name).starts_with(&elem_prefix) =>
-                    {
-                        *link = UpvarLink::Dead {
-                            array: true,
-                            was_global: false,
-                            target: syms.get(*var_name).to_string(),
-                        };
+        let frames = &mut self.frames;
+        self.syms.with_pages(|syms| {
+            for f in frames.iter_mut() {
+                for link in f.upvars.values_mut() {
+                    match link {
+                        UpvarLink::Frame {
+                            frame_index,
+                            var_name,
+                        } if Some(*frame_index) == scope_idx
+                            && syms.get(*var_name).starts_with(&elem_prefix) =>
+                        {
+                            *link = UpvarLink::Dead {
+                                array: true,
+                                was_global: false,
+                                target: syms.get(*var_name).to_string(),
+                            };
+                        }
+                        UpvarLink::Global(g)
+                            if scope_idx.is_none() && syms.get(*g).starts_with(&elem_prefix) =>
+                        {
+                            *link = UpvarLink::Dead {
+                                array: true,
+                                was_global: true,
+                                target: syms.get(*g).to_string(),
+                            };
+                        }
+                        _ => {}
                     }
-                    UpvarLink::Global(g)
-                        if scope_idx.is_none() && syms.get(*g).starts_with(&elem_prefix) =>
-                    {
-                        *link = UpvarLink::Dead {
-                            array: true,
-                            was_global: true,
-                            target: syms.get(*g).to_string(),
-                        };
-                    }
-                    _ => {}
                 }
             }
-        }
+        });
     }
 
     /// `namespace delete <prefix>`: every alias (frame upvar or eval-level
@@ -3955,22 +3961,27 @@ impl Interp {
         let norm_prefix = var_prefix.trim_start_matches(':');
         // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         let mut to_seed: Vec<(usize, String, String)> = Vec::new();
-        let syms = self.syms.borrow();
-        for (fi, f) in self.frames.iter().enumerate() {
-            for (name, link) in f.upvars.iter() {
-                if let UpvarLink::Global(g) = link {
-                    if syms
-                        .get(*g)
-                        .trim_start_matches(':')
-                        .starts_with(norm_prefix)
-                        && !frame_local_contains(f, syms.get(*name))
-                    {
-                        to_seed.push((fi, syms.get(*name).to_string(), syms.get(*g).to_string()));
+        let frames = &self.frames;
+        self.syms.with_pages(|syms| {
+            for (fi, f) in frames.iter().enumerate() {
+                for (name, link) in f.upvars.iter() {
+                    if let UpvarLink::Global(g) = link {
+                        if syms
+                            .get(*g)
+                            .trim_start_matches(':')
+                            .starts_with(norm_prefix)
+                            && !frame_local_contains(f, syms.get(*name))
+                        {
+                            to_seed.push((
+                                fi,
+                                syms.get(*name).to_string(),
+                                syms.get(*g).to_string(),
+                            ));
+                        }
                     }
                 }
             }
-        }
-        drop(syms);
+        });
         for (fi, name, target) in to_seed {
             // The same lookup a read through the link performs — the
             // seeded copy is exactly what the later fallback returns.
@@ -4007,32 +4018,34 @@ impl Interp {
         if inside_tree {
             self.materialize_frame_links(var_prefix);
         }
-        let syms = self.syms.borrow();
-        for f in self.frames.iter_mut() {
-            let mut dead = Vec::new();
-            for (n, link) in f.upvars.iter_mut() {
-                if let UpvarLink::Global(g) = link {
-                    let target = syms.get(*g).to_string();
-                    if target.starts_with(var_prefix) {
-                        if !inside_tree {
-                            dead.push(syms.get(*n).to_string());
+        let frames = &mut self.frames;
+        self.syms.with_pages(|syms| {
+            for f in frames.iter_mut() {
+                let mut dead = Vec::new();
+                for (n, link) in f.upvars.iter_mut() {
+                    if let UpvarLink::Global(g) = link {
+                        let target = syms.get(*g).to_string();
+                        if target.starts_with(var_prefix) {
+                            if !inside_tree {
+                                dead.push(syms.get(*n).to_string());
+                            }
+                            *link = UpvarLink::Dead {
+                                array: false,
+                                was_global: true,
+                                target,
+                            };
                         }
-                        *link = UpvarLink::Dead {
-                            array: false,
-                            was_global: true,
-                            target,
-                        };
+                    }
+                }
+                // Outside delete: drop stale install-time mirrors (trv_p11 ⑤).
+                if !inside_tree {
+                    for n in dead {
+                        frame_local_remove(f, &n);
+                        frame_local_unmark_array(f, &n);
                     }
                 }
             }
-            // Outside delete: drop stale install-time mirrors (trv_p11 ⑤).
-            if !inside_tree {
-                for n in dead {
-                    frame_local_remove(f, &n);
-                    frame_local_unmark_array(f, &n);
-                }
-            }
-        }
+        });
     }
 
     /// 站点化读（P2″）：把指令点位 `site` 透传给 [`Self::get_var_at`]，

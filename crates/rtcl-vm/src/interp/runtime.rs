@@ -5,7 +5,7 @@
 //! 构造骨架后直接套用蓝图（命令表/ProcDef/ByteCode 以 `Rc` 共享、命名空间
 //! 元数据/包表/变量表按本解释器隔离复制），跳过标准库脚本重放。
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::command::{CommandCategory, CommandMeta};
@@ -25,7 +25,7 @@ pub struct RuntimeShared {
     data: Cell<FxHashedMap<String, Rc<dyn Any>>>,
     /// 进程内该解释器族共享的符号 arena：SymId 在父/子/蓝图表间必须
     /// 同源（command_meta/categories 等键直接用 SymId）。
-    syms: Rc<RefCell<super::StringPages>>,
+    syms: super::SymStore,
 }
 
 impl RuntimeShared {
@@ -33,12 +33,12 @@ impl RuntimeShared {
         Self {
             boot: Cell::new(None),
             data: Cell::new(FxHashedMap::default()),
-            syms: Rc::new(RefCell::new(super::StringPages::new())),
+            syms: super::SymStore::new(),
         }
     }
 
-    pub fn syms(&self) -> Rc<RefCell<super::StringPages>> {
-        Rc::clone(&self.syms)
+    pub fn syms(&self) -> super::SymStore {
+        self.syms.clone()
     }
 
     pub fn shared_data<T: 'static>(&self, key: &str) -> Option<Rc<T>> {

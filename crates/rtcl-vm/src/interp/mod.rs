@@ -54,6 +54,7 @@ pub mod return_opts;
 pub mod stdlib_aot;
 pub mod stdlib_data;
 pub mod string_pages;
+pub mod sym_store;
 pub mod trace_invoke;
 pub mod usage;
 pub mod vars;
@@ -116,6 +117,7 @@ use crate::value::Value;
 pub use page_table::{CodeAddr, CodeKind, PageHeader, PageKind, PageTable};
 use rtcl_parser::ByteCode;
 pub use string_pages::StringPages;
+pub use sym_store::SymStore;
 
 use crate::interp::varmap::{FxHashedMap as HashMap, FxHashedSet};
 use std::cell::Cell;
@@ -212,19 +214,14 @@ impl CallFrame {
     /// hold a link (links are installed through interned keys), so
     /// `lookup → get` is exactly equivalent to a string-keyed probe.
     #[inline]
-    pub fn upvar_get<'a>(
-        &'a self,
-        syms: &'a std::cell::RefCell<StringPages>,
-        name: &str,
-    ) -> Option<&'a UpvarLink> {
-        let id = syms.borrow().lookup(name)?;
+    pub fn upvar_get<'a>(&'a self, syms: &SymStore, name: &str) -> Option<&'a UpvarLink> {
+        let id = syms.lookup(name)?;
         self.upvars.get(&id)
     }
 
     #[inline]
-    pub fn upvar_contains(&self, syms: &std::cell::RefCell<StringPages>, name: &str) -> bool {
-        syms.borrow()
-            .lookup(name)
+    pub fn upvar_contains(&self, syms: &SymStore, name: &str) -> bool {
+        syms.lookup(name)
             .is_some_and(|id| self.upvars.contains_key(&id))
     }
 }
@@ -1049,7 +1046,7 @@ pub struct Interp {
     pub cmd_lookup_in_name: Option<std::rc::Rc<str>>,
     /// Interpreter-owned zero-leak symbol arena (`perf_guard::StringArena`):
     /// single contiguous UTF-8 buffer addressed by 4-byte `SymId`, freed on `Drop`.
-    pub syms: std::rc::Rc<std::cell::RefCell<StringPages>>,
+    pub syms: SymStore,
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
     pub ns_root: perf_guard::SymId,
@@ -1502,7 +1499,7 @@ impl Interp {
         host_fs: Option<Box<dyn crate::host::HostFs>>,
     ) -> Self {
         let syms = shared.syms();
-        let root_ns_init = syms.borrow_mut().intern("::");
+        let root_ns_init = syms.intern("::");
         let _current_ns_init = root_ns_init;
         let mut interp = Interp {
             var_arena: vararena::VarArena::new(),
@@ -2381,34 +2378,33 @@ impl Interp {
     /// Intern a symbol into the interpreter's contiguous `StringArena` (4B `SymId`, freed on Drop).
     #[inline]
     pub fn sym_intern(&mut self, s: &str) -> perf_guard::SymId {
-        self.syms.borrow_mut().intern(s)
+        self.syms.intern(s)
     }
 
     #[inline]
     pub fn sym_intern_shared(&self, s: &str) -> perf_guard::SymId {
-        self.syms.borrow_mut().intern(s)
+        self.syms.intern(s)
     }
 
     /// Resolve a `SymId` to an owned UTF-8 string in O(1) (plus one allocation).
-    /// `RefCell` guard cannot outlive the method — callers receive owned data.
     #[inline]
     pub fn sym_str(&self, id: perf_guard::SymId) -> String {
-        self.syms.borrow().get(id).to_string()
+        self.syms.get_owned(id)
     }
 
     #[inline]
     pub fn sym_lookup(&self, s: &str) -> Option<perf_guard::SymId> {
-        self.syms.borrow().lookup(s)
+        self.syms.lookup(s)
     }
 
     #[inline]
     pub fn sym_eq(&self, id: perf_guard::SymId, s: &str) -> bool {
-        self.syms.borrow().get(id) == s
+        self.syms.eq(id, s)
     }
 
     #[inline]
     pub fn sym_starts_with(&self, id: perf_guard::SymId, prefix: &str) -> bool {
-        self.syms.borrow().get(id).starts_with(prefix)
+        self.syms.starts_with(id, prefix)
     }
 
     /// Pass the string for `id` alongside `&mut self` without heap allocation
@@ -2425,8 +2421,7 @@ impl Interp {
     ) -> R {
         let mut stack = [0u8; 64];
         let mut heap: Option<String> = None;
-        let len = {
-            let syms = self.syms.borrow();
+        let len = self.syms.with_pages(|syms| {
             let s = syms.get(id);
             if s.len() <= stack.len() {
                 stack[..s.len()].copy_from_slice(s.as_bytes());
@@ -2435,7 +2430,7 @@ impl Interp {
                 heap = Some(s.to_string());
                 heap.as_ref().map_or(0, String::len)
             }
-        };
+        });
         if let Some(s) = heap.as_deref() {
             f(self, s)
         } else {

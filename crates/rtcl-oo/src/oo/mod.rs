@@ -517,7 +517,7 @@ pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
 }
 
 pub(super) fn enter_namespace(interp: &mut Interp, ns_name: &str) -> perf_guard::SymId {
-    let new_ns = interp.syms.borrow_mut().intern(ns_name);
+    let new_ns = interp.sym_intern(ns_name);
     interp.replace_current_namespace(new_ns)
 }
 

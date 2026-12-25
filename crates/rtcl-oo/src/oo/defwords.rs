@@ -236,7 +236,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     let ns_name = require_defns_ns(interp, &canonical, is_class)?;
     enter_namespace(interp, &ns_name);
     let caller_id = {
-        let prev_name = interp.syms.borrow().get(prev).to_string();
+        let prev_name = interp.sym_str(prev);
         oo_intern_name(interp, &prev_name)
     };
     let prev_caller = {

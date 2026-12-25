@@ -218,7 +218,7 @@ fn exec_forward(
     typed: &str,
 ) -> Result<Value> {
     let ns_str = object_ns_of(interp, key).to_string();
-    let ns_id = interp.syms.borrow_mut().intern(&ns_str);
+    let ns_id = interp.sym_intern(&ns_str);
     interp.cmd_lookup_ns = Some(ns_id);
     let to_insert = prefix.len() + 1;
     let saved = interp.ens_rewrite.take();
@@ -695,16 +695,12 @@ fn append_private_specs(
         compiled.and_then(|c| c.locals().iter().position(|l| l == name).map(|i| i as u32))
     };
     for (pname, epoch) in private.into_iter().flat_map(|p| p.iter()) {
-        if names.contains(&pname.as_str())
-            || specs
-                .iter()
-                .any(|s| interp.syms.borrow().get(s.name) == pname)
-        {
+        if names.contains(&pname.as_str()) || specs.iter().any(|s| interp.sym_eq(s.name, pname)) {
             continue;
         }
         let suffix = format!("{epoch} : {pname}");
-        let target = interp.syms.borrow_mut().intern(&suffix);
-        let local = interp.syms.borrow_mut().intern(pname);
+        let target = interp.sym_intern_shared(&suffix);
+        let local = interp.sym_intern_shared(pname);
         specs.push(method_var_spec(local, Some(target), slot_of(pname), true));
     }
 }
@@ -727,7 +723,7 @@ fn method_var_specs(
         .iter()
         .filter(|v| !names.contains(&v.as_str()))
         .map(|v| {
-            let name_id = interp.syms.borrow_mut().intern(v);
+            let name_id = interp.sym_intern_shared(v);
             method_var_spec(name_id, None, slot_of(v), v.contains(':'))
         })
         .collect();
@@ -736,18 +732,18 @@ fn method_var_specs(
 }
 #[inline]
 fn make_prelink_entry(interp: &mut Interp, ns: &str, spec: &MethodVarSpec) -> PrelinkEntry {
-    let spec_name = interp.syms.borrow().get(spec.name).to_string();
+    let spec_name = interp.sym_str(spec.name);
     let (qualified, ns_part) = match spec.target {
         Some(suffix) => {
-            let suf = interp.syms.borrow().get(suffix).to_string();
+            let suf = interp.sym_str(suffix);
             let base = ns.strip_prefix("::").unwrap_or(ns);
             let q = if base.is_empty() {
                 suf
             } else {
                 format!("{base}::{suf}")
             };
-            let q_id = interp.syms.borrow_mut().intern(&q);
-            let ns_sym = interp.syms.borrow_mut().intern(ns);
+            let q_id = interp.sym_intern(&q);
+            let ns_sym = interp.sym_intern(ns);
             (q_id, ns_sym)
         }
         None => resolve_var_link(interp, ns, &spec_name),
@@ -904,16 +900,16 @@ fn active_private_suffix(interp: &mut Interp, name: &str) -> Option<String> {
 }
 #[inline]
 fn link_private_var(interp: &mut Interp, fi: usize, name: &str, objkey: &str) -> bool {
-    let name_sym = interp.syms.borrow_mut().intern(name);
+    let name_sym = interp.sym_intern(name);
     if let Some(UpvarLink::Global(g)) = interp.frames[fi].upvars.get(&name_sym).cloned() {
-        if interp.syms.borrow().get(g) == objkey {
+        if interp.sym_eq(g, objkey) {
             return true;
         }
     }
     let slot = interp.frames[fi]
         .slot_index_of(name, &interp.pages)
         .map(|i| i as u32);
-    let glink = UpvarLink::Global(interp.syms.borrow_mut().intern(objkey));
+    let glink = UpvarLink::Global(interp.sym_intern(objkey));
     interp.degrade_frame_link_sym(fi, name_sym, slot, &glink);
     if let Some(v) = interp
         .global_get(objkey)
@@ -991,7 +987,7 @@ pub(super) fn oo_variable_method(
                 continue;
             }
         } else if let Some(_) = frame_idx {
-            let ns_id = interp.syms.borrow_mut().intern(obj_ns);
+            let ns_id = interp.sym_intern(obj_ns);
             let prev = interp.replace_current_namespace(ns_id);
             let one = [Value::from_str("variable"), a.clone()];
             let r = interp.dispatch_values(&one);
@@ -999,7 +995,7 @@ pub(super) fn oo_variable_method(
             r?;
         } else {
             let alias_key = interp.canonical_global_in(&caller_ns, name);
-            let target_sym = interp.syms.borrow_mut().intern(objkey.as_str());
+            let target_sym = interp.sym_intern(objkey.as_str());
             interp.var_arena.root_mut().set_link(&alias_key, target_sym);
             interp.top_flush();
             interp.top_slots = None;
@@ -1586,7 +1582,7 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(
         }
     }
     let prev = interp.current_namespace;
-    let target_ns = interp.syms.borrow_mut().intern(&ns);
+    let target_ns = interp.sym_intern(&ns);
     interp.set_current_namespace(target_ns);
     let mut r = Ok(Value::empty());
     for a in &args[1..] {

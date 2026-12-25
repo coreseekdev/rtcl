@@ -32,30 +32,9 @@ pub(super) fn resolve_object_key_id(interp: &mut Interp, typed: &str) -> Option<
     // 快径避免每对象方法调用分配 namespace String：<=64B 名复制到栈缓冲，
     // 与 lookup_ns 同源（cmd_lookup_in 优先，否则 current_namespace）。
     let sym = lookup_ns_sym(interp);
-    let mut buf = [0u8; 64];
-    let len = {
-        let syms = interp.syms.borrow();
-        let s = syms.get(sym);
-        if s.len() <= buf.len() {
-            buf[..s.len()].copy_from_slice(s.as_bytes());
-            Some(s.len())
-        } else {
-            None
-        }
-    };
-    match len {
-        Some(n) => match core::str::from_utf8(&buf[..n]) {
-            Ok(ns) => resolve_object_key_id_in(interp, ns, typed),
-            Err(_) => {
-                let ns = interp.syms.borrow().get(sym).to_string();
-                resolve_object_key_id_in(interp, &ns, typed)
-            }
-        },
-        None => {
-            let ns = interp.syms.borrow().get(sym).to_string();
-            resolve_object_key_id_in(interp, &ns, typed)
-        }
-    }
+    interp.with_sym_str(sym, |interp, ns| {
+        resolve_object_key_id_in(interp, ns, typed)
+    })
 }
 
 #[inline]
@@ -75,7 +54,7 @@ pub(super) fn resolve_object_key_id_in(interp: &mut Interp, ns: &str, typed: &st
     }
     let same_ns = {
         let sym = lookup_ns_sym(interp);
-        interp.syms.borrow().get(sym) == ns
+        interp.sym_eq(sym, ns)
     };
     if same_ns {
         use rtcl_vm::interp::commands::namespace::{origin_of, resolve_command_common, CmdFacet};

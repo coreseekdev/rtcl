@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `7edd15fa`）
+## 6. 当前基线（2026-12-25，HEAD `ea321ef0`）
 
 ### 6.1 分支与工作树状态
 
@@ -283,6 +283,7 @@ Frame body:
 | `0817b5d7` | 补 `SymStore` 克隆共享/查询单测 |
 | `ab152bb0` | `specs/BYTECODE-SPEC-2026-12.md` §7 与 `specs/P2-INTERP-COMPONENTS.md` §4 记录统一页表/PageId/const_pool 页键/SymStore/帧栈状态与未完成项 |
 | `dad77d6e` | `CmdSites` 由 `Rc<Cell<Vec<(u32,CmdSite)>>>` 改为 typed Data 页（`PageId` 句柄），`lookup_cmd_site`/`backfill_cmd_site` 经 `typed_by_id`/`typed_mut_by_id` 读写；const pool 清除/驱逐/重编译时回收 site 页；补页化断言；rtcl-vm 992/0、rtcl-oo 28/0 |
+| `ea321ef0` | `shadow_fold_cache` 由 `Cell<Vec<...>>` 迁入 `Interp.pages` typed Data 页（`CompileCache.shadow_fold_page: Option<PageId>`）；`shadowed_tier1_folds*` 改 `&mut self`，eval/stdlib_aot 调用链同步；`clear_compile_caches` 清空页缓存；rtcl-vm 992/0、rtcl-oo 28/0 |
 
 ### 6.3 当前测试/审计基线
 
@@ -295,7 +296,7 @@ Frame body:
 ### 6.4 已知当前实现缺口/技术债
 
 1. `PageTable` 已有统一页头/页类型/epoch/typed data 页，但 `code_pages` 字段名仍保留；新增显式 retire payload 释放（`release_retired`/`reclaim_retired`，页号不复用），尚无页号复用/代际回收；`CodeAddr` 的跨页 offset 仍只支持 0（Wasm 入口/多入口未接）。
-2. `const_pool` 页装 proc/lambda/OO 方法已改 `CodeAddr` 页键，`CmdSites` 已迁 typed Data 页（`PageId`）；eval/boot/module 非页装单元仍走指针池过渡；`shadow_fold_cache`/compile caches 仍以 `Cell`/指针地址存储；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
+2. `const_pool` 页装 proc/lambda/OO 方法已改 `CodeAddr` 页键，`CmdSites` 已迁 typed Data 页（`PageId`）；eval/boot/module 非页装单元仍走指针池过渡；`shadow_fold_cache` 已迁 typed Data 页；compile caches 其余仍以 `Cell`/指针地址存储；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
 3. `OoState` 类型已删除，OO 句柄经模块根页；余项：缓存键仍为 `MethodDefId`/HashMap 句柄，模块根页清理仅对 OO 接入，OO 内部服务/虚拟命令仍依赖 Rust 回调。
 4. `StringPages` 仍内嵌独立 `PageTable`（OO interner 与 `Interp.syms` 各一组页，页面嵌套在 typed 页中），尚未共享同一 VM 顶层页表；`host_string`/Value 字符串/外部资源尚未资源页化。
 5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具压/弹帧、尾调用、展开、快照原语与单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。

@@ -66,7 +66,7 @@ pub(super) fn resolve_object_key(interp: &Interp, typed: &str) -> Option<String>
 fn object_id(interp: &Interp, key: &str) -> Option<u32> {
     oo!(interp)
         .lookup_name(key)
-        .filter(|id| oo!(interp).objects.contains_key(id))
+        .filter(|id| oo_obj_contains_id(interp, *id))
 }
 
 pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -> Option<u32> {
@@ -163,8 +163,7 @@ pub(super) fn lin_rec(
     if let Some(cached) = cache.get(class) {
         return cached.clone();
     }
-    let parents = oo!(interp)
-        .class_of(class)
+    let parents = oo_class_of(interp, class)
         .map(|cls| cls.superclasses.clone())
         .unwrap_or_default();
     let mut lists: Vec<Vec<String>> = parents
@@ -193,7 +192,7 @@ fn walk_class_tree(
         f(class, None);
         return;
     }
-    if let Some(c) = oo!(interp).class_of(class) {
+    if let Some(c) = oo_class_of(interp, class) {
         for m in &c.mixins {
             walk_class_tree(interp, m, depth + 1, f);
         }
@@ -230,7 +229,7 @@ pub(super) fn collect_filter_names(
 pub(super) fn forced_export_names(interp: &Interp, key: &str) -> HashSet<String> {
     let mut forced: HashSet<String> = HashSet::default();
     let st = oo!(interp);
-    if let Some(o) = st.obj_get(key) {
+    if let Some(o) = oo_obj_get(interp, key) {
         forced.extend(o.exported_extra().iter().cloned());
         let mut chains: Vec<Vec<String>> = Vec::new();
         for m in o.mixins() {
@@ -239,7 +238,7 @@ pub(super) fn forced_export_names(interp: &Interp, key: &str) -> HashSet<String>
         chains.push(linearize(interp, st.name_of(o.class)));
         for chain in chains {
             for c in chain {
-                if let Some(cl) = st.class_of(&c) {
+                if let Some(cl) = oo_class_of(interp, &c) {
                     forced.extend(cl.exported_extra.iter().cloned());
                 }
             }
@@ -258,7 +257,7 @@ pub(super) fn push_class_entry(
     out: &mut Vec<ChainEntry>,
 ) {
     let st = oo!(interp);
-    let Some(cls) = st.class_of(class) else {
+    let Some(cls) = oo_class_of(interp, class) else {
         return;
     };
     if !include_private && (cls.hidden.iter().any(|h| h == method) || hidden.contains(method)) {
@@ -283,7 +282,7 @@ pub(super) fn push_class_entry(
     }
     let private_vars = make_private_map(
         &cls.private_variables,
-        oo!(interp).objects.get(&cid).map_or(0, |o| o.epoch),
+        oo_obj_get_by_id(interp, cid).map_or(0, |o| o.epoch),
     );
     out.push(class_entry(
         cid,
@@ -331,15 +330,13 @@ fn prepend_private_entry(
     out: &mut Vec<ChainEntry>,
 ) -> bool {
     let entry = match owner {
-        Owner::Object => oo!(interp).obj_get(key).and_then(|o| {
+        Owner::Object => oo_obj_get(interp, key).and_then(|o| {
             let def = private_def(o.methods(), method)?;
             Some((def, o.variables_opt().cloned()))
         }),
-        Owner::Class(cid) => oo!(interp)
-            .class_of(oo!(interp).name_of(cid))
-            .and_then(|c| {
-                private_def(&c.methods, method).map(|def| (def, Some(Rc::clone(&c.variables))))
-            }),
+        Owner::Class(cid) => oo_class_of(interp, oo!(interp).name_of(cid)).and_then(|c| {
+            private_def(&c.methods, method).map(|def| (def, Some(Rc::clone(&c.variables))))
+        }),
     };
     let Some((def, vars)) = entry else {
         return false;
@@ -377,7 +374,7 @@ pub(super) fn build_chain(
     let mut hidden: HashSet<String> = HashSet::default();
     let forced = forced_export_names(interp, key);
     let st = oo!(interp);
-    let Some(obj) = st.obj_get(key) else {
+    let Some(obj) = oo_obj_get(interp, key) else {
         return out;
     };
     let walk_class = |class: &str, hidden: &mut HashSet<String>, out: &mut Vec<ChainEntry>| {
@@ -438,7 +435,7 @@ fn full_walk_class(
     out: &mut Vec<(String, ChainEntry)>,
 ) {
     let st = oo!(interp);
-    let Some(cls) = st.class_of(class) else {
+    let Some(cls) = oo_class_of(interp, class) else {
         return;
     };
     cls.hidden.iter().for_each(|h| {
@@ -465,7 +462,7 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
     let mut out: Vec<(String, ChainEntry)> = Vec::new();
     let mut hidden: HashSet<String> = HashSet::default();
     let st = oo!(interp);
-    let Some(obj) = st.obj_get(key) else {
+    let Some(obj) = oo_obj_get(interp, key) else {
         return out;
     };
     for m in obj.mixins() {
@@ -485,8 +482,7 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
         }
     }
     for c in linearize(interp, oo!(interp).name_of(obj.class)) {
-        let mixins = oo!(interp)
-            .class_of(&c)
+        let mixins = oo_class_of(interp, &c)
             .map(|x| x.mixins.clone())
             .unwrap_or_default();
         for mx in &mixins {
@@ -507,14 +503,14 @@ pub(super) fn owner_private_variables(
     let st = oo!(interp);
     let (list, epoch) = match owner {
         Owner::Object => {
-            let o = st.obj_get(key)?;
+            let o = oo_obj_get(interp, key)?;
             (o.private_variables(), o.epoch)
         }
         Owner::Class(cid) => {
-            let cls = st.class_of(st.name_of(*cid))?;
+            let cls = oo_class_of(interp, st.name_of(*cid))?;
             (
                 &cls.private_variables[..],
-                st.objects.get(cid).map_or(0, |o| o.epoch),
+                oo_obj_get_by_id(interp, *cid).map_or(0, |o| o.epoch),
             )
         }
     };
@@ -524,12 +520,10 @@ pub(super) fn owner_private_variables(
 #[inline]
 pub(super) fn owner_variables(interp: &Interp, owner: &Owner, key: &str) -> Option<Rc<[String]>> {
     match owner {
-        Owner::Object => oo!(interp)
-            .obj_get(key)
-            .and_then(|o| o.variables_opt().cloned()),
-        Owner::Class(cid) => oo!(interp)
-            .class_of(oo!(interp).name_of(*cid))
-            .map(|c| Rc::clone(&c.variables)),
+        Owner::Object => oo_obj_get(interp, key).and_then(|o| o.variables_opt().cloned()),
+        Owner::Class(cid) => {
+            oo_class_of(interp, oo!(interp).name_of(*cid)).map(|c| Rc::clone(&c.variables))
+        }
     }
 }
 
@@ -608,9 +602,7 @@ pub(super) fn unknown_method_error(
     include_private: bool,
     ctx: Option<Owner>,
 ) -> Error {
-    let hidden = oo!(interp)
-        .obj_get(key)
-        .map_or_else(Vec::new, |o| o.hidden().to_vec());
+    let hidden = oo_obj_get(interp, key).map_or_else(Vec::new, |o| o.hidden().to_vec());
     let forced = forced_export_names(interp, key);
     let walk = full_walk(interp, key);
     let mut names: Vec<String> = walk

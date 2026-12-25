@@ -55,7 +55,7 @@ fn sweep_owned_commands(interp: &mut Interp, key: &str, myclass: bool) {
 }
 #[inline]
 pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
-    let was_class = oo!(interp).is_class(key);
+    let was_class = oo_is_class(interp, key);
     interp.invalidate(InvalidationReason::Tier1LeafRenamed { key });
     interp.invalidate(InvalidationReason::TableMutated);
     let kid = oo!(interp).lookup_name(key);
@@ -101,7 +101,7 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
             }
         }
     }
-    let removed = oo_mut!(interp).obj_remove(key);
+    let removed = oo_obj_remove(interp, key);
     if let Some(object) = removed {
         drop_object_proc_memos(interp, &object);
     }
@@ -167,7 +167,8 @@ pub(super) fn create_class_delegate(
     let del_ns_id = next_ns(interp);
     let del_epoch = oo!(interp).cur_obj_id(interp);
     let oo_class_id = oo_mut!(interp).intern_name("::oo::class");
-    oo_mut!(interp).objects.insert(
+    oo_obj_insert_by_id(
+        interp,
         del_key_id,
         OoObject::new_class(
             del_ns_id,
@@ -182,7 +183,7 @@ pub(super) fn create_class_delegate(
     with_oo_name(interp, del_ns_id, |interp, del_ns| {
         attach_object(interp, &del_key_owned, del_ns, false)
     });
-    if let Some(o) = oo_mut!(interp).obj_get_mut(class_key) {
+    if let Some(o) = oo_obj_get_mut(interp, class_key) {
         if let Some(cp) = o.as_class_mut() {
             cp.delegate = Some(del_key_id);
         }
@@ -194,7 +195,7 @@ pub(super) fn create_class_delegate(
 pub(super) fn install_delegate_mixin(interp: &mut Interp, class_key: &str) {
     let del_key = class_delegate_key(interp, class_key);
     if let Some(del_key) = del_key {
-        if let Some(o) = oo_mut!(interp).obj_get_mut(class_key) {
+        if let Some(o) = oo_obj_get_mut(interp, class_key) {
             let mixins = &mut o.extra_mut().mixins;
             if !mixins.iter().any(|m| m == &del_key) {
                 mixins.push(del_key);
@@ -207,8 +208,7 @@ pub(super) fn mixin_class_delegates(interp: &mut Interp, class_key: &str) {
     let Some(del_id) = class_delegate(interp, class_key) else {
         return;
     };
-    let supers_snapshot: Vec<String> = oo!(interp)
-        .class_of(class_key)
+    let supers_snapshot: Vec<String> = oo_class_of(interp, class_key)
         .map(|c| c.superclasses.clone())
         .unwrap_or_default();
     let super_delegates: Vec<String> = supers_snapshot
@@ -216,11 +216,7 @@ pub(super) fn mixin_class_delegates(interp: &mut Interp, class_key: &str) {
         .filter_map(|s| class_delegate(interp, s))
         .map(|id| oo!(interp).name_of(id).to_string())
         .collect();
-    if let Some(del_cls) = oo_mut!(interp)
-        .objects
-        .get_mut(&del_id)
-        .and_then(|o| o.as_class_mut())
-    {
+    if let Some(del_cls) = oo_obj_get_mut_by_id(interp, del_id).and_then(|o| o.as_class_mut()) {
         for sd in super_delegates {
             if !del_cls.superclasses.contains(&sd) {
                 del_cls.superclasses.push(sd);
@@ -264,7 +260,7 @@ pub(super) fn oo_class_builtin_ctor(
     }
     let ns_str = object_ns_of(interp, key).to_string();
     let del_key = format!("{ns_str}:: oo ::delegate");
-    if !oo!(interp).obj_contains(&del_key) {
+    if !oo_obj_contains(interp, &del_key) {
         create_class_delegate(interp, key, &ns_str);
         bump_mutation_stamp(interp);
     }
@@ -476,7 +472,7 @@ fn oo_create_inner(
         class_key == "::oo::class" || class_hierarchy_contains(interp, class_key, "::oo::class");
     let (abs_cls, single_cls) = {
         let st = oo!(interp);
-        match st.class_of(class_key) {
+        match oo_class_of(interp, class_key) {
             Some(c) => (c.abstract_class, c.singleton_class),
             None => (false, false),
         }
@@ -511,7 +507,7 @@ fn oo_create_inner(
     let epoch = oo!(interp).cur_obj_id(interp);
     let class_id = oo_mut!(interp).intern_name(class_key);
     let obj = create_object_for(interp, class_key, ns_id, epoch, class_id, is_meta);
-    oo_mut!(interp).obj_insert(canonical.as_str(), obj);
+    oo_obj_insert(interp, canonical.as_str(), obj);
     with_oo_name(interp, ns_id, |interp, ns| {
         attach_object(interp, &canonical, ns, true)
     });
@@ -568,7 +564,7 @@ pub(super) fn oo_new(
     if class_key == "::oo::class" {
         oo_bail!(msg "unknown method \"new\": must be create or destroy".to_string());
     }
-    let (is_singleton, existing) = match oo!(interp).class_of(class_key) {
+    let (is_singleton, existing) = match oo_class_of(interp, class_key) {
         Some(c) if c.abstract_class => {
             oo_bail!(msg "unknown method \"new\": must be destroy".to_string());
         }
@@ -576,7 +572,7 @@ pub(super) fn oo_new(
         None => (false, None),
     };
     if let Some(inst) = existing {
-        if oo!(interp).obj_contains(&inst) {
+        if oo_obj_contains(interp, &inst) {
             return Ok(Value::from_str(&inst));
         }
     }
@@ -601,7 +597,7 @@ pub(super) fn oo_new(
         } else {
             OoObject::new(ns_id, epoch, class_id)
         };
-        oo_mut!(interp).objects.insert(ns_id, obj);
+        oo_obj_insert_by_id(interp, ns_id, obj);
         if let Some(oo_ns_id) = oo!(interp).lookup_name("::oo") {
             oo!(interp).caches.evict_oo_ns_keys(oo_ns_id);
         }
@@ -625,10 +621,10 @@ pub(super) fn oo_new(
             )?;
         }
         if is_singleton {
-            if let Some(c) = oo_mut!(interp).class_of_mut(class_key) {
+            if let Some(c) = oo_class_of_mut(interp, class_key) {
                 c.singleton_instance = Some(ns.to_string());
             }
-            if let Some(o) = oo_mut!(interp).objects.get_mut(&ns_id) {
+            if let Some(o) = oo_obj_get_mut_by_id(interp, ns_id) {
                 let mixins = &mut o.extra_mut().mixins;
                 if !mixins.iter().any(|m| m == "::oo::SingletonInstance") {
                     mixins.insert(0, "::oo::SingletonInstance".to_string());
@@ -699,7 +695,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
     let mut out = Vec::new();
     for c in linearize(interp, class_key) {
         let mut has_own_ctor = false;
-        if let Some(cls) = oo!(interp).class_of(&c) {
+        if let Some(cls) = oo_class_of(interp, &c) {
             if let Some(def) = &cls.constructor {
                 has_own_ctor = true;
                 let owner = Owner::Class(oo!(interp).lookup_name(&c).expect("class interned"));
@@ -741,17 +737,17 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
 pub(super) fn bump_mutation_stamp(interp: &mut Interp) {
     let next = scalar_u64(interp, "mutation_ctr") + 1;
     scalar_u64_set(interp, "mutation_ctr", next);
-    let any_cf = oo!(interp)
-        .objects
-        .values()
-        .any(|o| o.as_class().is_some_and(|c| !c.filters.is_empty()));
+    let any_cf = oo_object_map(interp).is_some_and(|map| {
+        map.values()
+            .any(|o| o.as_class().is_some_and(|c| !c.filters.is_empty()))
+    });
     scalar_flag_set(interp, "has_any_class_filter", any_cf);
 }
 #[inline]
 pub(super) fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {
     let mut out = Vec::new();
     for c in linearize(interp, class_key) {
-        if let Some(cls) = oo!(interp).class_of(&c) {
+        if let Some(cls) = oo_class_of(interp, &c) {
             if let Some(def) = &cls.destructor {
                 let owner = Owner::Class(oo!(interp).lookup_name(&c).expect("class interned"));
                 out.push(ChainEntry::new(
@@ -767,14 +763,14 @@ pub(super) fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {
 }
 #[inline]
 pub(super) fn class_hierarchy_contains(interp: &Interp, class_key: &str, target: &str) -> bool {
-    if !oo!(interp).is_class(class_key) {
+    if !oo_is_class(interp, class_key) {
         return false;
     }
     for c in linearize(interp, class_key) {
         if c == target {
             return true;
         }
-        if let Some(cls) = oo!(interp).class_of(&c) {
+        if let Some(cls) = oo_class_of(interp, &c) {
             for m in &cls.mixins {
                 if m == target || linearize(interp, m).iter().any(|x| x == target) {
                     return true;
@@ -787,7 +783,7 @@ pub(super) fn class_hierarchy_contains(interp: &Interp, class_key: &str, target:
 #[inline]
 pub(super) fn object_is_instance_of(interp: &Interp, key: &str, class_key: &str) -> bool {
     let st = oo!(interp);
-    let Some(obj) = st.obj_get(key) else {
+    let Some(obj) = oo_obj_get(interp, key) else {
         return false;
     };
     if class_hierarchy_contains(interp, st.name_of(obj.class), class_key) {
@@ -822,9 +818,7 @@ fn collect_victims(
 ) -> Vec<String> {
     creation_order_get(interp)
         .into_iter()
-        .filter(|k| {
-            k.as_str() != key && oo!(interp).obj_get(k).is_some_and(|o| pred(o, k.as_str()))
-        })
+        .filter(|k| k.as_str() != key && oo_obj_get(interp, k).is_some_and(|o| pred(o, k.as_str())))
         .collect()
 }
 #[inline]
@@ -834,7 +828,7 @@ fn destroy_object_mode(
     keep_ns: bool,
     mode: DestroyMode,
 ) -> Result<Value> {
-    if !oo!(interp).obj_contains(key) {
+    if !oo_obj_contains(interp, key) {
         return Ok(Value::empty());
     }
     if !flag_insert(interp, key, "destroying") {
@@ -877,7 +871,7 @@ fn destroy_nested_objects(interp: &mut Interp, key: &str) -> Result<()> {
     let prefix = format!("{ns_str}::");
     let victims: Vec<String> = creation_order_get(interp)
         .into_iter()
-        .filter(|k| k.starts_with(&prefix) && oo!(interp).obj_contains(k))
+        .filter(|k| k.starts_with(&prefix) && oo_obj_contains(interp, k))
         .collect();
     for v in victims {
         destroy_object_implicit(interp, &v, false)?;
@@ -891,8 +885,7 @@ pub(super) fn destroy_object_inner(
     keep_ns: bool,
     mode: DestroyMode,
 ) -> Result<Value> {
-    let Some((is_class, class_key, delegate_key)) = oo!(interp)
-        .obj_get(key)
+    let Some((is_class, class_key, delegate_key)) = oo_obj_get(interp, key)
         .map(|o| (o.is_class(), o.class, o.as_class().and_then(|c| c.delegate)))
     else {
         return Ok(Value::empty());
@@ -1000,7 +993,7 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     define_stack_rename(interp, &oo_old, &oo_new);
     bump_mutation_stamp(interp);
     oo_mut!(interp).caches.clear_all();
-    let removed_obj = oo_mut!(interp).obj_remove(oo_old.as_str());
+    let removed_obj = oo_obj_remove(interp, oo_old.as_str());
     if let Some(object) = &removed_obj {
         drop_object_proc_memos(interp, object);
     }
@@ -1016,18 +1009,20 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
         } else {
             ns_owner_set(interp, &ns_str, oo_new.as_str());
         }
-        oo_mut!(interp).obj_insert(oo_new.as_str(), o);
-        for ent in oo_mut!(interp).objects.values_mut() {
-            if is_class && ent.class == old_id {
-                ent.class = new_id;
-            }
-            if let Some(ex) = ent.extra.as_deref_mut() {
-                replace_refs(&mut ex.mixins, &oo_old, &oo_new);
-            }
-            if is_class {
-                if let Some(cl) = ent.as_class_mut() {
-                    replace_refs(&mut cl.superclasses, &oo_old, &oo_new);
-                    replace_refs(&mut cl.mixins, &oo_old, &oo_new);
+        oo_obj_insert(interp, oo_new.as_str(), o);
+        if let Some(map) = oo_object_map_mut(interp) {
+            for ent in map.values_mut() {
+                if is_class && ent.class == old_id {
+                    ent.class = new_id;
+                }
+                if let Some(ex) = ent.extra.as_deref_mut() {
+                    replace_refs(&mut ex.mixins, &oo_old, &oo_new);
+                }
+                if is_class {
+                    if let Some(cl) = ent.as_class_mut() {
+                        replace_refs(&mut cl.superclasses, &oo_old, &oo_new);
+                        replace_refs(&mut cl.mixins, &oo_old, &oo_new);
+                    }
                 }
             }
         }
@@ -1178,7 +1173,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
     }
     let src_typed = args[1].as_str();
     let src_id = match resolve_object_key_id(interp, src_typed) {
-        Some(id) if oo!(interp).objects.contains_key(&id) => id,
+        Some(id) if oo_obj_contains_id(interp, id) => id,
         _ => return Err(does_not_refer!(interp, true, src_typed)),
     };
     let (target_typed, full, ns_override) = if args.len() == 4 {
@@ -1204,9 +1199,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         oo_bail!(interp; ec::TCL_OO_OVERWRITE_OBJECT; format!("can't create object \"{target_typed}\": command already exists with that name"));
     }
     let (source, ns, is_class_src, src_del_key, src_del_part) = {
-        let o = oo!(interp)
-            .objects
-            .get(&src_id)
+        let o = oo_obj_get_by_id(interp, src_id)
             .expect("oo::copy source exists")
             .clone();
         let del_key = o
@@ -1215,7 +1208,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
             .map(|id| oo!(interp).name_of(id).to_string());
         let del_part = del_key
             .as_deref()
-            .and_then(|dk| oo!(interp).class_of(dk).cloned());
+            .and_then(|dk| oo_class_of(interp, dk).cloned());
         let ns = oo!(interp).name_of(o.ns).to_string();
         let ic = o.is_class();
         (o, ns, ic, del_key, del_part)
@@ -1233,16 +1226,14 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
             ex.mixins.retain(|m| m != &old_dk);
         }
     }
-    oo_mut!(interp).obj_insert(full.as_str(), copy);
+    oo_obj_insert(interp, full.as_str(), copy);
     attach_object(interp, &full, &new_ns, true);
     if is_class_src {
         let (new_dk_id, _) = create_class_delegate(interp, &full, &new_ns);
         if let Some(mut dp) = src_del_part {
             dp.delegate = None;
-            if let Some(new_dcls) = oo_mut!(interp)
-                .objects
-                .get_mut(&new_dk_id)
-                .and_then(|o| o.as_class_mut())
+            if let Some(new_dcls) =
+                oo_obj_get_mut_by_id(interp, new_dk_id).and_then(|o| o.as_class_mut())
             {
                 *new_dcls = dp;
             }

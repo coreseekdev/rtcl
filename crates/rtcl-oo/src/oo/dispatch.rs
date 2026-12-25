@@ -1012,7 +1012,7 @@ pub(super) fn oo_variable_method(
     Ok(Value::empty())
 }
 pub(super) fn object_ns_of(interp: &Interp, key: &str) -> String {
-    oo!(interp).obj_get(key).map_or_else(
+    oo_obj_get(interp, key).map_or_else(
         || "::".to_string(),
         |o| oo!(interp).name_of(o.ns).to_string(),
     )
@@ -1021,7 +1021,7 @@ pub(super) fn object_ns_of(interp: &Interp, key: &str) -> String {
 #[inline]
 pub(super) fn object_ns_id_of(interp: &Interp, key: &str) -> u32 {
     let root = oo_root_ns_id(interp);
-    oo!(interp).obj_get(key).map_or(root, |o| o.ns)
+    oo_obj_get(interp, key).map_or(root, |o| o.ns)
 }
 #[inline]
 pub(super) fn cache_entry_live(
@@ -1126,9 +1126,7 @@ fn dispatch_chain(
     if was_fh || matches!(method, "create" | "new" | "destructor" | "constructor") {
         return chain0;
     }
-    let any_obj_filters = oo!(interp)
-        .obj_get(key)
-        .is_some_and(|o| !o.filters().is_empty());
+    let any_obj_filters = oo_obj_get(interp, key).is_some_and(|o| !o.filters().is_empty());
     let fdecl = if any_obj_filters || scalar_flag(interp, "has_any_class_filter") {
         super::info::filter_declarers(interp, key, false)
     } else {
@@ -1302,8 +1300,7 @@ pub(super) fn chain_for(
     include_private: bool,
     ctx: Option<super::Owner>,
 ) -> (Rc<[ChainEntry]>, u32) {
-    let plain_class: Option<u32> = oo!(interp)
-        .obj_get(key)
+    let plain_class: Option<u32> = oo_obj_get(interp, key)
         .filter(|o| o.is_plain_dispatch())
         .map(|o| o.class);
     let kind = chain_kind(plain_class.is_some(), include_private);
@@ -1415,7 +1412,7 @@ pub(super) fn find_class_props(
     if depth > 64 {
         return;
     }
-    let Some(cl) = oo!(interp).class_of(class).cloned() else {
+    let Some(cl) = oo_class_of(interp, class).cloned() else {
         return;
     };
     for n in cl.properties.side(writable) {
@@ -1431,7 +1428,7 @@ pub(super) fn find_class_props(
 #[inline]
 pub(super) fn all_object_props(interp: &Interp, key: &str, writable: bool) -> Vec<String> {
     let mut acc: Vec<String> = Vec::new();
-    if let Some(o) = oo!(interp).obj_get(key) {
+    if let Some(o) = oo_obj_get(interp, key) {
         if let Some(ps) = o.properties() {
             for n in ps.side(writable) {
                 push_unique(&mut acc, n);
@@ -1583,8 +1580,7 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(
         .last()
         .and_then(|a| a.chain.get(a.index).map(|e| e.owner));
     let ns = match owner {
-        Some(Owner::Class(cid)) => oo!(interp)
-            .obj_get(oo!(interp).name_of(cid))
+        Some(Owner::Class(cid)) => oo_obj_get(interp, oo!(interp).name_of(cid))
             .map(|x| oo!(interp).name_of(x.ns).to_string()),
         _ => None,
     };
@@ -1619,7 +1615,7 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(
 pub(crate) fn active_obj_ns(interp: &Interp) -> Option<String> {
     let st = oo!(interp);
     let a = active_stack(interp).last()?;
-    let o = st.obj_get(st.name_of(a.obj))?;
+    let o = oo_obj_get(interp, st.name_of(a.obj))?;
     Some(st.name_of(o.ns).to_string())
 }
 #[inline]
@@ -1809,8 +1805,7 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
     if args.len() < 2 {
         oo_bail!(wrong typed; 2; args.len(); "methodName ?arg ...?");
     }
-    let class_id = oo!(interp)
-        .obj_get(owner.as_str())
+    let class_id = oo_obj_get(interp, owner.as_str())
         .map(|o| o.class)
         .ok_or_else(|| Error::invalid_command(typed))?;
     let method = args[1].as_str();
@@ -1921,7 +1916,7 @@ fn self_filter_value(
     let e = filtering_entry(act)?;
     let (dname, dtype) = match e
         .filter_declarer
-        .filter(|id| oo!(interp).obj_get(oo!(interp).name_of(*id)).is_some())
+        .filter(|id| oo_obj_get(interp, oo!(interp).name_of(*id)).is_some())
     {
         Some(id) => (oo!(interp).name_of(id).to_string(), "class"),
         None => (obj_name.to_string(), "object"),
@@ -1983,8 +1978,7 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
 
 #[inline]
 pub(super) fn object_class_of(interp: &Interp, key: &str) -> String {
-    oo!(interp)
-        .obj_get(key)
+    oo_obj_get(interp, key)
         .map(|o| oo!(interp).name_of(o.class).to_string())
         .unwrap_or_default()
 }
@@ -2071,11 +2065,7 @@ pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -
     let Some(target_id) = resolve_object_key_id(interp, typed) else {
         return Err(does_not_refer!(interp, true, typed));
     };
-    if !oo!(interp)
-        .objects
-        .get(&target_id)
-        .is_some_and(|o| o.is_class())
-    {
+    if !oo_obj_get_by_id(interp, target_id).is_some_and(|o| o.is_class()) {
         oo_bail!(interp; &ec::lookup_class(&tcl_quote(typed)); format!("\"{typed}\" is not a class"));
     }
     let start = act.index + 1;

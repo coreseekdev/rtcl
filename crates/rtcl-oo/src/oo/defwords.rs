@@ -18,9 +18,8 @@ fn require_defns_ns(interp: &mut Interp, target_key: &str, for_class: bool) -> R
 }
 #[inline]
 fn with_class_mut(interp: &mut Interp, target: &DefineTarget, f: impl FnOnce(&mut ClassPart)) {
-    let mut st = oo_mut!(interp);
     if let DefineTarget::Class(name) = target {
-        if let Some(c) = st.class_of_mut(name) {
+        if let Some(c) = oo_class_of_mut(interp, name) {
             f(c);
         }
     }
@@ -57,7 +56,7 @@ pub(super) fn run_define_script(
     let name = def_target_name(&target);
     let for_class = matches!(target, DefineTarget::Class(_));
     let ns_name = require_defns_ns(interp, &name, for_class)?;
-    let ns_id = oo!(interp).obj_get(&name).map(|o| o.ns);
+    let ns_id = oo_obj_get(interp, &name).map(|o| o.ns);
     define_stack_push(interp, target);
     define_deleted_push(interp);
     let define_body_depth = interp.frames.len();
@@ -124,7 +123,7 @@ fn current_key_of_ns(interp: &Interp, ns_id: u32) -> Option<String> {
     if let Some(owner) = ns_owner(interp, &ns) {
         return Some(owner);
     }
-    oo!(interp).objects.contains_key(&ns_id).then(|| ns)
+    oo_obj_contains_id(interp, ns_id).then(|| ns)
 }
 
 #[inline]
@@ -149,7 +148,7 @@ fn defns_push_late(chain: &mut Vec<String>, k: String) {
 }
 #[inline]
 fn defns_collect(interp: &Interp, cls_key: &str, chain: &mut Vec<String>) {
-    let Some(c) = oo!(interp).class_of(cls_key).cloned() else {
+    let Some(c) = oo_class_of(interp, cls_key).cloned() else {
         return;
     };
     for m in &c.mixins {
@@ -167,19 +166,18 @@ pub(super) fn resolve_defns_ns(
     for_class: bool,
 ) -> Option<String> {
     let mut chain: Vec<String> = Vec::new();
-    let mixins: Vec<String> = oo!(interp)
-        .obj_get(target_key)
+    let mixins: Vec<String> = oo_obj_get(interp, target_key)
         .map(|o| o.mixins().to_vec())
         .unwrap_or_default();
     for m in &mixins {
         defns_collect(interp, m, &mut chain);
     }
-    if let Some(o) = oo!(interp).obj_get(target_key) {
+    if let Some(o) = oo_obj_get(interp, target_key) {
         let cls = oo!(interp).name_of(o.class).to_string();
         defns_collect(interp, &cls, &mut chain);
     }
     for cls in &chain {
-        let defns = oo!(interp).class_of(cls).and_then(|c| {
+        let defns = oo_class_of(interp, cls).and_then(|c| {
             if for_class {
                 c.defns_class.clone()
             } else {
@@ -213,7 +211,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     }
     let typed = args[1].as_str().to_string();
     let canonical = match resolve_object_key(interp, &typed) {
-        Some(k) if !is_class || oo!(interp).is_class(&k) => k,
+        Some(k) if !is_class || oo_is_class(interp, &k) => k,
         Some(_) => return Err(does_not_refer!(interp, false, &typed)),
         None => return Err(does_not_refer!(interp, true, &typed)),
     };
@@ -335,7 +333,7 @@ pub(super) extern "Rust" fn cmd_oo_define_word(
     if class_side {
         let misuse = match define_stack_last(interp) {
             Some(DefineTarget::Object(_)) => true,
-            Some(DefineTarget::Class(c)) => !oo!(interp).is_class(c.as_str()),
+            Some(DefineTarget::Class(c)) => !oo_is_class(interp, c.as_str()),
             None => false,
         };
         if misuse {
@@ -355,7 +353,7 @@ pub(super) fn resolve_object_key_in_outer_context(interp: &Interp, typed: &str) 
 
 #[inline]
 pub(super) fn resolve_class_in_outer_context(interp: &Interp, typed: &str) -> Option<String> {
-    resolve_object_key_in_outer_context(interp, typed).filter(|k| oo!(interp).is_class(k))
+    resolve_object_key_in_outer_context(interp, typed).filter(|k| oo_is_class(interp, k))
 }
 
 enum TargetMut<'a> {
@@ -402,10 +400,11 @@ fn with_target_mut<R>(
     target: &DefineTarget,
     f: impl FnOnce(&mut TargetMut) -> R,
 ) -> Option<R> {
-    let mut st = oo_mut!(interp);
     let mut part = match target {
-        DefineTarget::Class(c) => TargetMut::Class(st.class_of_mut(c)?),
-        DefineTarget::Object(o) => TargetMut::Object(st.obj_get_mut(o.as_str())?.extra_mut()),
+        DefineTarget::Class(c) => TargetMut::Class(oo_class_of_mut(interp, c)?),
+        DefineTarget::Object(o) => {
+            TargetMut::Object(oo_obj_get_mut(interp, o.as_str())?.extra_mut())
+        }
     };
     Some(f(&mut part))
 }
@@ -421,8 +420,8 @@ pub(super) fn slot_read_storage(
     word: &str,
 ) -> Result<Value> {
     let st = oo!(interp);
-    let cls = |c: &str| st.class_of(c);
-    let obj = |o: &str| st.obj_get(o);
+    let cls = |c: &str| oo_class_of(interp, c);
+    let obj = |o: &str| oo_obj_get(interp, o);
     let private = scalar_flag(interp, "define_private");
     let items: Vec<String> = match (word, target) {
         ("filter", DefineTarget::Class(c)) => cls(c).map(|cl| cl.filters.clone()),
@@ -486,7 +485,7 @@ fn canon_class_items(interp: &mut Interp, items: &[String], word: &str) -> Resul
         let Some(key) = resolve_object_key_in_outer_context(interp, typed) else {
             return Err(does_not_refer!(interp, true, typed));
         };
-        if !oo!(interp).is_class(&key) {
+        if !oo_is_class(interp, &key) {
             set_error_code(interp, &ec::lookup_class(typed));
             return Err(Error::Msg(bad.to_string()));
         }
@@ -504,7 +503,7 @@ fn mixin_cycle_to_self(interp: &Interp, cname: &str, canon: &[String]) -> bool {
         }
         let mut next = Vec::new();
         for c in &frontier {
-            if let Some(cls) = oo!(interp).class_of(c) {
+            if let Some(cls) = oo_class_of(interp, c) {
                 for m in cls.mixins.iter().chain(&cls.superclasses) {
                     if !seen.contains(m) {
                         seen.push(m.clone());
@@ -625,7 +624,7 @@ pub(super) fn slot_write_storage(
 #[inline]
 pub(super) extern "Rust" fn cmd_oo_slot(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let typed = args[0].as_str();
-    let key = if oo!(interp).obj_contains(typed) {
+    let key = if oo_obj_contains(interp, typed) {
         typed.to_string()
     } else {
         let tail = typed.rsplit("::").next().unwrap_or(typed);
@@ -868,13 +867,12 @@ pub(super) fn take_mention(interp: &mut Interp, target: &DefineTarget, name: &st
 #[inline]
 pub(super) fn take_method_place(interp: &mut Interp, target: &DefineTarget, name: &str) -> bool {
     match target {
-        DefineTarget::Class(c) => oo!(interp).obj_get(c).is_some_and(|o| {
+        DefineTarget::Class(c) => oo_obj_get(interp, c).is_some_and(|o| {
             o.as_class()
                 .is_some_and(|cl| cl.methods.iter().any(|(n, _)| n == name))
                 || o.methods().iter().any(|(n, _)| n == name)
         }),
-        DefineTarget::Object(o) => oo!(interp)
-            .obj_get(o.as_str())
+        DefineTarget::Object(o) => oo_obj_get(interp, o.as_str())
             .is_some_and(|ob| ob.methods().iter().any(|(n, _)| n == name)),
     }
 }
@@ -963,7 +961,7 @@ fn class_demotion_victims(interp: &Interp, cname: &str, cid: u32) -> Vec<String>
             if kn == cname {
                 return false;
             }
-            let Some(o) = st.obj_get(kn) else {
+            let Some(o) = oo_obj_get(interp, kn) else {
                 return false;
             };
             let is_sub = o.as_class().is_some_and(|c| {
@@ -1102,14 +1100,14 @@ fn arm_class(
         return Err(does_not_refer!(interp, true, typed_cls));
     };
     let new_cls = oo!(interp).name_of(new_id).to_string();
-    if !oo!(interp).is_class(&new_cls) {
+    if !oo_is_class(interp, &new_cls) {
         oo_bail!(interp; &ec::lookup_class(typed_cls); "the class of an object must be a class");
     }
     if cname == new_cls {
         oo_bail!(interp; ec::TCL_OO_MONKEY_BUSINESS; "may not change classes into an instance of themselves");
     }
-    let old_cls = oo!(interp).obj_get(&cname).map(|o| o.class);
-    let was_class = oo!(interp).obj_get(&cname).is_some_and(|o| o.is_class());
+    let old_cls = oo_obj_get(interp, &cname).map(|o| o.class);
+    let was_class = oo_obj_get(interp, &cname).is_some_and(|o| o.is_class());
     let will_be_class = class_hierarchy_contains(interp, &new_cls, "::oo::class");
     if let Some(old_id) = old_cls {
         let same_name = oo!(interp).name_of(old_id) == new_cls;
@@ -1119,11 +1117,11 @@ fn arm_class(
                 for k in class_demotion_victims(interp, &cname, cid) {
                     destroy_object_implicit(interp, &k, false)?;
                 }
-                if let Some(o) = oo_mut!(interp).obj_get_mut(&cname) {
+                if let Some(o) = oo_obj_get_mut(interp, &cname) {
                     o.class_part = None;
                 }
             } else if !was_class && will_be_class {
-                if let Some(o) = oo_mut!(interp).obj_get_mut(&cname) {
+                if let Some(o) = oo_obj_get_mut(interp, &cname) {
                     o.class_part = Some(Box::new(ClassPart {
                         superclasses: vec!["::oo::object".to_string()],
                         ..Default::default()
@@ -1131,7 +1129,7 @@ fn arm_class(
                 }
             }
             let new_id = oo_mut!(interp).intern_name(&new_cls);
-            if let Some(o) = oo_mut!(interp).obj_get_mut(&cname) {
+            if let Some(o) = oo_obj_get_mut(interp, &cname) {
                 o.class = new_id;
             }
             bump_mutation_stamp(interp);
@@ -1473,11 +1471,9 @@ pub(super) fn def_property(
     rest: &[Value],
 ) -> Result<Value> {
     let configurable = match target {
-        DefineTarget::Class(c) => oo!(interp).class_of(c).is_some_and(|x| x.configurable),
-        DefineTarget::Object(o) => oo!(interp).obj_get(o.as_str()).is_some_and(|obj| {
-            oo!(interp)
-                .class_of(oo!(interp).name_of(obj.class))
-                .is_some_and(|c| c.configurable)
+        DefineTarget::Class(c) => oo_class_of(interp, c).is_some_and(|x| x.configurable),
+        DefineTarget::Object(o) => oo_obj_get(interp, o.as_str()).is_some_and(|obj| {
+            oo_class_of(interp, oo!(interp).name_of(obj.class)).is_some_and(|c| c.configurable)
                 || obj.as_class().is_some_and(|c| c.configurable)
         }),
     };
@@ -1609,9 +1605,8 @@ pub(super) fn set_export(
         .unwrap_or(false);
     }
     if let DefineTarget::Class(cn) = target {
-        let has_own = oo!(interp)
-            .class_of(cn)
-            .is_some_and(|c| c.methods.iter().any(|(n, _)| n == name));
+        let has_own =
+            oo_class_of(interp, cn).is_some_and(|c| c.methods.iter().any(|(n, _)| n == name));
         if has_own {
             let hit = with_target_mut(interp, target, |part| {
                 if let Some(slot) = part.methods_mut().iter_mut().find(|(n, _)| n == name) {

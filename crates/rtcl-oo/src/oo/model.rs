@@ -675,10 +675,122 @@ impl OoCaches {
 #[derive(Debug, Default)]
 pub(crate) struct OoState {
     pub interner: rtcl_vm::interp::StringPages,
-    pub objects: FxMapK<u32, OoObject>,
+    pub objects_page: u32,
     pub active_page: u32,
     pub proc_memo_page: u32,
     pub caches: OoCaches,
+}
+
+pub(crate) type OoObjectMap = FxMapK<u32, OoObject>;
+
+pub(crate) fn oo_object_map(interp: &Interp) -> Option<&OoObjectMap> {
+    let page_no = oo!(interp).objects_page;
+    interp.code_pages.typed::<OoObjectMap>(page_no)
+}
+
+pub(crate) fn oo_object_map_mut(interp: &mut Interp) -> Option<&mut OoObjectMap> {
+    let page_no = oo!(interp).objects_page;
+    interp.code_pages.typed_mut::<OoObjectMap>(page_no)
+}
+
+pub(crate) fn oo_obj_insert(interp: &mut Interp, key: &str, value: OoObject) -> Option<OoObject> {
+    let (page_no, id) = {
+        let mut st = oo_mut!(interp);
+        (st.objects_page, st.intern_name(key))
+    };
+    interp
+        .code_pages
+        .typed_mut::<OoObjectMap>(page_no)?
+        .insert(id, value)
+}
+
+pub(crate) fn oo_obj_insert_by_id(
+    interp: &mut Interp,
+    id: u32,
+    value: OoObject,
+) -> Option<OoObject> {
+    let page_no = oo!(interp).objects_page;
+    interp
+        .code_pages
+        .typed_mut::<OoObjectMap>(page_no)?
+        .insert(id, value)
+}
+
+pub(crate) fn oo_obj_contains_id(interp: &Interp, id: u32) -> bool {
+    let page_no = oo!(interp).objects_page;
+    interp
+        .code_pages
+        .typed::<OoObjectMap>(page_no)
+        .is_some_and(|map| map.contains_key(&id))
+}
+
+pub(crate) fn oo_obj_get<'a>(interp: &'a Interp, key: &str) -> Option<&'a OoObject> {
+    let (page_no, id) = {
+        let st = oo!(interp);
+        (st.objects_page, st.lookup_name(key)?)
+    };
+    interp.code_pages.typed::<OoObjectMap>(page_no)?.get(&id)
+}
+
+pub(crate) fn oo_obj_get_by_id(interp: &Interp, id: u32) -> Option<&OoObject> {
+    let page_no = oo!(interp).objects_page;
+    interp.code_pages.typed::<OoObjectMap>(page_no)?.get(&id)
+}
+
+pub(crate) fn oo_obj_get_mut<'a>(interp: &'a mut Interp, key: &str) -> Option<&'a mut OoObject> {
+    let (page_no, id) = {
+        let st = oo!(interp);
+        (st.objects_page, st.lookup_name(key)?)
+    };
+    interp
+        .code_pages
+        .typed_mut::<OoObjectMap>(page_no)?
+        .get_mut(&id)
+}
+
+pub(crate) fn oo_obj_get_mut_by_id(interp: &mut Interp, id: u32) -> Option<&mut OoObject> {
+    let page_no = oo!(interp).objects_page;
+    interp
+        .code_pages
+        .typed_mut::<OoObjectMap>(page_no)?
+        .get_mut(&id)
+}
+
+pub(crate) fn oo_obj_contains(interp: &Interp, key: &str) -> bool {
+    let (page_no, id) = match {
+        let st = oo!(interp);
+        st.lookup_name(key).map(|id| (st.objects_page, id))
+    } {
+        Some(pair) => pair,
+        None => return false,
+    };
+    interp
+        .code_pages
+        .typed::<OoObjectMap>(page_no)
+        .is_some_and(|map| map.contains_key(&id))
+}
+
+pub(crate) fn oo_obj_remove(interp: &mut Interp, key: &str) -> Option<OoObject> {
+    let (page_no, id) = {
+        let st = oo!(interp);
+        (st.objects_page, st.lookup_name(key)?)
+    };
+    interp
+        .code_pages
+        .typed_mut::<OoObjectMap>(page_no)?
+        .remove(&id)
+}
+
+pub(crate) fn oo_class_of<'a>(interp: &'a Interp, key: &str) -> Option<&'a ClassPart> {
+    oo_obj_get(interp, key).and_then(|o| o.as_class())
+}
+
+pub(crate) fn oo_class_of_mut<'a>(interp: &'a mut Interp, key: &str) -> Option<&'a mut ClassPart> {
+    oo_obj_get_mut(interp, key).and_then(|o| o.as_class_mut())
+}
+
+pub(crate) fn oo_is_class(interp: &Interp, key: &str) -> bool {
+    oo_obj_get(interp, key).is_some_and(|o| o.is_class())
 }
 
 pub(crate) fn active_stack(interp: &Interp) -> &[ActiveMethod] {
@@ -785,6 +897,13 @@ pub(crate) fn drop_object_proc_memos(interp: &mut Interp, object: &OoObject) {
 }
 
 impl OoState {
+    #[inline]
+    pub(crate) fn cur_obj_id(&self, interp: &Interp) -> usize {
+        interp
+            .shared_data::<std::cell::Cell<usize>>("oo.ns_counter")
+            .map_or(0, |counter| counter.get())
+    }
+
     pub(crate) fn new() -> Self {
         let mut interner = rtcl_vm::interp::StringPages::new();
         let _ = interner.intern("::");
@@ -803,47 +922,6 @@ impl OoState {
         counter.replace(counter.get() + 1) + 1
     }
 
-    pub(crate) fn obj_insert(&mut self, key: &str, v: OoObject) -> Option<OoObject> {
-        let id = self.intern_name(key);
-        self.objects.insert(id, v)
-    }
-
-    #[inline]
-    pub(crate) fn cur_obj_id(&self, interp: &Interp) -> usize {
-        interp
-            .shared_data::<std::cell::Cell<usize>>("oo.ns_counter")
-            .map_or(0, |counter| counter.get())
-    }
-    #[inline]
-    pub(crate) fn obj_get(&self, key: &str) -> Option<&OoObject> {
-        self.lookup_name(key).and_then(|id| self.objects.get(&id))
-    }
-    #[inline]
-    pub(crate) fn obj_get_mut(&mut self, key: &str) -> Option<&mut OoObject> {
-        self.lookup_name(key)
-            .and_then(|id| self.objects.get_mut(&id))
-    }
-    #[inline]
-    pub(crate) fn obj_contains(&self, key: &str) -> bool {
-        self.lookup_name(key)
-            .is_some_and(|id| self.objects.contains_key(&id))
-    }
-    pub(crate) fn obj_remove(&mut self, key: &str) -> Option<OoObject> {
-        let id = self.lookup_name(key)?;
-        self.objects.remove(&id)
-    }
-    #[inline]
-    pub(crate) fn class_of(&self, key: &str) -> Option<&ClassPart> {
-        self.obj_get(key).and_then(|o| o.as_class())
-    }
-    #[inline]
-    pub(crate) fn class_of_mut(&mut self, key: &str) -> Option<&mut ClassPart> {
-        self.obj_get_mut(key).and_then(|o| o.as_class_mut())
-    }
-    #[inline]
-    pub(crate) fn is_class(&self, key: &str) -> bool {
-        self.obj_get(key).is_some_and(|o| o.is_class())
-    }
     #[inline]
     pub(crate) fn name_of(&self, id: u32) -> &str {
         self.interner.get(to_sym_id(id))

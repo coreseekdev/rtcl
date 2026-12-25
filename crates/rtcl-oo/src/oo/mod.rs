@@ -444,9 +444,9 @@ fn ns_owner_key(ns: &str) -> (String, String) {
 }
 pub(super) fn ns_owner(interp: &Interp, ns: &str) -> Option<String> {
     {
-        let st = oo!(&interp);
+        let st = oo!(interp);
         if let Some(id) = st.lookup_name(ns) {
-            if st.objects.get(&id).is_some_and(|o| o.ns == id) {
+            if oo_obj_get_by_id(interp, id).is_some_and(|o| o.ns == id) {
                 return Some(st.name_of(id).to_string());
             }
         }
@@ -473,9 +473,7 @@ pub(super) fn oo_ns_has_delegate_child(interp: &Interp, ns: &str) -> bool {
     let Some(owner) = ns_owner(interp, ns) else {
         return false;
     };
-    oo!(interp)
-        .class_of(&owner)
-        .is_some_and(|c| c.delegate.is_some())
+    oo_class_of(interp, &owner).is_some_and(|c| c.delegate.is_some())
 }
 pub(super) fn oo_is_delegate_parent_ns(interp: &Interp, ns: &str) -> bool {
     ns.strip_suffix(":: oo ")
@@ -582,7 +580,7 @@ pub(super) fn current_ns_str(interp: &Interp) -> String {
 }
 #[inline]
 pub(super) fn class_delegate(interp: &Interp, class_key: &str) -> Option<u32> {
-    oo!(interp).class_of(class_key).and_then(|c| c.delegate)
+    oo_class_of(interp, class_key).and_then(|c| c.delegate)
 }
 #[inline]
 pub(super) fn class_delegate_key(interp: &Interp, class_key: &str) -> Option<String> {
@@ -671,8 +669,7 @@ pub(crate) fn bytecode_class_method_body(interp: &Interp, key: &str, meth: &str)
 }
 
 pub(crate) fn bytecode_obj_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> {
-    let def = oo!(interp)
-        .obj_get(key)
+    let def = oo_obj_get(interp, key)
         .and_then(|o| {
             o.methods()
                 .iter()
@@ -684,7 +681,7 @@ pub(crate) fn bytecode_obj_method_body(interp: &Interp, key: &str, meth: &str) -
 }
 
 pub(crate) fn bytecode_ctor_dtor_body(interp: &Interp, key: &str, ctor: bool) -> Option<String> {
-    let cp = oo!(interp).class_of(key)?.clone();
+    let cp = oo_class_of(interp, key)?.clone();
     let m = if ctor {
         cp.constructor.as_ref()
     } else {
@@ -760,7 +757,11 @@ fn register_boot_class(
             st.intern_name("::oo::class"),
         )
     };
-    oo_mut!(interp).obj_insert(key, OoObject::new_class(ns, base + offset, class, part));
+    oo_obj_insert(
+        interp,
+        key,
+        OoObject::new_class(ns, base + offset, class, part),
+    );
     creation_order_push(interp, key);
 
     ns_owner_set(interp, &ns_str, key);
@@ -892,7 +893,7 @@ pub(crate) fn init(interp: &mut Interp) {
             ));
         }
         obj.extra_mut().methods = methods;
-        oo_mut!(interp).obj_insert(key, obj);
+        oo_obj_insert(interp, key, obj);
         ns_owner_set(interp, &ns_str, key);
         creation_order_push(interp, key);
 
@@ -1050,7 +1051,7 @@ fn register_define_word(interp: &mut Interp, key: &str, word: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_proc_memo, is_oo_cmd_key, MethodDefId, OoState};
+    use super::{inspect_proc_memo, is_oo_cmd_key, oo_class_of, MethodDefId, OoState};
     use rtcl_vm::interp::Interp;
 
     const CASES: &str = include_str!("../data/oo_cases.txt");
@@ -1274,7 +1275,7 @@ mod tests {
             ["::Base", "::Sub"]
                 .iter()
                 .map(|cls| {
-                    let c = st.class_of(cls).expect("class");
+                    let c = oo_class_of(&interp, cls).expect("class");
                     let id = c
                         .methods
                         .iter()
@@ -1308,7 +1309,7 @@ mod tests {
             .unwrap();
         let old_id = {
             let st = oo!(&interp);
-            st.class_of("::C")
+            oo_class_of(&interp, "::C")
                 .unwrap()
                 .methods
                 .iter()
@@ -2219,10 +2220,13 @@ fn sync_next_frame_active(interp: &mut Interp) {
 fn refresh_virtual_commands(interp: &mut Interp) {
     let mut namespaces: std::collections::BTreeSet<String> = {
         let st = oo!(&interp);
-        st.objects
-            .values()
-            .map(|obj| st.name_of(obj.ns).to_string())
-            .collect()
+        let mut out = std::collections::BTreeSet::new();
+        if let Some(map) = oo_object_map(&interp) {
+            for obj in map.values() {
+                out.insert(st.name_of(obj.ns).to_string());
+            }
+        }
+        out
     };
     namespaces.extend(ns_owner_namespaces(interp));
     let namespaces: Vec<String> = namespaces.into_iter().collect();
@@ -2302,10 +2306,13 @@ fn set_suspended_busy_table(interp: &mut Interp, busy: bool) {
 fn refresh_namespace_predicates(interp: &mut Interp) {
     let mut namespaces: std::collections::BTreeSet<String> = {
         let st = oo!(&interp);
-        st.objects
-            .values()
-            .map(|obj| st.name_of(obj.ns).to_string())
-            .collect()
+        let mut out = std::collections::BTreeSet::new();
+        if let Some(map) = oo_object_map(&interp) {
+            for obj in map.values() {
+                out.insert(st.name_of(obj.ns).to_string());
+            }
+        }
+        out
     };
     namespaces.extend(ns_owner_namespaces(interp));
     let rows: Vec<(String, bool, bool, bool)> = namespaces
@@ -2352,7 +2359,7 @@ fn h_rename_prepare(interp: &mut Interp, old_name: &str) {
 }
 fn h_rename_claim(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<bool> {
     let alt = qualify("::", old_key);
-    if oo!(interp).obj_contains(alt.as_str()) {
+    if oo_obj_contains(interp, alt.as_str()) {
         oo_rename(interp, old_key, new_key)?;
         Ok(true)
     } else {
@@ -2411,7 +2418,7 @@ fn h_rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: &Value) {
     }
 }
 fn h_command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
-    if oo!(interp).obj_contains(qualified) {
+    if oo_obj_contains(interp, qualified) {
         oo_rename(interp, qualified, "")?;
     }
     Ok(())
@@ -2662,9 +2669,14 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         rtcl_vm::interp::PageKind::Data,
         crate::oo::model::MethodCacheData::default(),
     );
+    let objects_page = interp.code_pages.alloc_typed_page(
+        rtcl_vm::interp::PageKind::Object,
+        crate::oo::model::OoObjectMap::default(),
+    );
     let mut state = OoState::new();
     state.active_page = active_page;
     state.proc_memo_page = proc_memo_page;
+    state.objects_page = objects_page;
     interp.set_module_state("oo", std::cell::RefCell::new(state));
     for table in [
         TBL_SLOT_WORDS,
@@ -2903,9 +2915,9 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         interp.pkg.packages_ifneeded.remove(name);
     }
     interp.pkg.package_aliases.remove("oo");
-    let (active_page, proc_memo_page) = {
+    let (active_page, proc_memo_page, objects_page) = {
         let st = oo!(interp);
-        (st.active_page, st.proc_memo_page)
+        (st.active_page, st.proc_memo_page, st.objects_page)
     };
     if let Some(active) = interp
         .code_pages
@@ -2921,6 +2933,13 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         cache.clear();
     }
     interp.code_pages.retire_page(proc_memo_page);
+    if let Some(objects) = interp
+        .code_pages
+        .typed_mut::<crate::oo::model::OoObjectMap>(objects_page)
+    {
+        objects.clear();
+    }
+    interp.code_pages.retire_page(objects_page);
     let _ = interp.take_module_state::<std::cell::RefCell<OoState>>("oo");
 
     interp.invalidate(InvalidationReason::TableMutated);

@@ -300,7 +300,7 @@ pub(super) fn resolve_object_arg(
 /// 对象/类的 creation epoch（`info object creationid`）。0 只会出现在 非法键上——调用方先做对象解析。
 #[inline]
 pub(super) fn object_epoch(interp: &Interp, key: &str) -> usize {
-    oo!(interp).obj_get(key).map(|o| o.epoch).unwrap_or(0)
+    oo_obj_get(interp, key).map(|o| o.epoch).unwrap_or(0)
 }
 
 fn methods_replay(methods: &[(String, MethodDef)], hidden: &[String], private: bool) -> Value {
@@ -350,7 +350,7 @@ pub(super) fn methods_listing(interp: &Interp, key: &str, all: bool, private: bo
     if all {
         all_methods_value(interp, key, private, walk_visible(interp, key))
     } else {
-        match oo!(interp).obj_get(key) {
+        match oo_obj_get(interp, key) {
             Some(o) => methods_replay(o.methods(), o.hidden(), private),
             None => methods_replay(&[], &[], private),
         }
@@ -381,7 +381,7 @@ fn scope_listing<'a>(entries: impl Iterator<Item = (&'a str, bool, bool)>, scope
 #[inline]
 pub(super) fn methods_scope(interp: &Interp, key: &str, _all: bool, scope: &str) -> Value {
     scope_listing(
-        oo!(interp).obj_get(key).into_iter().flat_map(|o| {
+        oo_obj_get(interp, key).into_iter().flat_map(|o| {
             o.methods()
                 .iter()
                 .map(|(n, d)| (n.as_str(), d.exported, d.private))
@@ -392,7 +392,7 @@ pub(super) fn methods_scope(interp: &Interp, key: &str, _all: bool, scope: &str)
 #[inline]
 pub(super) fn class_methods_scope(interp: &Interp, key: &str, _all: bool, scope: &str) -> Value {
     scope_listing(
-        oo!(interp).class_of(key).into_iter().flat_map(|cl| {
+        oo_class_of(interp, key).into_iter().flat_map(|cl| {
             cl.methods
                 .iter()
                 .map(|(n, d)| (n.as_str(), d.exported, d.private))
@@ -413,7 +413,7 @@ pub(super) fn class_methods_listing(
     } else if all {
         all_methods_value(interp, key, private, class_walk_visible(interp, key))
     } else {
-        match oo!(interp).class_of(key) {
+        match oo_class_of(interp, key) {
             Some(cl) => methods_replay(&cl.methods, &cl.hidden, private),
             None => methods_replay(&[], &[], private),
         }
@@ -448,7 +448,7 @@ fn push_walk_methods(
 pub(super) fn walk_visible(interp: &Interp, key: &str) -> Vec<(String, ChainEntry, bool)> {
     let (mut out, mut seen, mut masked) = (Vec::new(), Vec::new(), Vec::new());
     let st = oo!(interp);
-    let Some(obj) = st.obj_get(key) else {
+    let Some(obj) = oo_obj_get(interp, key) else {
         return out;
     };
     push_masked(&mut masked, obj.hidden());
@@ -481,7 +481,7 @@ fn class_walk_push(
     out: &mut Vec<(String, ChainEntry, bool)>,
 ) {
     for c in linearize(interp, class) {
-        let Some(cls) = oo!(interp).class_of(&c).cloned() else {
+        let Some(cls) = oo_class_of(interp, &c).cloned() else {
             continue;
         };
         let cid = oo!(interp)
@@ -490,7 +490,7 @@ fn class_walk_push(
         push_masked(masked, &cls.hidden);
         for mx in &cls.mixins {
             for c2 in linearize(interp, mx) {
-                if let Some(mcls) = oo!(interp).class_of(&c2).cloned() {
+                if let Some(mcls) = oo_class_of(interp, &c2).cloned() {
                     let m2 = oo!(interp).lookup_name(&c2).expect("mixin class interned");
                     push_masked(masked, &mcls.hidden);
                     let vars = Some(Rc::clone(&mcls.variables));
@@ -557,7 +557,7 @@ pub(super) fn class_call_chain(
     let mut hidden: HashSet<String> = HashSet::default();
     let forced: HashSet<String> = linearize(interp, key)
         .iter()
-        .filter_map(|c| oo!(interp).class_of(c).cloned())
+        .filter_map(|c| oo_class_of(interp, c).cloned())
         .flat_map(|cl| cl.exported_extra.clone())
         .collect();
     let mut push = |class: &str| {
@@ -572,8 +572,7 @@ pub(super) fn class_call_chain(
         );
     };
     let mixins = |class: &str| {
-        oo!(interp)
-            .class_of(class)
+        oo_class_of(interp, class)
             .map(|c| c.mixins.clone())
             .unwrap_or_default()
     };
@@ -609,7 +608,7 @@ fn pub_class_walk(
     if depth > 64 {
         return;
     }
-    let Some(cls) = oo!(interp).class_of(class).cloned() else {
+    let Some(cls) = oo_class_of(interp, class).cloned() else {
         return;
     };
     let recurse = |class: &str, flags: u8, out: &mut Vec<ChainEntry>| {
@@ -665,7 +664,7 @@ fn push_pub_entry(
 
 fn pub_view_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
     let st = oo!(interp);
-    let Some(obj) = st.obj_get(key) else {
+    let Some(obj) = oo_obj_get(interp, key) else {
         return Vec::new();
     };
     let self_cls = st.name_of(obj.class).to_string();
@@ -737,7 +736,7 @@ pub(super) fn filter_declarers(
         merge_filter_declarers(interp, key, &mut out);
         return out;
     }
-    if let Some(o) = oo!(interp).obj_get(key) {
+    if let Some(o) = oo_obj_get(interp, key) {
         for m in o.mixins() {
             merge_filter_declarers(interp, m, &mut out);
         }
@@ -799,7 +798,7 @@ pub(super) fn call_chain_desc(
 // Definition of a method looked up on an object's dispatch chain.
 #[inline]
 pub(super) fn object_method_def(interp: &Interp, key: &str, method: &str) -> Option<MethodDef> {
-    oo!(interp).obj_get(key).and_then(|o| {
+    oo_obj_get(interp, key).and_then(|o| {
         o.methods()
             .iter()
             .find(|(n, _)| n == method)
@@ -813,7 +812,7 @@ pub(super) fn own_class_method_def(
     class_key: &str,
     method: &str,
 ) -> Option<MethodDef> {
-    oo!(interp).class_of(class_key).and_then(|cl| {
+    oo_class_of(interp, class_key).and_then(|cl| {
         cl.methods
             .iter()
             .find(|(n, _)| n == method)
@@ -827,8 +826,7 @@ pub(super) fn class_method_def(
     method: &str,
 ) -> Option<MethodDef> {
     linearize(interp, class_key).into_iter().find_map(|c| {
-        oo!(interp)
-            .class_of(&c)
+        oo_class_of(interp, &c)
             .and_then(|cl| cl.methods.iter().find(|(n, _)| n == method))
             .filter(|(_, d)| !matches!(d.kind, MethodKind::Builtin(_)))
             .map(|(_, d)| d.clone())
@@ -925,7 +923,7 @@ pub(super) fn resolve_class_arg(
     resolve_object_key(interp, typed)
         .ok_or_else(|| does_not_refer!(interp, true, typed))
         .and_then(|key| {
-            if oo!(interp).is_class(&key) {
+            if oo_is_class(interp, &key) {
                 Ok(key)
             } else {
                 let code = ec::lookup_class(typed);
@@ -944,7 +942,7 @@ fn class_fields<F: FnOnce(&ClassPart) -> Vec<String>>(
     key: &str,
     f: F,
 ) -> Vec<String> {
-    oo!(interp).class_of(key).map(f).unwrap_or_default()
+    oo_class_of(interp, key).map(f).unwrap_or_default()
 }
 #[inline]
 fn object_fields<F: FnOnce(&OoObject) -> Vec<String>>(
@@ -952,7 +950,7 @@ fn object_fields<F: FnOnce(&OoObject) -> Vec<String>>(
     key: &str,
     f: F,
 ) -> Vec<String> {
-    oo!(interp).obj_get(key).map(f).unwrap_or_default()
+    oo_obj_get(interp, key).map(f).unwrap_or_default()
 }
 
 #[inline]
@@ -1108,22 +1106,19 @@ fn info_isa(
     };
     let key = key.to_string();
     let result = match category {
-        "class" => oo!(interp).is_class(&key),
-        "object" => oo!(interp).obj_contains(key.as_str()),
+        "class" => oo_is_class(interp, &key),
+        "object" => oo_obj_contains(interp, key.as_str()),
         "metaclass" => {
             key == "::oo::class"
-                || oo!(interp).is_class(&key)
+                || oo_is_class(interp, &key)
                     && linearize(interp, &key).iter().any(|c| c == "::oo::class")
         }
         "mixin" => resolve_object_key(interp, args[5].as_str()).is_some_and(|t| {
-            oo!(interp)
-                .obj_get(&key)
-                .is_some_and(|o| o.mixins().iter().any(|m| m.as_str() == t))
+            oo_obj_get(interp, &key).is_some_and(|o| o.mixins().iter().any(|m| m.as_str() == t))
         }),
         "typeof" => resolve_object_key(interp, args[5].as_str()).is_some_and(|t| {
-            let cls_name = oo!(interp)
-                .obj_get(&key)
-                .map(|o| oo!(interp).name_of(o.class).to_string());
+            let cls_name =
+                oo_obj_get(interp, &key).map(|o| oo!(interp).name_of(o.class).to_string());
             cls_name.is_some_and(|cn| class_hierarchy_contains(interp, &cn, &t))
         }),
         _ => false,
@@ -1165,7 +1160,7 @@ fn info_properties(
 }
 
 fn info_constructors(interp: &Interp, key: &str, sub: &str) -> Value {
-    let cls = oo!(interp).class_of(key).cloned();
+    let cls = oo_class_of(interp, key).cloned();
     if sub == "destructor" {
         match cls.as_ref().and_then(|c| c.destructor.as_ref()) {
             Some(d) => {
@@ -1264,14 +1259,14 @@ fn info_dispatch(
             let pattern = args.get(4).map(Value::as_str);
             kname != key.as_str()
                 && !pattern.is_some_and(|p| !rtcl_vm::interp::util::glob_match(p, kname))
-                && oo!(interp).class_of(kname).is_some_and(|c| {
+                && oo_class_of(interp, kname).is_some_and(|c| {
                     c.superclasses.iter().any(|s| s == &key) || c.mixins.iter().any(|m| m == &key)
                 })
         }))),
         "instances" => info_class4_raw!(interp, args, prefix, n, sub, "className"; key => {
             let key_id = oo_mut!(interp).intern_name(&key);
             strs_value(&creation_names(interp, |kname| {
-                oo!(interp).obj_get(kname).is_some_and(|o| o.class == key_id || o.mixins().iter().any(|m| *m == key))
+                oo_obj_get(interp, kname).is_some_and(|o| o.class == key_id || o.mixins().iter().any(|m| *m == key))
             }))
         }),
         "definitionnamespace" => {
@@ -1282,7 +1277,7 @@ fn info_dispatch(
             } else {
                 "-class"
             };
-            let ns = oo!(interp).class_of(&key).and_then(|c| {
+            let ns = oo_class_of(interp, &key).and_then(|c| {
                 if kind == "-class" {
                     c.defns_class.clone()
                 } else {

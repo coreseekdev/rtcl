@@ -1623,8 +1623,7 @@ pub(crate) extern "Rust" fn cmd_oo_link(interp: &mut Interp, args: &[Value]) -> 
     let act = active_stack(interp).last().cloned().ok_or_else(ctx_err)?;
     let ns = active_obj_ns(interp).ok_or_else(ctx_err)?;
     let my_cmd = format!("{ns}::my");
-    let my_exists = linked_owner(interp, TBL_MY_COMMANDS, &my_cmd).is_some()
-        || resolve_virtual_my_owner(interp, &my_cmd).is_some();
+    let my_exists = linked_owner(interp, TBL_MY_COMMANDS, &my_cmd).is_some();
     if !my_exists {
         oo_bail!(msg "cannot link to non-existent callback handle".to_string());
     }
@@ -1682,7 +1681,6 @@ fn my_command_key(interp: &Interp, typed: &str) -> Option<String> {
     let cmd_key = qualify(lookup_ns(interp).as_str(), typed);
     let q = format!("::{}", typed.trim_start_matches("::"));
     linked_owner(interp, TBL_MY_COMMANDS, &cmd_key)
-        .or_else(|| resolve_virtual_my_owner(interp, &cmd_key))
         .or_else(|| linked_owner(interp, TBL_MY_COMMANDS, typed))
         .or_else(|| linked_owner(interp, TBL_MY_COMMANDS, &q))
 }
@@ -1751,7 +1749,6 @@ fn myclass_owner_key(interp: &Interp, typed: &str) -> Option<String> {
     linked_owner(interp, TBL_MYCLASS_COMMANDS, &cmd_key)
         .or_else(|| linked_owner(interp, TBL_MYCLASS_COMMANDS, typed))
         .or_else(|| linked_owner(interp, TBL_MYCLASS_COMMANDS, &qualified_typed))
-        .or_else(|| resolve_virtual_myclass_owner(interp, &cmd_key))
 }
 #[inline]
 pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) -> Result<Value> {

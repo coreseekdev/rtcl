@@ -341,6 +341,11 @@ impl CommandTable {
                     CmdFacet::Ensemble => "ensemble",
                     CmdFacet::Object => "object",
                     CmdFacet::Builtin => {
+                        if let Some(kind) =
+                            crate::interp::extensions::command_type_fallback(interp, &key)
+                        {
+                            return Some(kind);
+                        }
                         let bare = key.trim_start_matches("::");
                         let fq = format!("::{}", bare);
                         let in_map = |contains: &dyn Fn(&str) -> bool| {

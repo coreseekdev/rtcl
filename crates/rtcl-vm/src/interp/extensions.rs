@@ -218,14 +218,9 @@ pub fn family_target_override_interp(interp: &mut Interp, fam: &str, sub: &str) 
     tagged_string_result(result.ok()?)
 }
 
-const SVC_RENAME_PREPARE: &str = "ext.rename.prepare";
 const SVC_RENAME_CLAIM: &str = "ext.rename.claim";
 const SVC_COMMAND_REPLACED: &str = "ext.command.replaced";
 
-pub fn rename_prepare(interp: &mut Interp, old_name: &str) {
-    let args = [Value::from_str(old_name)];
-    let _ = interp.eval_module_bytecode_unit_with_args(SVC_RENAME_PREPARE, &args, "::");
-}
 pub fn rename_claim(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<bool> {
     let args = [Value::from_str(old_key), Value::from_str(new_key)];
     let Some(result) = interp.eval_module_bytecode_unit_with_args(SVC_RENAME_CLAIM, &args, "::")

@@ -1524,11 +1524,6 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     crate::interp::extensions::autoload_for_qualified_arg(interp, &old_name)?;
     crate::interp::extensions::autoload_for_qualified_arg(interp, &new_name)?;
 
-    // Materialise a virtual lazy `::oo::ObjN::my` before command lookup so
-    // `rename [info object namespace o]::my newname` (oo-1.20) works
-    // identically to eager registration.
-    crate::interp::extensions::rename_prepare(interp, &old_name);
-
     // Command names resolve through the same fallback chain dispatch uses:
     // exact, namespace-qualified, then `::`-prefixed (tclsh: `rename
     // nb::pp nb::qq` finds the proc registered as `::nb::pp`).

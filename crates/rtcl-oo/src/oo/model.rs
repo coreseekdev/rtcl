@@ -1066,6 +1066,7 @@ pub(crate) fn drop_proc_memo(interp: &mut Interp, id: MethodDefId) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn inspect_proc_memo<R>(
     interp: &Interp,
     id: MethodDefId,
@@ -1572,68 +1573,22 @@ pub(super) fn decode_coro_state(interp: &mut Interp, token: &str) -> Option<Vec<
     (reader.pos == bytes.len()).then_some(state)
 }
 
-#[inline]
-pub(crate) fn cmd_oo_my_fn() -> rtcl_vm::command::CommandFunc {
-    cmd_oo_my
-}
-#[inline]
-pub(crate) fn cmd_oo_myclass_fn() -> rtcl_vm::command::CommandFunc {
-    cmd_oo_myclass
-}
-
-fn materialize_virtual(
-    interp: &mut Interp,
-    old_name: &str,
-    bare: &str,
-    suffix: &str,
-    myclass: bool,
-) {
-    let resolve = |interp: &Interp, cmd: &str| -> Option<String> {
-        if myclass {
-            resolve_virtual_myclass_owner(interp, cmd)
-        } else {
-            resolve_virtual_my_owner(interp, cmd)
-        }
-    };
-    let cand = if old_name.starts_with("::") {
-        normalise(old_name)
-    } else if old_name.contains("::") {
-        let q = qualify(interp.current_ns_name_str(), old_name);
-        if resolve(interp, &q).is_some() {
-            q
-        } else {
-            format!("::{old_name}")
-        }
-    } else if old_name == bare {
-        qualify(interp.current_ns_name_str(), bare)
-    } else {
-        return;
-    };
-    let (Some(owner), Some(ns)) = (resolve(interp, &cand), cand.strip_suffix(suffix)) else {
-        return;
-    };
-    if interp.cmd.builtin_contains(&cand) || interp.cmd.proc_contains(&cand) {
-        return;
+/// Install the real `my` / `myclass` commands in an object namespace and
+/// record their owning object in the linked-command tables.  Existing
+/// commands (a user proc defined in the namespace) are left alone.
+pub(crate) fn materialize_my_commands(interp: &mut Interp, owner: &str, ns: &str) {
+    let my_cmd = format!("{ns}::my");
+    if !interp.cmd.entries.contains_key(&my_cmd) {
+        interp.cmd.builtin_insert(my_cmd.clone(), cmd_oo_my);
+        interp.note_new_command(&my_cmd);
+        linked_insert(interp, TBL_MY_COMMANDS, &my_cmd, owner);
     }
-    set_detached(interp, ns, myclass);
-    if myclass {
-        interp.cmd.builtin_insert(cand.clone(), cmd_oo_myclass);
-        linked_insert(interp, TBL_MYCLASS_COMMANDS, &cand, &owner);
-    } else {
-        interp.cmd.builtin_insert(cand.clone(), cmd_oo_my);
-        linked_insert(interp, TBL_MY_COMMANDS, &cand, &owner);
+    let myclass_cmd = format!("{ns}::myclass");
+    if !interp.cmd.entries.contains_key(&myclass_cmd) {
+        interp
+            .cmd
+            .builtin_insert(myclass_cmd.clone(), cmd_oo_myclass);
+        interp.note_new_command(&myclass_cmd);
+        linked_insert(interp, TBL_MYCLASS_COMMANDS, &myclass_cmd, owner);
     }
-    scalar_flag_set(interp, "has_renamed_my", true);
-    sync_namespace_predicates(interp, ns);
-}
-
-// Materialise a virtual `::oo::ObjN::my` before `rename` resolves it.
-#[inline]
-pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
-    materialize_virtual(interp, old_name, "my", "::my", false)
-}
-/// Materialise a virtual `::oo::ObjN::myclass` before `rename` resolves it.
-#[inline]
-pub(crate) fn materialize_virtual_myclass(interp: &mut Interp, old_name: &str) {
-    materialize_virtual(interp, old_name, "myclass", "::myclass", true)
 }

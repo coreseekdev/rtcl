@@ -63,7 +63,6 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     interp.cmd.object_remove(key);
     interp.note_delete_command(key);
     ns_owner_remove(interp, ns);
-    clear_detached(interp, ns);
     sweep_owned_commands(interp, key, false);
     sweep_owned_commands(interp, key, true);
     let has_renamed_my = scalar_flag(interp, "has_renamed_my");
@@ -116,7 +115,6 @@ pub(super) fn purge_ns_storage(interp: &mut Interp, ns: &str, keep_ns: bool) {
     interp.materialize_frame_links(&var_prefix);
     if !keep_ns {
         ns_owner_remove(interp, ns);
-        clear_detached(interp, ns);
         interp.ns.namespaces.remove(ns);
         with_joined_str(ns, ":: oo ", |k| {
             interp.ns.namespaces.remove(k);
@@ -146,6 +144,7 @@ pub(super) fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_g
     }
     creation_order_push(interp, key.as_ref());
     ensure_object_ns_path(interp, ns);
+    materialize_my_commands(interp, key, ns);
     sync_namespace_predicates(interp, ns);
 }
 #[inline]

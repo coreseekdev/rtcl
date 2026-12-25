@@ -412,31 +412,6 @@ fn creation_order_rename(interp: &mut Interp, old: &str, new: &str) {
         scalar_string_list_set(interp, "creation_order", &order);
     }
 }
-const TBL_MY_DETACHED: &str = "ext.oo.my_detached";
-const TBL_MYCLASS_DETACHED: &str = "ext.oo.myclass_detached";
-fn detached_key(ns: &str) -> (String, String) {
-    (ns.to_string(), String::new())
-}
-fn is_detached(interp: &Interp, ns: &str, myclass: bool) -> bool {
-    let table = if myclass {
-        TBL_MYCLASS_DETACHED
-    } else {
-        TBL_MY_DETACHED
-    };
-    interp.module_table_value(table, ns, "").is_some()
-}
-fn set_detached(interp: &mut Interp, ns: &str, myclass: bool) {
-    let table = if myclass {
-        TBL_MYCLASS_DETACHED
-    } else {
-        TBL_MY_DETACHED
-    };
-    interp.module_table_insert(table, detached_key(ns), "1".to_string());
-}
-fn clear_detached(interp: &mut Interp, ns: &str) {
-    interp.module_table_remove(TBL_MY_DETACHED, &detached_key(ns));
-    interp.module_table_remove(TBL_MYCLASS_DETACHED, &detached_key(ns));
-}
 const TBL_NS_OWNER: &str = "ext.oo.ns_owner";
 fn ns_owner_key(ns: &str) -> (String, String) {
     (ns.to_string(), String::new())
@@ -495,30 +470,6 @@ pub(super) fn oo_ns_has_delegate_child(interp: &Interp, ns: &str) -> bool {
 pub(super) fn oo_is_delegate_parent_ns(interp: &Interp, ns: &str) -> bool {
     ns.strip_suffix(":: oo ")
         .is_some_and(|p| oo_ns_has_delegate_child(interp, p))
-}
-pub(super) fn oo_has_virtual_my(interp: &Interp, ns: &str) -> bool {
-    oo_is_object_ns(interp, ns) && !is_detached(interp, ns, false)
-}
-fn resolve_virtual_owner(
-    interp: &Interp,
-    qualified_cmd: &str,
-    suffix: &str,
-    myclass: bool,
-) -> Option<String> {
-    let ns = qualified_cmd.strip_suffix(suffix)?;
-    if is_detached(interp, ns, myclass) {
-        return None;
-    }
-    ns_owner(interp, ns)
-}
-pub(super) fn resolve_virtual_my_owner(interp: &Interp, qualified_cmd: &str) -> Option<String> {
-    resolve_virtual_owner(interp, qualified_cmd, "::my", false)
-}
-pub(super) fn resolve_virtual_myclass_owner(
-    interp: &Interp,
-    qualified_cmd: &str,
-) -> Option<String> {
-    resolve_virtual_owner(interp, qualified_cmd, "::myclass", true)
 }
 #[inline]
 pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) {
@@ -635,8 +586,7 @@ pub(crate) use dispatch::cleanup_linked_cmds;
 pub(crate) use info::cmd_info_entry;
 pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use model::{
-    cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, materialize_virtual_myclass,
-    oo_ctx_resume, oo_ctx_suspend, ActiveMethod, OoPages,
+    materialize_my_commands, oo_ctx_resume, oo_ctx_suspend, ActiveMethod, OoPages,
 };
 
 use defwords::*;
@@ -748,9 +698,8 @@ fn register_boot_class(
     part: ClassPart,
 ) {
     let ns_str = format!("::oo::Obj{}", base + offset);
-    let (ns, kid, class) = (
+    let (ns, class) = (
         oo_intern_name(interp, &ns_str),
-        oo_intern_name(interp, key),
         oo_intern_name(interp, "::oo::class"),
     );
     oo_obj_insert(
@@ -762,6 +711,7 @@ fn register_boot_class(
 
     ns_owner_set(interp, &ns_str, key);
     ensure_object_ns_path(interp, &ns_str);
+    materialize_my_commands(interp, key, &ns_str);
 }
 
 const DEFINE_WORDS: &str = "classmethod constructor definitionnamespace deletemethod destructor export forward initialise initialize method private renamemethod self unexport filter mixin superclass variable";
@@ -892,6 +842,8 @@ pub(crate) fn init(interp: &mut Interp) {
         obj.extra_mut().methods = methods;
         oo_obj_insert(interp, key, obj);
         ns_owner_set(interp, &ns_str, key);
+        ensure_object_ns_path(interp, &ns_str);
+        materialize_my_commands(interp, key, &ns_str);
         creation_order_push(interp, key);
 
         map_slot_word(interp, key, word);
@@ -1346,13 +1298,10 @@ mod tests {
         assert!(interp
             .module_table_value("ext.namespace.virtual", &obj_ns, "")
             .is_some());
-        assert_eq!(
-            interp
-                .module_table_value("ext.virtual.local", &obj_ns, "my")
-                .as_deref(),
-            Some("oo.my")
-        );
-        assert!(interp.virtual_command("oo.my").is_some());
+        assert!(interp
+            .module_table_value("ext.virtual.local", &obj_ns, "my")
+            .is_none());
+        assert!(interp.virtual_command("oo.my").is_none());
         assert!(interp.virtual_command("oo.internal").is_some());
         assert!(interp.module_bytecode_unit("oo.bootstrap").is_some());
         assert!(interp.module_bytecode_unit("ext.info.entry").is_some());
@@ -1380,7 +1329,6 @@ mod tests {
         assert!(interp
             .module_table_value("ext.virtual.local", &obj_ns, "my")
             .is_none());
-        assert!(interp.virtual_command("oo.my").is_none());
         assert!(interp.virtual_command("oo.internal").is_none());
         assert!(interp.module_bytecode_unit("ext.info.entry").is_none());
         assert!(interp
@@ -1394,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn renaming_my_clears_virtual_resolution() {
+    fn renaming_my_hides_my_command() {
         let mut interp = Interp::new();
         crate::register_and_load(&mut interp).unwrap();
         let ns = interp
@@ -1402,21 +1350,21 @@ mod tests {
             .unwrap()
             .as_str()
             .to_string();
+        assert!(interp
+            .eval(&format!("info commands {ns}::my"))
+            .unwrap()
+            .as_str()
+            .contains(&format!("{ns}::my")));
         assert_eq!(
             interp
-                .module_table_value("ext.virtual.local", &ns, "my")
-                .as_deref(),
-            Some("oo.my")
+                .eval(&format!("info cmdtype {ns}::my"))
+                .unwrap()
+                .as_str(),
+            "privateObject"
         );
         interp
             .eval(&format!("rename {ns}::my {ns}::renamed_my"))
             .unwrap();
-        assert!(interp
-            .module_table_value("ext.virtual.local", &ns, "my")
-            .is_none());
-        assert!(interp
-            .module_table_value("ext.virtual.qualified", &format!("{ns}::my"), "")
-            .is_none());
         assert_eq!(
             interp
                 .eval(&format!("info commands {ns}::my"))
@@ -1425,6 +1373,16 @@ mod tests {
             ""
         );
         assert!(interp.eval(&format!("{ns}::my")).is_err());
+        interp
+            .eval(&format!("rename {ns}::renamed_my {ns}::my"))
+            .unwrap();
+        assert_eq!(
+            interp
+                .eval(&format!("info cmdtype {ns}::my"))
+                .unwrap()
+                .as_str(),
+            "privateObject"
+        );
     }
 
     #[test]
@@ -2016,7 +1974,6 @@ const TBL_DEFINE_BODY_ACTIVE: &str = "ext.define.body_active";
 const TBL_DEFINE_PREFIX_ACTIVE: &str = "ext.define.prefix_active";
 const TBL_ERROR_FRAME_LABEL: &str = "ext.error.frame_label";
 const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
-const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
 const TBL_NS_CHILDREN: &str = "ext.namespace.children";
 
 fn predicate_key(ns: &str) -> (String, String) {
@@ -2118,57 +2075,29 @@ fn set_virtual_entry(
 }
 
 fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
-    let (is_object_ns, has_my) = (oo_is_object_ns(interp, ns), oo_has_virtual_my(interp, ns));
-    let local = [
-        ("my", has_my.then_some("oo.my")),
-        ("myclass", is_object_ns.then_some("oo.myclass")),
-    ];
-    for (cmd, target) in local {
-        set_virtual_entry(
-            interp,
-            TBL_VIRTUAL_LOCAL,
-            ns.to_string(),
-            cmd.to_string(),
-            target,
-        );
-    }
-    for (suffix, target) in [
-        ("my", has_my.then_some("oo.my")),
-        ("myclass", is_object_ns.then_some("oo.myclass")),
-    ] {
-        set_virtual_entry(
-            interp,
-            TBL_VIRTUAL_QUALIFIED,
-            format!("{ns}::{suffix}"),
-            String::new(),
-            target,
-        );
-    }
+    let my_cmd = format!("{ns}::my");
+    let myclass_cmd = format!("{ns}::myclass");
+    let my_kind = interp
+        .cmd
+        .builtin_contains(&my_cmd)
+        .then_some("privateObject");
+    let myclass_kind = interp
+        .cmd
+        .builtin_contains(&myclass_cmd)
+        .then_some("privateClass");
     set_virtual_entry(
         interp,
         TBL_CMD_TYPE_FALLBACK,
-        format!("{ns}::my"),
+        my_cmd,
         String::new(),
-        has_my.then_some("privateObject"),
+        my_kind,
     );
     set_virtual_entry(
         interp,
         TBL_CMD_TYPE_FALLBACK,
-        format!("{ns}::myclass"),
+        myclass_cmd,
         String::new(),
-        (is_object_ns && !is_detached(interp, ns, true)).then_some("privateClass"),
-    );
-    let augment = if is_object_ns {
-        Some(if has_my { "my myclass" } else { "myclass" })
-    } else {
-        None
-    };
-    set_virtual_entry(
-        interp,
-        TBL_CMD_NAME_AUGMENT,
-        ns.to_string(),
-        String::new(),
-        augment,
+        myclass_kind,
     );
 }
 
@@ -2354,53 +2283,25 @@ fn refresh_virtual_commands(interp: &mut Interp) {
         out
     };
     namespaces.extend(ns_owner_namespaces(interp));
-    let namespaces: Vec<String> = namespaces.into_iter().collect();
-    let mut local_table = std::collections::BTreeMap::new();
     let mut qualified_table = std::collections::BTreeMap::new();
     let mut type_fallback_table = std::collections::BTreeMap::new();
-    let mut name_augment_table = std::collections::BTreeMap::new();
     for ns in namespaces {
-        let (is_object_ns, has_my) = (oo_is_object_ns(interp, &ns), oo_has_virtual_my(interp, &ns));
-        let local = [
-            ("my", has_my.then_some("oo.my")),
-            ("myclass", is_object_ns.then_some("oo.myclass")),
-        ];
-        for (cmd, target) in local {
-            if let Some(target) = target {
-                local_table.insert((ns.clone(), cmd.to_string()), target.to_string());
-            }
+        let my_cmd = format!("{ns}::my");
+        if interp.cmd.builtin_contains(&my_cmd) {
+            type_fallback_table.insert((my_cmd, String::new()), "privateObject".to_string());
         }
-        if let Some(target) = has_my.then_some("oo.my") {
-            qualified_table.insert((format!("{ns}::my"), String::new()), target.to_string());
-        }
-        if let Some(target) = is_object_ns.then_some("oo.myclass") {
-            qualified_table.insert(
-                (format!("{ns}::myclass"), String::new()),
-                target.to_string(),
-            );
-        }
-        if let Some(target) = has_my.then_some("privateObject") {
-            type_fallback_table.insert((format!("{ns}::my"), String::new()), target.to_string());
-        }
-        if is_object_ns && !is_detached(interp, &ns, true) {
-            type_fallback_table.insert(
-                (format!("{ns}::myclass"), String::new()),
-                "privateClass".to_string(),
-            );
-        }
-        if is_object_ns {
-            let augment = if has_my { "my myclass" } else { "myclass" };
-            name_augment_table.insert((ns.clone(), String::new()), augment.to_string());
+        let myclass_cmd = format!("{ns}::myclass");
+        if interp.cmd.builtin_contains(&myclass_cmd) {
+            type_fallback_table.insert((myclass_cmd, String::new()), "privateClass".to_string());
         }
     }
     qualified_table.insert(
         ("::oo::internal".to_string(), String::new()),
         "oo.internal".to_string(),
     );
-    interp.register_module_table(TBL_VIRTUAL_LOCAL, local_table);
+    interp.register_module_table(TBL_VIRTUAL_LOCAL, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_VIRTUAL_QUALIFIED, qualified_table);
     interp.register_module_table(TBL_CMD_TYPE_FALLBACK, type_fallback_table);
-    interp.register_module_table(TBL_CMD_NAME_AUGMENT, name_augment_table);
     interp.register_module_table(TBL_FRAME_METADATA, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_NEXT_FRAME_ACTIVE, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_SUSPENDED_BUSY, std::collections::BTreeMap::new());
@@ -2467,10 +2368,6 @@ fn refresh_namespace_predicates(interp: &mut Interp) {
     interp.register_module_table(TBL_NS_CHILDREN, children_table);
 }
 
-fn h_rename_prepare(interp: &mut Interp, old_name: &str) {
-    materialize_virtual_my(interp, old_name);
-    materialize_virtual_myclass(interp, old_name);
-}
 fn h_rename_claim(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<bool> {
     let alt = qualify("::", old_key);
     if oo_obj_contains(interp, alt.as_str()) {
@@ -2481,6 +2378,8 @@ fn h_rename_claim(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<b
     }
 }
 fn h_rename_detach_aux(interp: &mut Interp, old_key: &str, alt_key: &str, deleting: bool) -> Value {
+    clear_my_type_fallback(interp, old_key);
+    clear_my_type_fallback(interp, alt_key);
     let my_owner = linked_remove(interp, TBL_MY_COMMANDS, old_key)
         .or_else(|| linked_remove(interp, TBL_MY_COMMANDS, alt_key));
     let myclass_owner = linked_remove(interp, TBL_MYCLASS_COMMANDS, old_key)
@@ -2510,6 +2409,30 @@ fn h_rename_detach_aux(interp: &mut Interp, old_key: &str, alt_key: &str, deleti
     }
     Value::from_list(&out)
 }
+fn clear_my_type_fallback(interp: &mut Interp, key: &str) {
+    if key.ends_with("::my") || key.ends_with("::myclass") {
+        set_virtual_entry(
+            interp,
+            TBL_CMD_TYPE_FALLBACK,
+            key.to_string(),
+            String::new(),
+            None,
+        );
+    }
+}
+
+fn set_my_type_fallback(interp: &mut Interp, key: &str, kind: &str) {
+    if key.ends_with("::my") || key.ends_with("::myclass") {
+        set_virtual_entry(
+            interp,
+            TBL_CMD_TYPE_FALLBACK,
+            key.to_string(),
+            String::new(),
+            Some(kind),
+        );
+    }
+}
+
 fn h_rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: &Value) {
     let elems = aux.as_list().unwrap_or_default();
     if elems.first().and_then(|v| v.as_int()) != Some(1) {
@@ -2520,6 +2443,7 @@ fn h_rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: &Value) {
         i += 1;
         if let Some(owner) = elems.get(i) {
             linked_insert(interp, TBL_MY_COMMANDS, canon_new, owner.as_str());
+            set_my_type_fallback(interp, canon_new, "privateObject");
         }
         i += 1;
     } else {
@@ -2528,6 +2452,7 @@ fn h_rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: &Value) {
     if elems.get(i).and_then(|v| v.as_int()) == Some(1) {
         if let Some(owner) = elems.get(i + 1) {
             linked_insert(interp, TBL_MYCLASS_COMMANDS, canon_new, owner.as_str());
+            set_my_type_fallback(interp, canon_new, "privateClass");
         }
     }
 }
@@ -2535,11 +2460,20 @@ fn h_command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
     if oo_obj_contains(interp, qualified) {
         oo_rename(interp, qualified, "")?;
     }
-    for (suffix, myclass) in [("::my", false), ("::myclass", true)] {
+    for (suffix, table) in [
+        ("::my", TBL_MY_COMMANDS),
+        ("::myclass", TBL_MYCLASS_COMMANDS),
+    ] {
         if let Some(ns) = qualified.strip_suffix(suffix) {
             if oo_is_object_ns(interp, ns) {
-                set_detached(interp, ns, myclass);
-                sync_namespace_predicates(interp, ns);
+                linked_remove(interp, table, qualified);
+                set_virtual_entry(
+                    interp,
+                    TBL_CMD_TYPE_FALLBACK,
+                    qualified.to_string(),
+                    String::new(),
+                    None,
+                );
             }
         }
     }
@@ -2622,10 +2556,6 @@ const OO_INTERNAL_SERVICE_UNITS: &[(&str, &str)] = &[
     (
         "ext.bytecode.ctor_dtor_body",
         "::oo::internal bytecode_ctor_dtor_body {*}$::rtcl_module_args",
-    ),
-    (
-        "ext.rename.prepare",
-        "::oo::internal rename_prepare {*}$::rtcl_module_args",
     ),
     (
         "ext.rename.claim",
@@ -2737,11 +2667,6 @@ fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             };
             Ok(Value::from_list(&out))
         }
-        "rename_prepare" => {
-            let old = args.get(2).map(Value::as_str).unwrap_or("");
-            h_rename_prepare(interp, old);
-            Ok(Value::empty())
-        }
         "rename_claim" => {
             let old = args.get(2).map(Value::as_str).unwrap_or("");
             let new = args.get(3).map(Value::as_str).unwrap_or("");
@@ -2775,7 +2700,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     if interp.module_root_page("oo").is_some() {
         return Ok(());
     }
-    let counter = interp
+    let _ = interp
         .shared_data_or_init::<std::cell::Cell<usize>>("oo.ns_counter", || std::cell::Cell::new(0));
     let active_page = interp
         .pages
@@ -2818,8 +2743,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         TBL_MYCLASS_COMMANDS,
         TBL_LINKED_CMDS,
         TBL_NS_OWNER,
-        TBL_MY_DETACHED,
-        TBL_MYCLASS_DETACHED,
         TBL_FLAGS,
         TBL_DEFINE_STATE,
     ] {
@@ -2873,8 +2796,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     info_subcommands.source = std::rc::Rc::from(info_subcommands_source);
     interp
         .register_module_bytecode_unit("ext.info.subcommands", std::rc::Rc::new(info_subcommands));
-    interp.register_virtual_command("oo.my", cmd_oo_my_fn());
-    interp.register_virtual_command("oo.myclass", cmd_oo_myclass_fn());
     init(interp);
     for name in ["TclOO", "tcl::oo"] {
         interp

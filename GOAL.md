@@ -1,7 +1,7 @@
 # rtcl GOAL：OO 去状态化、统一页表与调用栈架构
 
 > 文档版本：2026-12-25  
-> 当前开发分支：`refactor/delete-oo-state`（HEAD `a0fb496a`，已推送）  
+> 当前开发分支：`refactor/delete-oo-state`（HEAD `e3d56b9a`，已推送）  
 > 主线基线：`feat/wasm-world`（`13d40751`）  
 > 对照项目：Tcl 9.1.0（oracle `.refer/tcl910/inst/bin/tclsh9.1`）  
 > 主构建目标：`wasm32-unknown-unknown`，同时保持 native 测试/门禁可用  
@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-26，HEAD `a0fb496a`）
+## 6. 当前基线（2026-12-26，HEAD `e3d56b9a`）
 
 ### 6.1 分支与工作树状态
 
@@ -305,17 +305,18 @@ Frame body:
 | `bc52335f` | `my`/`myclass` 实体化为对象命名空间内真实 builtin 命令（`materialize_my_commands` 随对象创建/启动类/槽对象/重命名维护）：删除 `oo.my`/`oo.myclass` 虚拟命令注册、`TBL_VIRTUAL_LOCAL` my/myclass 条目、`TBL_MY_DETACHED`/`TBL_MYCLASS_DETACHED` 与 `resolve_virtual_*` 辅助、`TBL_CMD_NAME_AUGMENT`、`ext.rename.prepare` 服务与 `rename_prepare` 钩子；`resolve_cmd_type` 对 builtin 先查 `TBL_CMD_TYPE_FALLBACK`（`info cmdtype` 返回 privateObject/privateClass）；启动槽对象补命名空间路径与 my 命令；更新 OO 回归测试；rtcl-oo 32/0、rtcl-vm 999/0、judge 97/0、sweep 0、crash-gate 121/13（无新增）、probes 仅既有 2 名、panic audit 14 PASS、workspace 78 targets 全绿 |
 | `d94f711f` | 嵌套单元执行保存/恢复 TIP280 站点寄存器（`cur_cmd_line_abs`/`cur_cmd_base_pos`/`cur_cmd_base_line`）：修复 OO `info` 扩展钩子单元执行后调用方 `info frame` 行号被重置为 1；修复 probes `oo22c`（NEW DIFF 2→1，仅剩 `ensstep_std_faces`）；新增 OO 回归测试 `extension_info_hook_preserves_caller_site_provenance`；rtcl-oo 33/0、rtcl-vm 999/0、judge 97/0、sweep 0、crash-gate 121/13（无新增）、audit 14 PASS、workspace 78 targets 全绿 |
 | `a0fb496a` | 内部 OO 钩子命令对执行 trace 透明：`ext.ensemble.target_override`/`ext.info.subcommands` 由模块 ByteCode 单元改为只读模块数据表（`family_target_override_interp`/`info_subcommands` 先查表）；`dispatch_dynamic` 与 `invoke_builtin_traced` 对内部虚拟命令（`::oo::internal`）跳过 enter/leave/enterstep/leavestep 与 ensemble 改写步事件；修复 probes `ensstep_std_faces`（NEW DIFF 1→0，probe 门全绿）；新增 OO 回归测试 `internal_extension_steps_stay_out_of_exec_traces`；rtcl-oo 34/0、rtcl-vm 999/0、judge 97/0、sweep 0、crash-gate 121/13（无新增）、audit 14 PASS、workspace 78 targets RC=0 |
+| `e3d56b9a` | errorCode 语义修复：`lookup_index_option` 对参数做 Tcl list 引用（utf8 多词选项 `é e` → `{é e}`）；跨 interp 的 alias/hidden/eval 错误在边界按错误变体补写新 `::errorCode`（无抬升码时不再沿用陈旧全局）；修复 crash-gate `d22_string_map`/`d21_interp_family`（失败 123→125 pass，残留 9 个既有基线项），新增 2 个 VM 回归测试；rtcl-vm 1001/0、rtcl-oo 34/0、judge 97/0、sweep 0、probes NEW DIFF 0、audit 14 PASS、workspace 78 targets RC=0；wasm-perf 构建 + `node judge/crash-wasm.mjs` 52/52 PASS |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**999 passed / 0 failed**（含 frame_stack 12、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**1001 passed / 0 failed**（含 frame_stack 12、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1、errorCode 引用/跨 interp 派生 2）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**34 passed / 0 failed**（含 `renaming_my_hides_my_command`、`extension_info_hook_preserves_caller_site_provenance`、`internal_extension_steps_stay_out_of_exec_traces`）；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **14**（尚未清零）；
 - `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；
 - `bash judge/sweep.sh`：**total-diffs: 0**；
-- `bash judge/crash-gate.sh`：**121 pass / 13 fail**（基线 `13d40751`：119 pass / 15 fail；失败项均与基线相同，`d15_tailcall_words` 已修复，无新增失败）；
+- `bash judge/crash-gate.sh`：**125 pass / 9 fail**（基线 `13d40751`：119 pass / 15 fail；`d15_tailcall_words`、`d21_interp_family`、`d22_string_map` 已修复，残留 `b03_alias_loop`/`b09_json_decode`/`b10_json_encode`/`d14_wait`/`d27_ns_body`）；
 - `node judge/crash-wasm.mjs`（默认 wasm-perf 构建）：**52/52 PASS**；`cargo test --workspace --no-fail-fast -j 1`：**全绿**；
-- `bash judge/gates/quick-gates.sh 151ad663`：除既有基线失败（crash-gate 13、vm-embedded 6、perf-lint policy）外全部 rc=0；2026-12-26 本批复跑 judge 97/0、sweep 0、crash-gate 13 已知、probes NEW DIFF 0（全部 active probes 通过基线对比）、audit 14 PASS、workspace 78 targets 全绿；
+- `bash judge/gates/quick-gates.sh 151ad663`：除既有基线失败（crash-gate 13、vm-embedded 6、perf-lint policy）外全部 rc=0；2026-12-26 本批复跑 judge 97/0、sweep 0、crash-gate 125/9（残留 9 项基线）、probes NEW DIFF 0（全部 active probes 通过基线对比）、audit 14 PASS、workspace 78 targets 全绿、wasm crash gate 52/52 PASS；
 - 完整 acceptance 尚未在本分支重跑；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 
@@ -327,7 +328,7 @@ Frame body:
 4. `StringPages` 仍内嵌独立 `PageTable`（仅 `Interp.syms`/`SymStore` 使用，共享 `Rc<RefCell<StringPages>>`）；OO interner 名字已迁顶层 `Interp.pages` 的 `PageKind::String` 页；`host_string`/Value 字符串/外部资源尚未资源页化。
 5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具压/弹帧、参数/返回窗口、尾调用、展开、快照原语与单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。
 6. 符号表 borrow 热点已收敛至 14 个审计站点（`SymStore` 2、`ChanCell` 2、`ZipStateCell` 2、`FakePool` 1、eventloop 1、`rtcl-capi` 2、`rtcl-tk-nsh` 3、`rtcl-tk-runtime` 1），全部位于受控封装内部；核心符号表 borrow 已封装。
-7. 本分支已跑 `judge/run.sh` 97/0、`sweep` 0 分歧、`crash-gate` 121/13（基线 `13d40751` 为 119/15，无新增失败）、`quick-gates` 其余项无新增失败（crash-gate 与既有 probes/vm-embedded/perf-lint 基线项除外）、`cargo test --workspace` 全绿；wasm crash gate/acceptance/bench 对比尚未跑。
+7. 本分支已跑 `judge/run.sh` 97/0、`sweep` 0 分歧、`crash-gate` 125/9（基线 `13d40751` 为 119/15；残留 `b03_alias_loop`/`b09_json_decode`/`b10_json_encode`/`d14_wait`/`d27_ns_body`）、`quick-gates` 其余项无新增失败（vm-embedded 6/perf-lint policy 为既有项）、`cargo test --workspace` 78 targets 全绿、wasm crash gate 52/52 PASS；acceptance/bench 对比尚未跑。
 
 ---
 

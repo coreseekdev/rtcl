@@ -1,7 +1,7 @@
 # rtcl GOAL：OO 去状态化、统一页表与调用栈架构
 
 > 文档版本：2026-12-25  
-> 当前开发分支：`refactor/delete-oo-state`（HEAD `49f50f32`，已推送）  
+> 当前开发分支：`refactor/delete-oo-state`（HEAD `35e68f96`，已推送）  
 > 主线基线：`feat/wasm-world`（`13d40751`）  
 > 对照项目：Tcl 9.1.0（oracle `.refer/tcl910/inst/bin/tclsh9.1`）  
 > 主构建目标：`wasm32-unknown-unknown`，同时保持 native 测试/门禁可用  
@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-26，HEAD `49f50f32`）
+## 6. 当前基线（2026-12-26，HEAD `35e68f96`）
 
 ### 6.1 分支与工作树状态
 
@@ -308,10 +308,11 @@ Frame body:
 | `e3d56b9a` | errorCode 语义修复：`lookup_index_option` 对参数做 Tcl list 引用（utf8 多词选项 `é e` → `{é e}`）；跨 interp 的 alias/hidden/eval 错误在边界按错误变体补写新 `::errorCode`（无抬升码时不再沿用陈旧全局）；修复 crash-gate `d22_string_map`/`d21_interp_family`（失败 123→125 pass，残留 9 个既有基线项），新增 2 个 VM 回归测试；rtcl-vm 1001/0、rtcl-oo 34/0、judge 97/0、sweep 0、probes NEW DIFF 0、audit 14 PASS、workspace 78 targets RC=0；wasm-perf 构建 + `node judge/crash-wasm.mjs` 52/52 PASS |
 | `c172ba3b` | 修复 `unset` 错误 INNER 名选择：`unset_name` 按 `locals_mode` 取 `unsetScalar/unsetArray` 或 `unsetStk/unsetArrayStk`（原表反向，namespace eval 体等非 locals 单元误报 `unsetScalar`）；修复 crash-gate `d27_ns_body`（125→127 pass，残留 7 项：`b03_alias_loop`/`b09_json_decode`/`b10_json_encode`/`d14_wait`）；rtcl-vm 1001/0、rtcl-oo 34/0、judge 97/0、sweep 0、probes NEW DIFF 0、workspace 78 targets RC=0 |
 | `49f50f32` | 通用 runtime module 卸载收口：`unload_runtime_module` 清理后无条件 `invalidate(Sweep)`（撤销 emitter/表项后 bump `tier1_epoch`、失效旧编译缓存），新增 `runtime_module_unload_bumps_world_epoch` 单测；rtcl-vm 1002/0、rtcl-oo 34/0、judge 97/0、sweep 0、probes NEW DIFF 0、crash-gate 127/7（无新增）、workspace 78 targets 绿（CAPI 分配地址断言单例重跑通过） |
+| `35e68f96` | M2 帧头寄存器补全：`FrameHeader` 增 `return_pc: CodeAddr`（根帧 `INVALID`，压帧取调用者当前 `pc`，尾调用保留返回地址），新增 `return_pc`/`set_return_pc` 与 `frame_header_return_pc_tracks_call_and_tailcall` 单测；`specs/WASM-ABI-FRAMES-2026-12.md` §4 同步；rtcl-vm 1003/0（frame_stack 13）、rtcl-oo 34/0、judge 97/0、probes 全绿、workspace 78 targets RC=0 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**1002 passed / 0 failed**（含 frame_stack 12、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1、errorCode 引用/跨 interp 派生 2、模块卸载 epoch bump 1）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**1003 passed / 0 failed**（含 frame_stack 13、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1、errorCode 引用/跨 interp 派生 2、模块卸载 epoch bump 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**34 passed / 0 failed**（含 `renaming_my_hides_my_command`、`extension_info_hook_preserves_caller_site_provenance`、`internal_extension_steps_stay_out_of_exec_traces`）；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **14**（尚未清零）；
 - `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；

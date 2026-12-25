@@ -26,6 +26,29 @@ impl CodeAddr {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PageId {
+    page_no: u32,
+    epoch: u64,
+}
+
+impl PageId {
+    #[inline]
+    pub const fn new(page_no: u32, epoch: u64) -> Self {
+        Self { page_no, epoch }
+    }
+
+    #[inline]
+    pub const fn page_no(self) -> u32 {
+        self.page_no
+    }
+
+    #[inline]
+    pub const fn epoch(self) -> u64 {
+        self.epoch
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CodeKind {
     ByteCode,
     Wasm,
@@ -200,6 +223,51 @@ impl PageTable {
             data: PageData::Typed(Box::new(value)),
         });
         page_no
+    }
+
+    pub fn alloc_typed_page_id<T: 'static>(&mut self, kind: PageKind, value: T) -> PageId {
+        let page_no = self.alloc_typed_page(kind, value);
+        self.page_id(page_no)
+            .expect("freshly allocated typed page has a generation")
+    }
+
+    #[inline]
+    pub fn page_id(&self, page_no: u32) -> Option<PageId> {
+        let page = self.page_by_no(page_no)?;
+        (!page.header.retired).then(|| PageId::new(page_no, page.header.epoch))
+    }
+
+    #[inline]
+    pub fn page_by_id(&self, id: PageId) -> Option<&Page> {
+        if id.page_no() == 0 {
+            return None;
+        }
+        let page = self.page_by_no(id.page_no())?;
+        (!page.header.retired && page.header.epoch == id.epoch()).then_some(page)
+    }
+
+    #[inline]
+    pub fn page_mut_by_id(&mut self, id: PageId) -> Option<&mut Page> {
+        if id.page_no() == 0 {
+            return None;
+        }
+        let page = self.page_mut_by_no(id.page_no())?;
+        (!page.header.retired && page.header.epoch == id.epoch()).then_some(page)
+    }
+
+    #[inline]
+    pub fn is_current(&self, id: PageId) -> bool {
+        self.page_by_id(id).is_some()
+    }
+
+    #[inline]
+    pub fn typed_by_id<T: 'static>(&self, id: PageId) -> Option<&T> {
+        self.page_by_id(id)?.typed::<T>()
+    }
+
+    #[inline]
+    pub fn typed_mut_by_id<T: 'static>(&mut self, id: PageId) -> Option<&mut T> {
+        self.page_mut_by_id(id)?.typed_mut::<T>()
     }
 
     #[inline]
@@ -466,6 +534,31 @@ mod tests {
         let c = pages.install_bytecode(Rc::new(Compiler::compile_script("set x 3").unwrap()));
         assert_eq!(c.page_no, 3);
         assert_eq!(pages.page_count(), 3);
+    }
+
+    #[test]
+    fn page_ids_reject_stale_generations() {
+        let mut pages = PageTable::default();
+        let a = pages.install_bytecode(Rc::new(Compiler::compile_script("set x 1").unwrap()));
+        let id = pages.page_id(a.page_no).unwrap();
+        assert_eq!(id.page_no(), a.page_no);
+        assert!(pages.typed_by_id::<ByteCode>(id).is_none());
+        assert!(pages.is_current(id));
+        assert!(pages.replace_bytecode(a, Rc::new(Compiler::compile_script("set x 2").unwrap())));
+        assert!(!pages.is_current(id));
+        let fresh = pages.page_id(a.page_no).unwrap();
+        assert_ne!(fresh.epoch(), id.epoch());
+        assert!(pages.bytecode(CodeAddr::new(a.page_no, 0)).is_some());
+        assert!(pages.page_by_id(id).is_none());
+        assert!(pages.retire(a));
+        assert!(!pages.is_current(fresh));
+        assert!(pages.page_id(a.page_no).is_none());
+        let typed = pages.alloc_typed_page_id(PageKind::Stack, vec![1u32, 2]);
+        assert_eq!(pages.typed_by_id::<Vec<u32>>(typed), Some(&vec![1u32, 2]));
+        assert!(pages.retire_page(typed.page_no()));
+        assert!(!pages.is_current(typed));
+        assert!(pages.release_retired(typed.page_no()));
+        assert!(pages.typed_by_id::<Vec<u32>>(typed).is_none());
     }
 
     #[test]

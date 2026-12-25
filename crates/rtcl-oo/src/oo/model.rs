@@ -692,7 +692,7 @@ pub(crate) fn oo_pages(interp: &Interp) -> OoPages {
         .expect("TclOO runtime module is not loaded");
     *interp
         .pages
-        .typed::<OoPages>(root)
+        .typed_by_id::<OoPages>(root)
         .expect("OO root page is allocated")
 }
 

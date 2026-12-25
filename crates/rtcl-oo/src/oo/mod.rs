@@ -2647,7 +2647,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     let method_ids_page = interp
         .pages
         .alloc_typed_page(rtcl_vm::interp::PageKind::Data, std::cell::Cell::new(1u64));
-    let root_page = interp.pages.alloc_typed_page(
+    let root_page = interp.pages.alloc_typed_page_id(
         rtcl_vm::interp::PageKind::Data,
         OoPages {
             interner_page,
@@ -2936,7 +2936,7 @@ pub(crate) fn uninstall(interp: &mut Interp) {
     }
     interp.pages.retire_page(method_ids_page);
     if let Some(root_page) = interp.module_root_page("oo") {
-        interp.pages.retire_page(root_page);
+        interp.pages.retire_page(root_page.page_no());
     }
     interp.remove_module_root_page("oo");
 

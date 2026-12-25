@@ -7,6 +7,7 @@
 use crate::command::CommandFunc;
 use crate::error::Result;
 use crate::interp::ext_registry::ExtRegistryEntry;
+use crate::interp::page_table::PageId;
 use crate::interp::varmap::FxHashedMap;
 use crate::interp::Interp;
 use crate::value::Value;
@@ -170,7 +171,7 @@ pub struct RuntimeModuleState {
     /// Module-owned read-only lookup tables (pure data mappings).
     module_tables: Rc<FxHashedMap<String, ModuleTableEntry>>,
     /// Module-owned page-root handles into `Interp::pages` (opaque).
-    module_root_pages: FxHashedMap<String, u32>,
+    module_root_pages: FxHashedMap<String, PageId>,
     /// Module currently executing `install` (assigns hook/service ownership).
     loading: Option<String>,
     /// Module currently executing `uninstall` (host-module teardown).
@@ -1229,17 +1230,17 @@ impl Interp {
         self.runtime_modules.table_remove(name, key);
     }
 
-    pub fn set_module_root_page(&mut self, name: &str, page_no: u32) {
+    pub fn set_module_root_page(&mut self, name: &str, page: PageId) {
         self.runtime_modules
             .module_root_pages
-            .insert(name.to_string(), page_no);
+            .insert(name.to_string(), page);
     }
 
-    pub fn module_root_page(&self, name: &str) -> Option<u32> {
+    pub fn module_root_page(&self, name: &str) -> Option<PageId> {
         self.runtime_modules.module_root_pages.get(name).copied()
     }
 
-    pub fn remove_module_root_page(&mut self, name: &str) -> Option<u32> {
+    pub fn remove_module_root_page(&mut self, name: &str) -> Option<PageId> {
         self.runtime_modules.module_root_pages.remove(name)
     }
 

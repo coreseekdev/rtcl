@@ -70,7 +70,7 @@ pub fn frame_local_unmark_array(f: &mut CallFrame, key: &str) {
 impl Interp {
     #[inline]
     fn at_global_ns(&self) -> bool {
-        self.syms.borrow().get(self.current_namespace) == "::"
+        self.current_ns_name_str() == "::"
     }
     pub fn global_is_undefined(&self, key: &str) -> bool {
         self.var_arena
@@ -180,7 +180,7 @@ impl Interp {
         self.link_follow(&key).unwrap_or(key)
     }
     pub fn canonical_global(&self, name: &str) -> String {
-        self.canonical_global_in(&self.syms.borrow().get(self.current_namespace), name)
+        self.canonical_global_in(self.current_ns_name_str(), name)
     }
     pub fn global_key(name: &str) -> Option<String> {
         Self::split_global(name)

@@ -604,10 +604,8 @@ fn in_ns_body_scope(
     interp.ns.ns_frame_ids.push(ns_fid);
     interp.record_ns_frame_epoch(qualified, ns_fid);
     interp.ns.ns_call_text.push(call_text);
-    let prev = std::mem::replace(
-        &mut interp.current_namespace,
-        interp.syms.borrow_mut().intern(qualified),
-    );
+    let ns_sym = interp.syms.borrow_mut().intern(qualified);
+    let prev = interp.replace_current_namespace(ns_sym);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (ns_fid, None, None));
     // 顶层 slot 单元（C2'）：ns 体运行期间悬挂 ts——ns 体变量的解析规则
     // 是 ns 表（ts 分支会劫持，gen_basic 实证）。悬挂前 flush（pending
@@ -623,7 +621,7 @@ fn in_ns_body_scope(
     if interp.top_slots.is_some() {
         interp.top_invalidate();
     }
-    interp.current_namespace = prev;
+    interp.set_current_namespace(prev);
     interp.ns.ns_stack.pop();
     interp.ns.ns_frame_ids.pop();
     interp.ns.ns_level0.pop();
@@ -984,7 +982,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if inside {
             interp.cmd.proc_retain(|k, _| !in_tree(k));
         }
-        let saved_ns = std::mem::replace(&mut interp.current_namespace, interp.ns_root);
+        let saved_ns = interp.replace_current_namespace(interp.ns_root);
         for key in &dead_procs {
             // tclsh fires a command's delete trace ONCE per command: consume
             // the registration before the callback runs, so a nested delete
@@ -1014,7 +1012,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
-        interp.current_namespace = saved_ns;
+        interp.set_current_namespace(saved_ns);
         if !inside {
             interp.cmd.proc_retain(|k, _| !in_tree(k));
         }

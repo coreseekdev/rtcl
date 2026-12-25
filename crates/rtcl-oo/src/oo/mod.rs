@@ -520,10 +520,8 @@ pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
 }
 
 pub(super) fn enter_namespace(interp: &mut Interp, ns_name: &str) -> perf_guard::SymId {
-    let prev = interp.current_namespace;
-    let mut new_ns = interp.syms.borrow_mut().intern(ns_name);
-    core::mem::swap(&mut interp.current_namespace, &mut new_ns);
-    prev
+    let new_ns = interp.syms.borrow_mut().intern(ns_name);
+    interp.replace_current_namespace(new_ns)
 }
 
 pub(super) fn push_unique(list: &mut Vec<String>, name: &str) {
@@ -580,11 +578,7 @@ macro_rules! oo_reg_oo {
 
 #[inline]
 pub(super) fn current_ns_str(interp: &Interp) -> String {
-    interp
-        .syms
-        .borrow()
-        .get(interp.current_namespace)
-        .to_string()
+    interp.current_ns_name_str().to_string()
 }
 #[inline]
 pub(super) fn class_delegate(interp: &Interp, class_key: &str) -> Option<u32> {

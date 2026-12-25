@@ -922,7 +922,8 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let saved_ns_fids: Vec<_> = interp.ns.ns_frame_ids.split_off(ns_keep);
     let saved_l0: Vec<_> = interp.ns.ns_level0.split_off(ns_keep);
     let saved_ns = interp.current_namespace;
-    interp.current_namespace = intern_sym(interp, &target_ns);
+    let target_ns_sym = intern_sym(interp, &target_ns);
+    interp.set_current_namespace(target_ns_sym);
     // D-3 -errorstack：uplevel 求值期间的错误日志事件记
     // `UP <framePtr.level - varFramePtr.level>`（tclsh Tcl_LogCommandInfo
     // 的 varFramePtr 分支），delta = 弹出的作用域数（proc 帧 + ns eval
@@ -955,7 +956,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     interp.line_offset = saved_offset;
     when!(up_delta > 0, interp.error_state.stack.pop_uplevel());
-    interp.current_namespace = saved_ns;
+    interp.set_current_namespace(saved_ns);
     interp.ns.ns_level0.extend(saved_l0);
     interp.ns.ns_frame_ids.extend(saved_ns_fids);
     interp.ns.ns_stack.extend(saved_ns_stack);

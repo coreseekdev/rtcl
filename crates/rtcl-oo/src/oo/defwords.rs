@@ -94,7 +94,7 @@ pub(super) fn run_define_script(
     interp.ns.ns_frame_ids.pop();
     interp.ns.ns_level0.pop();
     interp.ns.ns_call_text.pop();
-    interp.current_namespace = prev;
+    interp.set_current_namespace(prev);
     interp.finish_deferred_ns_deletes();
     define_depth_pop(interp);
     define_stack_pop(interp);
@@ -277,7 +277,7 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
         interp.cur_cmd_word_srcs = saved;
     }
     scalar_u32_set(interp, "define_caller_ns", prev_caller);
-    interp.current_namespace = prev;
+    interp.set_current_namespace(prev);
     set_define_cmd_prefix(interp, prev_prefix);
     r
 }
@@ -1064,7 +1064,7 @@ fn arm_self(interp: &mut Interp, target: DefineTarget, rest: &[Value]) -> Result
     sync_frame_metadata(interp, false);
     let prev = enter_namespace(interp, &ns_name);
     let r = interp.dispatch_values(rest);
-    interp.current_namespace = prev;
+    interp.set_current_namespace(prev);
     define_stack_pop(interp);
     set_define_cmd_prefix(interp, prev_prefix);
     define_stack_push(interp, outer_target);

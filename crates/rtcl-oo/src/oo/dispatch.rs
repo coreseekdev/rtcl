@@ -979,10 +979,10 @@ pub(super) fn oo_variable_method(
             }
         } else if let Some(_) = frame_idx {
             let ns_id = interp.syms.borrow_mut().intern(obj_ns);
-            let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
+            let prev = interp.replace_current_namespace(ns_id);
             let one = [Value::from_str("variable"), a.clone()];
             let r = interp.dispatch_values(&one);
-            interp.current_namespace = prev;
+            interp.set_current_namespace(prev);
             r?;
         } else {
             let alias_key = interp.canonical_global_in(&caller_ns, name);
@@ -1013,7 +1013,7 @@ pub(super) fn cache_entry_live(
     typed_val: &Value,
     method_val: &Value,
 ) -> bool {
-    c.stamp == oo!(interp).mutation_ctr.get()
+    c.stamp == scalar_u64(interp, "mutation_ctr")
         && c.typed.same_allocation(typed_val)
         && c.method.same_allocation(method_val)
         && c.ns_sym == lookup_ns_sym(interp)
@@ -1078,7 +1078,7 @@ pub(super) fn cache_entry(
 ) -> OoCallCache {
     OoCallCache {
         ns_sym: lookup_ns_sym(interp),
-        stamp: oo!(interp).mutation_ctr.get(),
+        stamp: scalar_u64(interp, "mutation_ctr"),
         typed: typed_val.clone(),
         method: method_val.clone(),
         key: key_id,
@@ -1304,7 +1304,7 @@ pub(super) fn chain_for(
         };
         if let Some(chain) = oo!(interp)
             .caches
-            .get_chain(ck, oo!(interp).mutation_ctr.get())
+            .get_chain(ck, scalar_u64(interp, "mutation_ctr"))
         {
             return (chain, method_id);
         }
@@ -1323,7 +1323,7 @@ pub(super) fn chain_for(
         kind,
         ctx: ctxu,
     };
-    let mctr = oo!(interp).mutation_ctr.get();
+    let mctr = scalar_u64(interp, "mutation_ctr");
     oo_mut!(interp)
         .caches
         .put_chain(ck, mctr, Rc::clone(&chain));
@@ -1586,7 +1586,8 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(
         }
     }
     let prev = interp.current_namespace;
-    interp.current_namespace = interp.syms.borrow_mut().intern(&ns);
+    let target_ns = interp.syms.borrow_mut().intern(&ns);
+    interp.set_current_namespace(target_ns);
     let mut r = Ok(Value::empty());
     for a in &args[1..] {
         let one = [Value::from_str("variable"), a.clone()];
@@ -1595,7 +1596,7 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(
             break;
         }
     }
-    interp.current_namespace = prev;
+    interp.set_current_namespace(prev);
     r
 }
 
@@ -1985,7 +1986,7 @@ fn run_next(
 ) -> Result<Value> {
     let saved_ns = interp.current_namespace;
     if let Some(cn) = interp.frames.get(act.frame_depth).and_then(|f| f.call_ns) {
-        interp.current_namespace = cn;
+        interp.set_current_namespace(cn);
     }
     let r = exec_chain_entry(
         interp,
@@ -2002,7 +2003,7 @@ fn run_next(
         unknown_hdr,
         false,
     );
-    interp.current_namespace = saved_ns;
+    interp.set_current_namespace(saved_ns);
     if let Err(e) = &r {
         if interp.err_is_error(e) && !interp.error_state.stack.call_body() {
             set_tcloo_next_inner(interp);

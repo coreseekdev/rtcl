@@ -914,9 +914,9 @@ fn eval_global_pkg(interp: &mut Interp, script: &str) -> Result<Value> {
         std::mem::take(&mut interp.ns.ns_level0),
     );
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
-    let saved_ns = std::mem::replace(&mut interp.current_namespace, interp.ns_root);
+    let saved_ns = interp.replace_current_namespace(interp.ns_root);
     let r = interp.eval(script);
-    interp.current_namespace = saved_ns;
+    interp.set_current_namespace(saved_ns);
     interp.phys_call_frame = saved_phys;
     interp.ns.ns_level0 = saved_ns_l0;
     interp.ns.ns_frame_ids = saved_ns_fids;

@@ -21,16 +21,7 @@ pub(super) fn make_private_map(list: &[String], epoch: usize) -> Option<Rc<[(Str
 }
 #[inline]
 pub(super) fn lookup_ns(interp: &Interp) -> String {
-    interp
-        .cmd_lookup_in
-        .map(|id| interp.syms.borrow().get(id).to_string())
-        .unwrap_or_else(|| {
-            interp
-                .syms
-                .borrow()
-                .get(interp.current_namespace)
-                .to_string()
-        })
+    interp.lookup_ns_name().to_string()
 }
 #[inline]
 pub(super) fn lookup_ns_sym(interp: &Interp) -> perf_guard::SymId {
@@ -104,7 +95,7 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
     let (ns_id, typed_id) = (oo!(interp).lookup_name(ns), oo!(interp).lookup_name(typed));
     if let (Some(ns_id), Some(typed_id)) = (ns_id, typed_id) {
         if let Some(&(stamp, kid)) = oo!(interp).caches.keys.borrow().get(&(ns_id, typed_id)) {
-            if stamp == oo!(interp).mutation_ctr.get() {
+            if stamp == scalar_u64(interp, "mutation_ctr") {
                 return Some(kid);
             }
         }
@@ -113,6 +104,7 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
         .into_iter()
         .find_map(|c| object_id(interp, &c));
     if let (Some(res), Some(ns_id), Some(typed_id)) = (resolved, ns_id, typed_id) {
+        let mctr = scalar_u64(interp, "mutation_ctr");
         let st = oo!(interp);
         let mut memo = st.caches.keys.borrow_mut();
         if memo.len() >= KEYS_CACHE_MAX && !memo.contains_key(&(ns_id, typed_id)) {
@@ -122,7 +114,7 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
         if ns == "::oo" {
             st.caches.has_oo_ns_key.set(true);
         }
-        memo.insert((ns_id, typed_id), (st.mutation_ctr.get(), res));
+        memo.insert((ns_id, typed_id), (mctr, res));
     }
     resolved
 }

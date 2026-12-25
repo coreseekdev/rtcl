@@ -772,10 +772,8 @@ pub fn fire_event_script(
     let saved_ns_frame_ids = std::mem::take(&mut interp.ns.ns_frame_ids);
     let saved_ns_level0 = std::mem::take(&mut interp.ns.ns_level0);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
-    let saved_ns = std::mem::replace(
-        &mut interp.current_namespace,
-        interp.syms.borrow_mut().intern("::"),
-    );
+    let root_sym = interp.syms.borrow_mut().intern("::");
+    let saved_ns = interp.replace_current_namespace(root_sym);
     let mut errored = false;
     let saved_log = interp.error_state.save_log_state(true, false);
     interp.push_cmd_frame(crate::interp::tip280::CmdFrameKind::Eval, None, 1);
@@ -790,7 +788,7 @@ pub fn fire_event_script(
     interp.ns.ns_frame_ids = saved_ns_frame_ids;
     interp.ns.ns_level0 = saved_ns_level0;
     interp.phys_call_frame = saved_phys;
-    interp.current_namespace = saved_ns;
+    interp.set_current_namespace(saved_ns);
     // X13/timer-5.1：vwait 停止旗检查（旗名在役且已置 = 中段断出）。
     // E 批：旗随队列走线程级——旗主 = 本事件所有者时才看旗变量
     //（跨 interp 事件的写入由旗主 vwait 循环边界检查覆盖）。

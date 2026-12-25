@@ -201,10 +201,7 @@ pub fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
             return Some(k);
         }
         // Follow namespace import aliases (`info-1.7`, `info-2.4`, `info-6.11`).
-        let q = super::namespace::qualify(
-            interp.syms.borrow().get(interp.current_namespace),
-            &cur_name,
-        );
+        let q = super::namespace::qualify(interp.current_ns_name_str(), &cur_name);
         let next = interp
             .cmd
             .alias_get(&q)
@@ -226,9 +223,8 @@ fn resolve_proc_key_direct(interp: &Interp, name: &str) -> Option<String> {
     if has(interp, name) {
         return Some(name.to_string());
     }
-    if interp.syms.borrow().get(interp.current_namespace) != "::" && !name.starts_with("::") {
-        let qualified =
-            super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), name);
+    if interp.current_ns_name_str() != "::" && !name.starts_with("::") {
+        let qualified = super::namespace::qualify(interp.current_ns_name_str(), name);
         if has(interp, &qualified) {
             return Some(qualified);
         }

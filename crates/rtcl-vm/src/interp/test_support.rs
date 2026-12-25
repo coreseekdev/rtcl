@@ -85,7 +85,7 @@ pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             std::mem::take(&mut interp.ns.ns_frame_ids),
             std::mem::take(&mut interp.ns.ns_level0),
             std::mem::replace(&mut interp.phys_call_frame, (0, None, None)),
-            std::mem::replace(&mut interp.current_namespace, interp.ns_root),
+            interp.replace_current_namespace(interp.ns_root),
         );
         let r = eval(interp, cl);
         (

@@ -1250,7 +1250,7 @@ impl Interp {
         match self.cmd_lookup_ns.take() {
             None => self.dispatch_values_body(args, None),
             Some(ns) => {
-                let mut restore = Some(std::mem::replace(&mut self.current_namespace, ns));
+                let mut restore = Some(self.replace_current_namespace(ns));
                 let r = self.dispatch_values_body(args, Some(&mut restore));
                 // A dispatch that never reached a command (nothing found,
                 // or a handler that was itself not found) ends here.
@@ -1269,10 +1269,12 @@ impl Interp {
     fn end_command_lookup(
         &mut self,
         restore: &mut Option<perf_guard::SymId>,
-    ) -> Option<perf_guard::SymId> {
+    ) -> Option<(perf_guard::SymId, std::rc::Rc<str>)> {
         restore.take().map(|saved| {
-            let lookup = std::mem::replace(&mut self.current_namespace, saved);
-            lookup
+            let lookup = self.current_namespace;
+            let lookup_name = std::rc::Rc::clone(&self.current_ns_name);
+            self.set_current_namespace(saved);
+            (lookup, lookup_name)
         })
     }
 
@@ -1324,17 +1326,19 @@ impl Interp {
 
     fn invoke_looked_up(
         &mut self,
-        looked_up_in: Option<perf_guard::SymId>,
+        looked_up_in: Option<(perf_guard::SymId, std::rc::Rc<str>)>,
         cmd_name: &str,
         args: &[Value],
         f: crate::command::CommandFunc,
     ) -> Result<Value> {
         match looked_up_in {
             None => self.invoke_builtin_traced(cmd_name, args, f),
-            Some(ns) => {
+            Some((ns, ns_name)) => {
                 let saved = self.cmd_lookup_in.replace(ns);
+                let saved_name = self.cmd_lookup_in_name.replace(ns_name);
                 let r = self.invoke_builtin_traced(cmd_name, args, f);
                 self.cmd_lookup_in = saved;
+                self.cmd_lookup_in_name = saved_name;
                 r
             }
         }
@@ -2005,7 +2009,7 @@ impl Interp {
     fn lookup_done(
         &mut self,
         restore: &mut Option<&mut Option<perf_guard::SymId>>,
-    ) -> Option<perf_guard::SymId> {
+    ) -> Option<(perf_guard::SymId, std::rc::Rc<str>)> {
         self.end_command_lookup(restore.as_deref_mut()?)
     }
     /// Full uncaught-error report for the `-f`/`-c` top level: the

@@ -33,11 +33,7 @@ fn alias_known(interp: &Interp, name: &str) -> bool {
     if name.contains("::") {
         return false;
     }
-    let Ok(syms) = interp.syms.try_borrow() else {
-        return false;
-    };
-    let q = crate::interp::commands::namespace::qualify(syms.get(interp.current_namespace), name);
-    drop(syms);
+    let q = crate::interp::commands::namespace::qualify(interp.current_ns_name_str(), name);
     interp.aliases.contains_key(&q)
 }
 
@@ -134,18 +130,7 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[0].as_str();
     // 限定源优先 cmd_lookup_in，无覆盖回落当前 ns；注册键可带/不带前导 ::。
-    let ns = interp.cmd_lookup_in.unwrap_or(interp.current_namespace);
-    let q = {
-        let Ok(syms) = interp.syms.try_borrow() else {
-            return Err(crate::error::Error::runtime(
-                "interpreter symbol table busy",
-                crate::error::ErrorCode::Generic,
-            ));
-        };
-        let q = crate::interp::commands::namespace::qualify(syms.get(ns), name);
-        drop(syms);
-        q
-    };
+    let q = crate::interp::commands::namespace::qualify(interp.lookup_ns_name(), name);
     let alt = q.trim_start_matches("::").to_string();
     let info = interp
         .aliases
@@ -172,10 +157,12 @@ pub fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ins_new,
     ));
     let saved_in = interp.cmd_lookup_in.take();
+    let saved_in_name = interp.cmd_lookup_in_name.take();
     let saved_lookup_ns = interp.cmd_lookup_ns.take();
     interp.cmd_lookup_ns = Some(interp.ns_root);
     let r = interp.dispatch_values(&full_args);
     interp.cmd_lookup_in = saved_in;
+    interp.cmd_lookup_in_name = saved_in_name;
     interp.cmd_lookup_ns = saved_lookup_ns;
     let is_root_rw = saved_rw.is_none();
     interp.ens_rewrite = saved_rw;

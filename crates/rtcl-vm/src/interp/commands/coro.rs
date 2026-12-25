@@ -218,17 +218,7 @@ use std::rc::Rc;
 pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     min_arity!(args, "coroutine", 3, "name cmd ?arg ...?");
     let raw_name = args[1].as_str();
-    let name = {
-        let Ok(syms) = interp.syms.try_borrow() else {
-            return Err(crate::error::Error::runtime(
-                "interpreter symbol table busy",
-                crate::error::ErrorCode::Generic,
-            ));
-        };
-        let qualified = super::namespace::qualify(syms.get(interp.current_namespace), raw_name);
-        drop(syms);
-        qualified
-    };
+    let name = super::namespace::qualify(interp.current_ns_name_str(), raw_name);
     // tclsh allows re-creating a live coroutine of the same name: the
     // new one replaces the old (its resume command is overwritten too).
     interp.coro.coroutines.insert(
@@ -398,7 +388,7 @@ fn boundary_ctx(
     resumer_ns: perf_guard::SymId,
 ) -> Option<String> {
     let moved = crate::interp::extensions::coro_suspend(interp, frames_base);
-    interp.current_namespace = resumer_ns;
+    interp.set_current_namespace(resumer_ns);
     moved
 }
 
@@ -728,22 +718,13 @@ pub fn cmd_coro_resume(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn resolve_record(interp: &Interp, word: &str) -> Option<String> {
-    let cur_ns = interp
-        .syms
-        .try_borrow()
-        .ok()
-        .map(|syms| syms.get(interp.current_namespace).to_string());
+    let cur_ns = interp.current_ns_name_str();
     let candidates = std::iter::once(word.to_string())
         .chain(std::iter::once(format!(
             "::{}",
             word.trim_start_matches("::")
         )))
-        .chain((!word.contains("::")).then(|| {
-            cur_ns
-                .as_deref()
-                .map(|ns| super::namespace::qualify(ns, word))
-                .unwrap_or_else(|| word.to_string())
-        }));
+        .chain((!word.contains("::")).then(|| super::namespace::qualify(cur_ns, word)));
     candidates
         .into_iter()
         .find(|k| interp.coro.coroutines.contains_key(k))
@@ -819,7 +800,7 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
     }
     // 回放语境 ns：栈顶帧的 ns（proc 帧——call_proc 推进器维护的语境）；
     // 无帧回放（frameless 单元挂起）→ 创建语境 ns（body_ns）。
-    interp.current_namespace = interp.frames.last().and_then(|f| f.ns).unwrap_or(body_ns);
+    interp.set_current_namespace(interp.frames.last().and_then(|f| f.ns).unwrap_or(body_ns));
     interp.coro.coro_ctx = Some(CoroCtx {
         name: name.to_string(),
         cmd_base,
@@ -1214,7 +1195,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         pending: None,
     });
     let saved_ns = interp.current_namespace;
-    when!(let Some(ns) = interp.frames.last().and_then(|f| f.ns), interp.current_namespace = ns);
+    when!(let Some(ns) = interp.frames.last().and_then(|f| f.ns), interp.set_current_namespace(ns));
     let r = interp.dispatch_values(&cmd_vals);
     // 原样归还：帧（**回到记录**——drain 走的帧必须归还，否则记录
     // 失帧，后续 probe/resume 全空）/深度/名字空间/OO 语境（frame_depth
@@ -1225,7 +1206,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let restored = interp.frames.drain(frames_base..).collect::<Vec<_>>();
     interp.coro.coro_ctx = None;
     interp.limits.call_depth = saved_depth;
-    interp.current_namespace = saved_ns;
+    interp.set_current_namespace(saved_ns);
     interp.cmd_frames = saved_cmd_frames;
     if let Some(rec) = interp.coro.coroutines.get_mut(&name) {
         rec.frames = restored;

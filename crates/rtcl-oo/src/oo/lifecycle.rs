@@ -355,10 +355,7 @@ pub(super) fn oo_create_with_ns(
     if rest.len() < 2 {
         oo_bail!(wrong typed; 3; 2 + rest.len(); "objectName namespaceName ?arg ...?");
     }
-    let ns = qualify(
-        &interp.syms.borrow().get(interp.current_namespace),
-        rest[1].as_str(),
-    );
+    let ns = qualify(interp.current_ns_name_str(), rest[1].as_str());
     if interp.ns_exists(&ns) {
         oo_bail!(msg format!("can't create namespace \"{ns}\": already exists"));
     }
@@ -494,10 +491,7 @@ fn oo_create_inner(
     if name_typed.is_empty() {
         oo_bail!(interp; ec::TCL_OO_EMPTY_NAME; "object name must not be empty");
     }
-    let canonical = qualify(
-        &interp.syms.borrow().get(interp.current_namespace),
-        &name_typed,
-    );
+    let canonical = qualify(interp.current_ns_name_str(), &name_typed);
     ensure_parent_namespaces(interp, &canonical);
     if command_exists_any(interp, &canonical) {
         oo_bail!(interp; ec::TCL_OO_OVERWRITE_OBJECT; format!("can't create object \"{name_typed}\": command already exists with that name"));
@@ -692,10 +686,8 @@ fn ctor_cache_key(target: u32) -> ChainCacheKey {
 #[inline]
 pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[ChainEntry]>> {
     if let Some(cid) = oo!(interp).lookup_name(class_key) {
-        if let Some(chain) = oo!(interp)
-            .caches
-            .get_chain(ctor_cache_key(cid), oo!(interp).mutation_ctr.get())
-        {
+        let mctr = scalar_u64(interp, "mutation_ctr");
+        if let Some(chain) = oo!(interp).caches.get_chain(ctor_cache_key(cid), mctr) {
             return if chain.is_empty() { None } else { Some(chain) };
         }
     }
@@ -730,7 +722,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
         Rc::from(out)
     };
     let cid = oo_mut!(interp).intern_name(class_key);
-    let mctr = oo!(interp).mutation_ctr.get();
+    let mctr = scalar_u64(interp, "mutation_ctr");
     oo_mut!(interp)
         .caches
         .put_chain(ctor_cache_key(cid), mctr, Rc::clone(&chain));
@@ -742,9 +734,8 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
 }
 #[inline]
 pub(super) fn bump_mutation_stamp(interp: &mut Interp) {
-    oo!(interp)
-        .mutation_ctr
-        .set(oo!(interp).mutation_ctr.get() + 1);
+    let next = scalar_u64(interp, "mutation_ctr") + 1;
+    scalar_u64_set(interp, "mutation_ctr", next);
     let any_cf = oo!(interp)
         .objects
         .values()
@@ -1189,11 +1180,11 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         if interp.ns_exists(&canon_ns) {
             oo_bail!(msg format!("{ns} refers to an existing namespace"));
         }
-        let full = qualify(&interp.syms.borrow().get(interp.current_namespace), &name);
+        let full = qualify(interp.current_ns_name_str(), &name);
         (name, full, Some(canon_ns))
     } else if args.len() == 3 {
         let name = args[2].as_str().to_string();
-        let full = qualify(&interp.syms.borrow().get(interp.current_namespace), &name);
+        let full = qualify(interp.current_ns_name_str(), &name);
         (name, full, None)
     } else {
         let id = oo!(interp).alloc_obj_id(interp);
@@ -1303,10 +1294,7 @@ pub(crate) extern "Rust" fn cmd_namespace_entry(
         if is_delete {
             let mut victims: Vec<String> = Vec::new();
             for arg in &args[2..] {
-                let qualified = qualify(
-                    &interp.syms.borrow().get(interp.current_namespace),
-                    arg.as_str(),
-                ); /* perf-lint:expect(PERF012, reason = "once-per-operation prefix construction") */
+                let qualified = qualify(interp.current_ns_name_str(), arg.as_str()); /* perf-lint:expect(PERF012, reason = "once-per-operation prefix construction") */
                 let cmd_prefix = format!("{qualified}::");
                 for k in creation_order_get(interp) {
                     if victims.contains(&k) {

@@ -732,15 +732,7 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
     // Resolve unqualified alias names inside the caller's current namespace
     // (e.g. `::tcltest::cleanupTests` calling `ReportToParent` which was
     // aliased as `::tcltest::ReportToParent` in `package.test`).
-    let qualified = {
-        let Ok(syms) = child.syms.try_borrow() else {
-            return Err(crate::error::Error::runtime(
-                "interpreter symbol table busy",
-                crate::error::ErrorCode::Generic,
-            ));
-        };
-        super::namespace::qualify(syms.get(child.current_namespace), name)
-    };
+    let qualified = super::namespace::qualify(child.current_ns_name_str(), name);
     let (resolved_name, alias) =
         if let Some(a) = lookup(&child.sub.cross_aliases, &qualified).cloned() {
             (qualified, a)
@@ -1587,7 +1579,7 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value], ns_ctx: Option<String>) ->
             interp.ensure_ns_path(ns);
             interp.syms.borrow_mut().intern(ns.as_str())
         };
-        std::mem::replace(&mut interp.current_namespace, ns_sym)
+        interp.replace_current_namespace(ns_sym)
     });
     let saved_frames = if ns_ctx.is_some() {
         Some(std::mem::take(&mut interp.frames))
@@ -1599,7 +1591,7 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value], ns_ctx: Option<String>) ->
         interp.frames = frames;
     }
     if let Some(saved) = saved_ns {
-        interp.current_namespace = saved;
+        interp.set_current_namespace(saved);
     }
     r
 }
@@ -2102,13 +2094,13 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             find_checked(interp, path)?;
             return run(interp, path, move |child| {
                 let saved_ns = child.current_namespace;
-                child.current_namespace = child.ns_root;
+                child.set_current_namespace(child.ns_root);
                 let out = match value {
                     Some(v) => child.set_var(&name, v).and_then(|_| child.read_var(&name)),
                     None => child.read_var(&name),
                 }
                 .map_err(|e| child_read_failure(child, &e));
-                child.current_namespace = saved_ns;
+                child.set_current_namespace(saved_ns);
                 out
             });
         }

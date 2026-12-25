@@ -1527,7 +1527,7 @@ fn exec_bytecode_with(
     let ts_saved = interp.top_slots.take();
     let top_active = code.toplevel_slots
             && interp.frames.is_empty()
-            && interp.syms.try_borrow().ok().is_some_and(|s| s.get(interp.current_namespace) == "::")
+            && interp.current_ns_name_str() == "::"
             && interp.interactive_link.is_none()
             && interp.debug.n_trace_hosts == 0
             // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——

@@ -249,9 +249,7 @@ impl Interp {
             // only; tail-call targets recompute from their own names.
             {
                 let def_ns = match ns_override.take() {
-                    Some(ov) if self.syms.borrow().get(self.current_namespace) == ov => {
-                        self.current_namespace
-                    }
+                    Some(ov) if self.current_ns_name_str() == ov => self.current_namespace,
                     Some(ov) => self
                         .frames
                         .last()
@@ -262,7 +260,7 @@ impl Interp {
                 };
                 // SymId 值等 + Copy：原「同分配即免 clone」的身份检查写
                 // 化简为普通赋值（interned 同名同 id， churn 天然为零）。
-                self.current_namespace = def_ns;
+                self.set_current_namespace(def_ns);
                 // 根命名空间从不删除 → epoch 恒 0，省掉每调用的
                 // ns_epochs 哈希查询（全局 proc 是绝对热路径）。
                 let def_ns_epoch = if def_ns == self.ns_root {
@@ -886,7 +884,7 @@ impl Interp {
             self.array_searches.retain(|k, _| !frame_host(k));
             self.array_stamps.retain(|k, _| !frame_host(k));
         }
-        self.current_namespace = prev_namespace;
+        self.set_current_namespace(prev_namespace);
         self.limits.call_depth -= 1;
         self.pop_cmd_frame();
         self.phys_call_frame = saved_phys;
@@ -1124,14 +1122,8 @@ fn proc_phys_meta(def: &ProcDef, fq: Option<&str>) -> (Option<Rc<str>>, Option<R
 /// and `a::p` that dispatched the wrong proc. Targets this misses (an
 /// import alias, a built-in) take the ordinary dispatch path.
 fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, String)> {
-    if interp.syms.borrow().get(interp.current_namespace) != "::"
-        && !name.starts_with("::")
-        && !has_double_colon(name)
-    {
-        let qualified = super::commands::namespace::qualify(
-            interp.syms.borrow().get(interp.current_namespace),
-            name,
-        );
+    if interp.current_ns_name_str() != "::" && !name.starts_with("::") && !has_double_colon(name) {
+        let qualified = super::commands::namespace::qualify(interp.current_ns_name_str(), name);
         if let Some(p) = interp.cmd.proc_get(&qualified) {
             return Some((Rc::clone(p), qualified));
         }
@@ -1288,7 +1280,7 @@ fn ns_of_qualified(interp: &mut Interp, name: &str) -> perf_guard::SymId {
                         return ns;
                     }
                 }
-                if interp.syms.borrow().get(interp.current_namespace) == prefix {
+                if interp.current_ns_name_str() == prefix {
                     return interp.current_namespace;
                 }
                 return interp.syms.borrow_mut().intern(prefix);
@@ -1408,10 +1400,8 @@ impl Interp {
             let def = self.cmd.proc_get(self.syms.borrow().get(key_id))?;
             return compiled_of(def);
         }
-        let qualified = crate::interp::commands::namespace::qualify(
-            self.syms.borrow().get(self.current_namespace),
-            name,
-        );
+        let qualified =
+            crate::interp::commands::namespace::qualify(self.current_ns_name_str(), name);
         let global = format!("::{}", name.trim_start_matches("::"));
         for cand in [name.to_string(), qualified, global] {
             if let Some(def) = self.cmd.proc_get(cand.as_str()) {

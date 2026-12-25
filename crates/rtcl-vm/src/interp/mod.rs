@@ -1024,6 +1024,10 @@ pub struct Interp {
     /// `ns`/`call_ns` records.  Names built fresh (qualify, ns eval) move
     /// their String in via `Rc::from`, which reuses the allocation.
     pub current_namespace: perf_guard::SymId,
+    /// Current namespace name kept as data alongside [`Self::current_namespace`]
+    /// so dispatch/query paths read it without borrowing the shared symbol arena.
+    // perf-lint:expect(PERF001, reason = "namespace name data register mirrored at namespace switch points")
+    pub current_ns_name: std::rc::Rc<str>,
     /// tclsh's `lookupNsPtr`: the namespace the *next* command dispatch
     /// resolves its command name in, instead of the current one.  Set by a
     /// `tailcall` to anything but a proc (TclNRTailcallEval): the command
@@ -1038,6 +1042,9 @@ pub struct Interp {
     /// here.
     // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub cmd_lookup_in: Option<perf_guard::SymId>,
+    /// Namespace name paired with [`Self::cmd_lookup_in`] when a lookup override
+    /// is active (data register, no symbol-arena borrow at alias/command query).
+    pub cmd_lookup_in_name: Option<std::rc::Rc<str>>,
     /// Interpreter-owned zero-leak symbol arena (`perf_guard::StringArena`):
     /// single contiguous UTF-8 buffer addressed by 4-byte `SymId`, freed on `Drop`.
     pub syms: std::rc::Rc<std::cell::RefCell<perf_guard::StringArena>>,
@@ -1561,8 +1568,10 @@ impl Interp {
             result: Value::empty(),
             pkg: components::PackageState::default(),
             current_namespace: root_ns_init,
+            current_ns_name: std::rc::Rc::from("::"),
             cmd_lookup_ns: None,
             cmd_lookup_in: None,
+            cmd_lookup_in_name: None,
             sub: components::ChildInterpState::default(),
             host: components::HostServices::default(),
             shared,
@@ -3111,13 +3120,11 @@ impl Interp {
     /// in the current namespace, if one was cached under the live
     /// command-table generation.  Two Fx hashes, zero allocations.
     pub fn cmd_cache_get(&self, name: &str) -> Option<ResolvedCmd> {
-        if self.syms.borrow().get(self.current_namespace) == "::" {
+        if self.current_ns_name_str() == "::" {
             let cached = self.cmd_cache_root.get(name)?;
             return (cached.gen == self.cmd.generation).then(|| cached.target.clone());
         }
-        let inner = self
-            .cmd_cache
-            .get(self.syms.borrow().get(self.current_namespace))?;
+        let inner = self.cmd_cache.get(self.current_ns_name_str())?;
         let cached = inner.get(name)?;
         (cached.gen == self.cmd.generation).then(|| cached.target.clone())
     }
@@ -3136,7 +3143,8 @@ impl Interp {
             gen: self.cmd.generation,
             target,
         };
-        if self.syms.borrow().get(self.current_namespace) == "::" {
+        let ns_name = std::rc::Rc::clone(&self.current_ns_name);
+        if &*ns_name == "::" {
             if self
                 .cmd_cache_root
                 .insert(name.to_string(), entry)
@@ -3146,10 +3154,7 @@ impl Interp {
             }
             return;
         }
-        match self
-            .cmd_cache
-            .get_mut(self.syms.borrow().get(self.current_namespace))
-        {
+        match self.cmd_cache.get_mut(&*ns_name) {
             Some(inner) => {
                 if inner.insert(name.to_string(), entry).is_none() {
                     self.cmd_cache_len += 1;
@@ -3158,10 +3163,7 @@ impl Interp {
             None => {
                 let mut inner: VarMap<CachedCmd> = VarMap::default();
                 inner.insert(name.to_string(), entry);
-                self.cmd_cache.insert(
-                    self.syms.borrow().get(self.current_namespace).to_string(),
-                    inner,
-                );
+                self.cmd_cache.insert(ns_name.to_string(), inner);
                 self.cmd_cache_len += 1;
             }
         }
@@ -4181,6 +4183,40 @@ impl Drop for Interp {
 impl Interp {
     /// Current namespace name as an owned string.
     pub fn current_ns_name(&self) -> String {
-        self.syms.borrow().get(self.current_namespace).to_string()
+        self.current_ns_name.to_string()
+    }
+
+    /// Current namespace name read directly from the interpreter data register.
+    #[inline]
+    pub fn current_ns_name_str(&self) -> &str {
+        &self.current_ns_name
+    }
+
+    /// Switch the current namespace and update its data-register name together.
+    #[inline]
+    pub fn set_current_namespace(&mut self, ns: perf_guard::SymId) {
+        if ns == self.current_namespace {
+            return;
+        }
+        self.current_namespace = ns;
+        self.current_ns_name = std::rc::Rc::from(self.syms.borrow().get(ns));
+    }
+
+    /// Replace the current namespace, returning the previous `SymId` and
+    /// keeping the data-register name synchronized.
+    #[inline]
+    pub fn replace_current_namespace(&mut self, ns: perf_guard::SymId) -> perf_guard::SymId {
+        let previous = self.current_namespace;
+        self.set_current_namespace(ns);
+        previous
+    }
+
+    /// Namespace name paired with an active command lookup override, or the
+    /// current namespace name when no override is active.
+    #[inline]
+    pub fn lookup_ns_name(&self) -> &str {
+        self.cmd_lookup_in_name
+            .as_deref()
+            .unwrap_or(&self.current_ns_name)
     }
 }

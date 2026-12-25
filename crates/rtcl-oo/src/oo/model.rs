@@ -619,7 +619,6 @@ pub(crate) struct OoState {
     pub interner: perf_guard::StringArena,
     pub objects: FxMapK<u32, OoObject>,
     pub active: Vec<ActiveMethod>,
-    pub mutation_ctr: std::cell::Cell<u64>,
     pub caches: OoCaches,
     /// Coroutine snapshot tokens → saved ActiveMethod stacks (owned by
     /// module state; core only carries opaque token strings across freeze).
@@ -727,17 +726,14 @@ fn materialize_virtual(
     let cand = if old_name.starts_with("::") {
         normalise(old_name)
     } else if old_name.contains("::") {
-        let q = qualify(
-            &interp.syms.borrow().get(interp.current_namespace),
-            old_name,
-        );
+        let q = qualify(interp.current_ns_name_str(), old_name);
         if resolve(interp, &q).is_some() {
             q
         } else {
             format!("::{old_name}")
         }
     } else if old_name == bare {
-        qualify(&interp.syms.borrow().get(interp.current_namespace), bare)
+        qualify(interp.current_ns_name_str(), bare)
     } else {
         return;
     };

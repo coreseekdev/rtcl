@@ -679,8 +679,7 @@ pub fn frame_level0(frame: &CallFrame) -> String {
 /// op index of the `Call`/`DynCall` op, sorted): shared through the pool
 /// entry so one pool probe per `exec_bytecode` reaches every depth
 /// executing the unit.
-// perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
-pub type CmdSites = Rc<core::cell::Cell<Vec<(u32, CmdSite)>>>;
+pub type CmdSites = page_table::PageId;
 
 /// One loaded unit's pooled constants plus its call-site token table —
 /// the pair [`Interp::const_pool_get`] hands the executor (a single pool
@@ -703,12 +702,9 @@ pub struct ConstPoolEntry {
     /// both `PushConst` (u16) and `PushConstWide` (u32), which index the
     /// same table.
     pub values: Rc<[Value]>,
-    /// Per-call-site resolved-command tokens (tclsh caches a resolved
-    /// `Command *` on its invoke instructions the same way): keyed by the
-    /// op index of the `Call`/`DynCall` op, sorted.  Shared through the
-    /// entry so one pool probe per `exec_bytecode` reaches both the
-    /// constants and these — the executor pays no per-call hashing.
-    // perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
+    /// Page-backed per-call-site resolved-command tokens (tclsh caches a
+    /// resolved `Command *` on its invoke instructions the same way):
+    /// typed `Vec<(pc, CmdSite)>` page sorted by pc.
     pub sites: CmdSites,
 }
 
@@ -3193,14 +3189,13 @@ impl Interp {
     pub fn clear_compile_caches(&mut self) {
         self.cc.parse_cache.clear();
         self.cc.bytecode_cache.clear();
-        self.cc.const_pool.clear();
-        self.cc.const_pool_pages.clear();
+        self.clear_const_pools();
         self.cc.parse_cache_bytes = 0;
         self.cc.bytecode_cache_bytes = 0;
         self.cc.const_pool_bytes = 0;
     }
 
-    fn make_const_pool_entry(code: &Rc<ByteCode>) -> Option<(ConstPoolEntry, usize)> {
+    fn make_const_pool_values(code: &Rc<ByteCode>) -> Option<(Rc<[Value]>, usize)> {
         if code.constants().is_empty() {
             return None;
         }
@@ -3220,14 +3215,31 @@ impl Interp {
             }
         }
         let value_bytes: usize = values.iter().map(|v| v.as_str().len() + 32).sum();
-        Some((
-            ConstPoolEntry {
-                code: Rc::clone(code),
-                values,
-                sites: Rc::default(),
-            },
-            value_bytes,
-        ))
+        Some((values, value_bytes))
+    }
+
+    fn alloc_site_page(&mut self) -> CmdSites {
+        self.pages
+            .alloc_typed_page_id(page_table::PageKind::Data, Vec::<(u32, CmdSite)>::new())
+    }
+
+    fn release_site_page(&mut self, page: CmdSites) {
+        let page_no = page.page_no();
+        self.pages.retire_page(page_no);
+        self.pages.release_retired(page_no);
+        self.pages.recycle_released(page_no);
+    }
+
+    fn clear_const_pools(&mut self) {
+        let ptr = std::mem::take(&mut self.cc.const_pool);
+        let page_map = std::mem::take(&mut self.cc.const_pool_pages);
+        self.cc.const_pool_bytes = 0;
+        for (_, entry) in ptr {
+            self.release_site_page(entry.sites);
+        }
+        for (_, entry) in page_map {
+            self.release_site_page(entry.sites);
+        }
     }
 
     fn const_pool_make_room(&mut self, value_bytes: usize) {
@@ -3235,9 +3247,7 @@ impl Interp {
         if self.cc.const_pool.len() + self.cc.const_pool_pages.len() >= CONST_POOL_MAX
             || self.cc.const_pool_bytes + value_bytes > CONST_POOL_BYTE_BUDGET
         {
-            self.cc.const_pool.clear();
-            self.cc.const_pool_pages.clear();
-            self.cc.const_pool_bytes = 0;
+            self.clear_const_pools();
         }
     }
 
@@ -3245,21 +3255,37 @@ impl Interp {
     /// non-page units (eval/boot/module payloads).
     // perf-lint:expect(PERF009, reason = "keys const_pool by Rc::as_ptr and pins Rc::clone(code)")
     pub fn const_pool_insert(&mut self, code: &Rc<ByteCode>) {
-        let Some((entry, value_bytes)) = Self::make_const_pool_entry(code) else {
+        let Some((values, value_bytes)) = Self::make_const_pool_values(code) else {
             return;
         };
         self.const_pool_make_room(value_bytes);
-        self.cc.const_pool.insert(Rc::as_ptr(code) as usize, entry);
+        let sites = self.alloc_site_page();
+        self.cc.const_pool.insert(
+            Rc::as_ptr(code) as usize,
+            ConstPoolEntry {
+                code: Rc::clone(code),
+                values,
+                sites,
+            },
+        );
         self.cc.const_pool_bytes += value_bytes;
     }
 
     /// Materialise a page-installed unit's constants keyed by its `CodeAddr`.
-    pub fn const_pool_insert_at(&mut self, addr: page_table::CodeAddr, code: &Rc<ByteCode>) {
-        let Some((entry, value_bytes)) = Self::make_const_pool_entry(code) else {
+    pub fn const_pool_insert_at(&mut self, addr: CodeAddr, code: &Rc<ByteCode>) {
+        let Some((values, value_bytes)) = Self::make_const_pool_values(code) else {
             return;
         };
         self.const_pool_make_room(value_bytes);
-        self.cc.const_pool_pages.insert(addr, entry);
+        let sites = self.alloc_site_page();
+        self.cc.const_pool_pages.insert(
+            addr,
+            ConstPoolEntry {
+                code: Rc::clone(code),
+                values,
+                sites,
+            },
+        );
         self.cc.const_pool_bytes += value_bytes;
     }
 
@@ -3267,6 +3293,16 @@ impl Interp {
         if let Some(entry) = self.cc.const_pool_pages.remove(&addr) {
             let bytes: usize = entry.values.iter().map(|v| v.as_str().len() + 32).sum();
             self.cc.const_pool_bytes = self.cc.const_pool_bytes.saturating_sub(bytes);
+            self.release_site_page(entry.sites);
+        }
+    }
+
+    pub fn const_pool_remove_code(&mut self, code: &ByteCode) {
+        let key = code as *const ByteCode as usize;
+        if let Some(entry) = self.cc.const_pool.remove(&key) {
+            let bytes: usize = entry.values.iter().map(|v| v.as_str().len() + 32).sum();
+            self.cc.const_pool_bytes = self.cc.const_pool_bytes.saturating_sub(bytes);
+            self.release_site_page(entry.sites);
         }
     }
 
@@ -3277,26 +3313,28 @@ impl Interp {
     // perf-lint:expect(PERF009, reason = "matches cached CallSite entries by Rc::ptr_eq(def)")
     pub fn purge_proc_artifacts(&mut self, def: &Rc<ProcDef>) {
         if let Some(addr) = def.compiled {
-            self.cc.const_pool_pages.remove(&addr);
+            self.const_pool_evict_at(addr);
             if let Some(code) = self.pages.bytecode_rc(addr) {
-                self.cc.const_pool.remove(&(Rc::as_ptr(&code) as usize));
+                self.const_pool_remove_code(&code);
                 crate::interp::vm_exec::run_bytecode_retire_hook(Rc::as_ptr(&code));
             }
             self.pages.retire(addr);
         }
-        let entries = self
+        let site_pages: Vec<CmdSites> = self
             .cc
             .const_pool
             .values()
-            .chain(self.cc.const_pool_pages.values());
-        for entry in entries {
-            let mut sites = entry.sites.take();
-            for (_, site) in sites.iter_mut() {
-                if site.def.as_ref().is_some_and(|d| Rc::ptr_eq(d, def)) {
-                    site.def = None;
+            .chain(self.cc.const_pool_pages.values())
+            .map(|entry| entry.sites)
+            .collect();
+        for page in site_pages {
+            if let Some(cells) = self.pages.typed_mut_by_id::<Vec<(u32, CmdSite)>>(page) {
+                for (_, site) in cells.iter_mut() {
+                    if site.def.as_ref().is_some_and(|d| Rc::ptr_eq(d, def)) {
+                        site.def = None;
+                    }
                 }
             }
-            entry.sites.set(sites);
         }
     }
 
@@ -3307,14 +3345,14 @@ impl Interp {
         self.cc
             .const_pool
             .get(&(code as *const ByteCode as usize))
-            .map(|e| (Rc::clone(&e.values), Rc::clone(&e.sites)))
+            .map(|e| (Rc::clone(&e.values), e.sites))
     }
 
     pub fn const_pool_get_at(&self, addr: page_table::CodeAddr) -> Option<LoadedUnitParts> {
         self.cc
             .const_pool_pages
             .get(&addr)
-            .map(|e| (Rc::clone(&e.values), Rc::clone(&e.sites)))
+            .map(|e| (Rc::clone(&e.values), e.sites))
     }
 
     /// P1 单点失效入口（ARCH-TODO「Interp 状态骨架」）：一切命令表 /

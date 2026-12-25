@@ -1901,8 +1901,22 @@ mod tests {
             .cc
             .const_pool
             .contains_key(&(Rc::as_ptr(&code) as usize)));
+        let sites = interp
+            .cc
+            .const_pool_pages
+            .get(&addr)
+            .expect("page const entry")
+            .sites;
+        assert!(interp
+            .pages
+            .typed_by_id::<Vec<(u32, crate::interp::CmdSite)>>(sites)
+            .is_some());
         assert_eq!(interp.eval("page_pool_probe").unwrap().as_int(), Some(111));
         interp.eval("rename page_pool_probe {}").unwrap();
         assert!(!interp.cc.const_pool_pages.contains_key(&addr));
+        assert!(interp
+            .pages
+            .typed_by_id::<Vec<(u32, crate::interp::CmdSite)>>(sites)
+            .is_none());
     }
 }

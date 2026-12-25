@@ -4698,9 +4698,11 @@ fn lookup_cmd_site(
     Option<Rc<super::ProcDef>>,
     Option<Rc<super::EnsembleDef>>,
 )> {
-    let slots = st.cmd_sites.as_ref()?;
-    let cells = slots.take();
-    let hit = cells
+    let page = st.cmd_sites?;
+    let cells = interp
+        .pages
+        .typed_by_id::<Vec<(u32, super::CmdSite)>>(page)?;
+    cells
         .binary_search_by_key(&pc, |(p, _)| *p)
         .ok()
         .and_then(|i| {
@@ -4709,9 +4711,7 @@ fn lookup_cmd_site(
                 && s.name.as_ref() == name
                 && s.ns == interp.current_namespace;
             valid.then(|| (s.target, s.def.clone(), s.ens_def.clone()))
-        });
-    slots.set(cells);
-    hit
+        })
 }
 
 /// Backfill the call-site token from the resolution `full` just cached.
@@ -4730,7 +4730,7 @@ fn backfill_cmd_site(interp: &mut Interp, st: &VmState, pc: u32, name: &str) {
         super::ResolvedCmd::Ensemble(id) => ensemble_by_sym(interp, *id),
         _ => None,
     };
-    let Some(slots) = &st.cmd_sites else {
+    let Some(page) = st.cmd_sites else {
         return;
     };
     let site = super::CmdSite {
@@ -4741,12 +4741,16 @@ fn backfill_cmd_site(interp: &mut Interp, st: &VmState, pc: u32, name: &str) {
         def,
         ens_def,
     };
-    let mut v = slots.take();
-    match v.binary_search_by_key(&pc, |(p, _)| *p) {
-        Ok(i) => v[i].1 = site,
-        Err(i) => v.insert(i, (pc, site)),
+    let Some(cells) = interp
+        .pages
+        .typed_mut_by_id::<Vec<(u32, super::CmdSite)>>(page)
+    else {
+        return;
+    };
+    match cells.binary_search_by_key(&pc, |(p, _)| *p) {
+        Ok(i) => cells[i].1 = site,
+        Err(i) => cells.insert(i, (pc, site)),
     }
-    slots.set(v);
 }
 
 fn dispatch_site(

@@ -174,10 +174,7 @@ impl Interp {
         // 启动期库单元只执行一次：执行结束后撤掉 const_pool 对顶层单元的
         // 钉留（否则 ByteCode/Site/源码副本随 pool 常驻到解释器结束；
         // 过程体另有独立编译单元，不依赖顶层单元）。
-        if let Some(entry) = self.cc.const_pool.remove(&(Rc::as_ptr(code) as usize)) {
-            let bytes: usize = entry.values.iter().map(|v| v.as_str().len() + 32).sum();
-            self.cc.const_pool_bytes = self.cc.const_pool_bytes.saturating_sub(bytes);
-        }
+        self.const_pool_remove_code(code);
         r
     }
 

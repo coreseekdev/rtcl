@@ -2384,6 +2384,11 @@ impl Interp {
         self.syms.borrow_mut().intern(s)
     }
 
+    #[inline]
+    pub fn sym_intern_shared(&self, s: &str) -> perf_guard::SymId {
+        self.syms.borrow_mut().intern(s)
+    }
+
     /// Resolve a `SymId` to an owned UTF-8 string in O(1) (plus one allocation).
     /// `RefCell` guard cannot outlive the method — callers receive owned data.
     #[inline]

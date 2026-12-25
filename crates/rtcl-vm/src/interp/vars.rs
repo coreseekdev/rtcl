@@ -358,10 +358,10 @@ impl Interp {
     /// `trace add variable X`（X 为 `variable` 声明的帧别名）落在
     /// ::ns::X 本体，qualified 读同触发（9.1 tcltest Option 机制钉形）。
     pub fn frame_upvar_global(&self, name: &str) -> Option<String> {
-        let sym = self.syms.borrow_mut().intern(name);
+        let sym = self.sym_intern_shared(name);
         let last = self.frames.len().checked_sub(1)?;
         let g = self.follow_frame_upvar_global((last, sym))?;
-        let key = self.syms.borrow().get(g).to_string();
+        let key = self.sym_str(g);
         // 绝对形返回：链接落点已越过 ns 语境（upvar #0 的根 ns
         // 臂存**裸**键 "P(k)"；`variable` 链存限定键）——若按
         // 裸形交还，trace add 的下游 resolve_loc 会把 "P(k)" 再
@@ -711,7 +711,7 @@ impl Interp {
         if self.var_arena.root().link_of(array_name).is_some() {
             return None;
         }
-        let array_sym = self.syms.borrow().lookup(array_name);
+        let array_sym = self.sym_lookup(array_name);
         if let Some(i) = self.var_frame_idx() {
             let frame = self.frames.get_mut(i)?;
             if frame.upvars.is_empty() || !array_sym.is_some_and(|s| frame.upvars.contains_key(&s))
@@ -1358,7 +1358,7 @@ impl Interp {
         let hidden = |name: &str| {
             frame
                 .hide_local
-                .is_some_and(|h| self.syms.borrow().lookup(name) == Some(h))
+                .is_some_and(|h| self.sym_lookup(name) == Some(h))
         };
         let mut names: Vec<String> = Vec::new();
         // 1. Compiled locals, in the slot table's order.  Listed while a
@@ -1452,21 +1452,19 @@ impl Interp {
             let frame = &self.frames[idx];
             if let Some(link) = frame.upvar_get(&self.syms, name) {
                 return match link {
-                    UpvarLink::Global(gname) => VarLoc::Global(
-                        self.follow_flat_key(self.syms.borrow().get(*gname).to_string()),
-                    ),
+                    UpvarLink::Global(gname) => {
+                        VarLoc::Global(self.follow_flat_key(self.sym_str(*gname)))
+                    }
                     UpvarLink::Frame {
                         frame_index,
                         var_name,
                     } => VarLoc::Frame(*frame_index, *var_name),
                     // A dead link reads (and exists) against the alias's
                     // seeded local copy; writes are rejected in set_var.
-                    UpvarLink::Dead { .. } => {
-                        VarLoc::Frame(idx, self.syms.borrow_mut().intern(name))
-                    }
+                    UpvarLink::Dead { .. } => VarLoc::Frame(idx, self.sym_intern_shared(name)),
                 };
             }
-            return VarLoc::Frame(idx, self.syms.borrow_mut().intern(name));
+            return VarLoc::Frame(idx, self.sym_intern_shared(name));
         }
         // No proc variable frame: the current namespace's own table —
         // Tcl 9 resolved the bare name with TCL_NAMESPACE_ONLY whenever
@@ -1493,9 +1491,9 @@ impl Interp {
             let frame = &self.frames[idx];
             if let Some(link) = frame.upvar_get(&self.syms, name) {
                 return match link {
-                    UpvarLink::Global(gname) => VarLoc::Global(
-                        self.follow_flat_key(self.syms.borrow().get(*gname).to_string()),
-                    ),
+                    UpvarLink::Global(gname) => {
+                        VarLoc::Global(self.follow_flat_key(self.sym_str(*gname)))
+                    }
                     UpvarLink::Frame {
                         frame_index,
                         var_name,
@@ -1507,7 +1505,7 @@ impl Interp {
                         .map_or(VarLoc::Missing, |sym| VarLoc::Frame(idx, sym)),
                 };
             }
-            return match self.syms.borrow().lookup(name) {
+            return match self.sym_lookup(name) {
                 Some(sym) => VarLoc::Frame(idx, sym),
                 None if frame.is_compiled_local(name, &self.pages) => {
                     VarLoc::FrameOwned(idx, name.to_string())
@@ -1557,7 +1555,7 @@ impl Interp {
                         matches!(
                             l,
                             UpvarLink::Global(g)
-                                if self.syms.borrow().get(*g) == k.as_str()
+                                if self.sym_eq(*g, k.as_str())
                         )
                     })
             });
@@ -1923,7 +1921,7 @@ impl Interp {
                 // deleted mid-proc still reads the local copy the
                 // `variable` command seeded.
                 Some(UpvarLink::Global(gname)) => {
-                    let key = self.follow_flat_key(self.syms.borrow().get(*gname).to_string());
+                    let key = self.follow_flat_key(self.sym_str(*gname));
                     return self
                         .global_get(&key)
                         .or_else(|| frame_local_get(frame, name));
@@ -1991,7 +1989,7 @@ impl Interp {
                     // probe in place first (one hash, no key churn) — the
                     // unconditional insert dropped and re-stored the key
                     // String per write.
-                    let key = self.follow_flat_key(self.syms.borrow().get(gname).to_string());
+                    let key = self.follow_flat_key(self.sym_str(gname));
                     if !self.global_overwrite(&key, &value) {
                         self.global_insert(key, value);
                     }
@@ -2000,8 +1998,9 @@ impl Interp {
                     frame_index,
                     var_name,
                 } => {
+                    let name = self.sym_str(var_name);
                     if let Some(f) = self.frames.get_mut(frame_index) {
-                        frame_local_insert(f, self.syms.borrow().get(var_name).to_string(), value);
+                        frame_local_insert(f, name, value);
                     }
                 }
                 // Writes through dead links error in set_var before
@@ -2042,7 +2041,7 @@ impl Interp {
         if let Some(frame) = self.var_frame() {
             match frame.upvar_get(&self.syms, name) {
                 Some(UpvarLink::Global(g)) => {
-                    let key = self.syms.borrow().get(*g).to_string();
+                    let key = self.sym_str(*g);
                     self.link_follow(&key).unwrap_or(key).contains('(')
                 }
                 _ => false,
@@ -2067,10 +2066,10 @@ impl Interp {
         for (fi, f) in self.frames.iter().enumerate() {
             for (n, l) in f.upvars.iter() {
                 if let UpvarLink::Global(g) = l {
-                    let gk = self.syms.borrow().get(*g).to_string();
+                    let gk = self.sym_str(*g);
                     let flat = self.link_follow(&gk).unwrap_or(gk);
                     if flat == key {
-                        dead.push((fi, self.syms.borrow().get(*n).to_string()));
+                        dead.push((fi, self.sym_str(*n)));
                     }
                 }
             }
@@ -2134,7 +2133,7 @@ impl Interp {
         if let Some(link) = self.frames[frame_idx].upvar_get(&self.syms, name).cloned() {
             match link {
                 UpvarLink::Global(gname) => {
-                    let gname = self.follow_flat_key(self.syms.borrow().get(gname).to_string());
+                    let gname = self.follow_flat_key(self.sym_str(gname));
                     self.global_remove(gname.as_str());
                 }
                 UpvarLink::Frame {
@@ -2507,7 +2506,7 @@ impl Interp {
                             VarLoc::Global(array_name.to_string())
                         } else {
                             let fi = self.var_frame_idx().unwrap_or(usize::MAX);
-                            VarLoc::Frame(fi, self.syms.borrow_mut().intern(array_name))
+                            VarLoc::Frame(fi, self.sym_intern(array_name))
                         };
                         self.bump_stamp(&loc);
                     }
@@ -2576,7 +2575,7 @@ impl Interp {
             // and qualified names keep the slow path below (same errors,
             // same trace firing).
             if !has_ns_sep(name) && self.var_arena.root().link_count() == 0 {
-                let nsym = self.syms.borrow().lookup(name);
+                let nsym = self.sym_lookup(name);
                 let slot = self
                     .var_frame_idx()
                     .and_then(|i| self.frames.get(i))
@@ -2944,7 +2943,7 @@ impl Interp {
         //     Unlinked proc locals are handled by with_var_slot.
         if let Some(frame) = self.var_frame() {
             let target = match frame.upvar_get(&self.syms, name) {
-                Some(UpvarLink::Global(g)) => self.syms.borrow().get(*g).to_string(),
+                Some(UpvarLink::Global(g)) => self.sym_str(*g),
                 _ => return None,
             };
             // The link target is the owning namespace's qualified name;
@@ -3158,7 +3157,7 @@ impl Interp {
         // 后续写经链接重建目标），但清掉别名自己的帧局部值（trace-16.x
         // 的“空值幻影”根因：目标已删而缓存值仍在，read 返回 ""）。
         let alias = self.var_frame_idx().and_then(|fi| {
-            let sym = self.syms.borrow().lookup(name)?;
+            let sym = self.sym_lookup(name)?;
             self.frames
                 .get(fi)?
                 .upvars
@@ -3498,14 +3497,14 @@ impl Interp {
             match next {
                 Some(UpvarLink::Global(g)) => {
                     scope = None;
-                    base = self.syms.borrow().get(g).to_string();
+                    base = self.sym_str(g);
                 }
                 Some(UpvarLink::Frame {
                     frame_index,
                     var_name,
                 }) => {
                     scope = Some(frame_index);
-                    base = self.syms.borrow().get(var_name).to_string();
+                    base = self.sym_str(var_name);
                 }
                 // A dead link terminates the chain (var-1.17 semantics:
                 // the alias stands on its own seeded copy).
@@ -3553,7 +3552,7 @@ impl Interp {
         let mut loc = self.resolve_loc(base);
         if let VarLoc::Frame(i0, n0) = &loc {
             if let Some(g) = self.follow_frame_upvar_global((*i0, *n0)) {
-                loc = VarLoc::Global(self.syms.borrow().get(g).to_string());
+                loc = VarLoc::Global(self.sym_str(g));
             }
         }
         let stamp = stamp_key(&loc, &self.syms);
@@ -3654,7 +3653,7 @@ impl Interp {
         whole_group: bool,
         script: &str,
     ) -> bool {
-        let elem_id = elem.and_then(|e| self.syms.borrow().lookup(e));
+        let elem_id = elem.and_then(|e| self.sym_lookup(e));
         let Some(set) = self.trace_set_of_loc(host_loc) else {
             return false;
         };
@@ -3900,11 +3899,12 @@ impl Interp {
     fn deaden_element_links(&mut self, loc: &VarLoc) {
         let (scope_idx, base) = match loc {
             VarLoc::Global(n) => (None, n.clone()),
-            VarLoc::Frame(i, n) => (Some(*i), self.syms.borrow().get(*n).to_string()),
+            VarLoc::Frame(i, n) => (Some(*i), self.sym_str(*n)),
             VarLoc::FrameOwned(i, n) => (Some(*i), n.clone()),
             VarLoc::Missing => return,
         };
         let elem_prefix = format!("{}(", base);
+        let syms = self.syms.borrow();
         for f in self.frames.iter_mut() {
             for link in f.upvars.values_mut() {
                 match link {
@@ -3912,22 +3912,21 @@ impl Interp {
                         frame_index,
                         var_name,
                     } if Some(*frame_index) == scope_idx
-                        && self.syms.borrow().get(*var_name).starts_with(&elem_prefix) =>
+                        && syms.get(*var_name).starts_with(&elem_prefix) =>
                     {
                         *link = UpvarLink::Dead {
                             array: true,
                             was_global: false,
-                            target: self.syms.borrow().get(*var_name).to_string(),
+                            target: syms.get(*var_name).to_string(),
                         };
                     }
                     UpvarLink::Global(g)
-                        if scope_idx.is_none()
-                            && self.syms.borrow().get(*g).starts_with(&elem_prefix) =>
+                        if scope_idx.is_none() && syms.get(*g).starts_with(&elem_prefix) =>
                     {
                         *link = UpvarLink::Dead {
                             array: true,
                             was_global: true,
-                            target: self.syms.borrow().get(*g).to_string(),
+                            target: syms.get(*g).to_string(),
                         };
                     }
                     _ => {}
@@ -3964,11 +3963,7 @@ impl Interp {
                         .starts_with(norm_prefix)
                         && !frame_local_contains(f, self.syms.borrow().get(*name))
                     {
-                        to_seed.push((
-                            fi,
-                            self.syms.borrow().get(*name).to_string(),
-                            self.syms.borrow().get(*g).to_string(),
-                        ));
+                        to_seed.push((fi, self.sym_str(*name), self.sym_str(*g)));
                     }
                 }
             }
@@ -4009,14 +4004,15 @@ impl Interp {
         if inside_tree {
             self.materialize_frame_links(var_prefix);
         }
+        let syms = self.syms.borrow();
         for f in self.frames.iter_mut() {
             let mut dead = Vec::new();
             for (n, link) in f.upvars.iter_mut() {
                 if let UpvarLink::Global(g) = link {
-                    let target = self.syms.borrow().get(*g).to_string();
+                    let target = syms.get(*g).to_string();
                     if target.starts_with(var_prefix) {
                         if !inside_tree {
-                            dead.push(self.syms.borrow().get(*n).to_string());
+                            dead.push(syms.get(*n).to_string());
                         }
                         *link = UpvarLink::Dead {
                             array: false,
@@ -4236,7 +4232,7 @@ impl Interp {
     /// `info exists b`=1 且 info locals 列 b；betest 定谳）。Global 面
     /// 的 mark_array(base) 既有，此为 Frame 面补口。
     pub fn mark_frame_array_base(&mut self, frame_index: usize, base: &str) {
-        let loc = VarLoc::Frame(frame_index, self.syms.borrow_mut().intern(base));
+        let loc = VarLoc::Frame(frame_index, self.sym_intern(base));
         if !self.loc_is_array(&loc) {
             self.loc_mark_array(&loc);
         }
@@ -4394,7 +4390,7 @@ impl Interp {
         elem: Option<&str>,
         op: &str,
     ) -> (Vec<String>, Vec<String>) {
-        let elem_id = elem.and_then(|e| self.syms.borrow().lookup(e));
+        let elem_id = elem.and_then(|e| self.sym_lookup(e));
         set.map(|s| s.firing_scripts(elem_id, op))
             .unwrap_or_default()
     }
@@ -4489,7 +4485,7 @@ impl Interp {
         slot: Option<u32>,
         link: &crate::interp::UpvarLink,
     ) {
-        let name_s = self.syms.borrow().get(name).to_string();
+        let name_s = self.sym_str(name);
         degrade_frame_link_inner(
             &mut self.frames,
             frame_idx,
@@ -4662,7 +4658,7 @@ impl Interp {
     /// ARRAY 位。宿主计数随集合新建 +1。
     pub fn trace_register_elem(&mut self, base: &str, elem: &str, t: crate::interp::VarTrace) {
         let loc = self.resolve_loc(base);
-        let elem_id = self.syms.borrow_mut().intern(elem);
+        let elem_id = self.sym_intern(elem);
         if let Some(set) = self.trace_host_set_mut(&loc, false) {
             set.elem_entry_mut(elem_id).push(t);
         }
@@ -4678,7 +4674,7 @@ impl Interp {
     /// 元素族整条摘除（缺失元素 unset 抹记录——trace-14.17 族）。
     /// 返回摘掉的记录数。
     pub fn trace_wipe_elem(&mut self, base: &str, elem: &str) -> usize {
-        let Some(elem_id) = self.syms.borrow().lookup(elem) else {
+        let Some(elem_id) = self.sym_lookup(elem) else {
             return 0;
         };
         let loc = self.resolve_loc_read(base);
@@ -4688,7 +4684,7 @@ impl Interp {
     }
     /// base 的指定元素族信息读取（注册序）。
     pub fn trace_info_elem(&self, base: &str, elem: &str) -> Vec<crate::interp::VarTrace> {
-        let Some(elem_id) = self.syms.borrow().lookup(elem) else {
+        let Some(elem_id) = self.sym_lookup(elem) else {
             return Vec::new();
         };
         self.trace_set_of(base)
@@ -4939,7 +4935,7 @@ impl Interp {
         for _ in 0..32 {
             match self.var_arena.root().link_of(&cur) {
                 Some(next) => {
-                    cur = self.syms.borrow().get(next).to_string();
+                    cur = self.sym_str(next);
                     followed = true;
                 }
                 None => break,
@@ -4994,7 +4990,7 @@ impl Interp {
                 }
             }
             VarLoc::Frame(_, n) => {
-                let nm = self.syms.borrow().get(*n).to_string();
+                let nm = self.sym_str(*n);
                 if nm.trim_start_matches(':') == "env" {
                     self.env_proc_sync(&nm, ti, value);
                 }
@@ -5032,7 +5028,7 @@ impl Interp {
         ops: &[String],
         script: &str,
     ) -> bool {
-        let Some(elem_id) = self.syms.borrow().lookup(elem) else {
+        let Some(elem_id) = self.sym_lookup(elem) else {
             return false;
         };
         let loc = self.resolve_loc_read(base);
@@ -5043,7 +5039,7 @@ impl Interp {
     /// 摘除元素记录，再由调用方 fire_scripts——回调内 `trace info
     /// variable x(k)` 不再看到自身（trace-10.3/10.4 钉形）。
     fn take_elem_firing(&mut self, base: &str, elem: &str, op: &str) -> (Vec<String>, Vec<String>) {
-        let elem_id = self.syms.borrow().lookup(elem);
+        let elem_id = self.sym_lookup(elem);
         let (whole, elems) = match (elem_id, self.trace_set_of(base)) {
             (Some(id), Some(set)) => set.firing_scripts(Some(id), op),
             _ => (Vec::new(), Vec::new()),
@@ -5217,10 +5213,10 @@ impl Interp {
                 split_array_ref(k).map(|(b, i)| (VarLoc::Global(b.to_string()), i.to_string()))
             }
             VarLoc::Frame(i, k) => {
-                let ks = self.syms.borrow().get(*k).to_string();
+                let ks = self.sym_str(*k);
                 if ks.ends_with(')') && ks.contains('(') {
                     split_array_ref(&ks).map(|(b, ti)| {
-                        let bid = self.syms.borrow_mut().intern(b);
+                        let bid = self.sym_intern_shared(b);
                         (VarLoc::Frame(*i, bid), ti.to_string())
                     })
                 } else {
@@ -5319,7 +5315,7 @@ impl Interp {
                 self.top_slots_refresh_const_aliases();
             }
             VarLoc::Frame(idx, sym) => {
-                let name = self.syms.borrow().get(sym).to_string();
+                let name = self.sym_str(sym);
                 if let Some(frame) = self.frames.get_mut(idx) {
                     let consts = frame.consts.get_or_insert_with(Vec::new);
                     if !consts.iter().any(|c| c == &name) {

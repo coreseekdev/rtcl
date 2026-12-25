@@ -1268,7 +1268,7 @@ mod tests {
             })
             .expect("method proc memo present");
             let code = interp
-                .code_pages
+                .pages
                 .bytecode(addr)
                 .expect("compiled proc body in code pages");
             assert_eq!(code.kind, rtcl_vm::UnitKind::ProcBody, "{cls}");
@@ -2625,13 +2625,13 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     let counter = interp
         .shared_data_or_init::<std::cell::Cell<usize>>("oo.ns_counter", || std::cell::Cell::new(0));
     let active_page = interp
-        .code_pages
+        .pages
         .alloc_typed_page(rtcl_vm::interp::PageKind::Data, Vec::<ActiveMethod>::new());
-    let proc_memo_page = interp.code_pages.alloc_typed_page(
+    let proc_memo_page = interp.pages.alloc_typed_page(
         rtcl_vm::interp::PageKind::Data,
         crate::oo::model::MethodCacheData::default(),
     );
-    let objects_page = interp.code_pages.alloc_typed_page(
+    let objects_page = interp.pages.alloc_typed_page(
         rtcl_vm::interp::PageKind::Object,
         crate::oo::model::OoObjectMap::default(),
     );
@@ -2639,15 +2639,15 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     let _ = interner.intern("::");
     let _ = interner.intern("");
     let interner_page = interp
-        .code_pages
+        .pages
         .alloc_typed_page(rtcl_vm::interp::PageKind::String, interner);
     let caches_page = interp
-        .code_pages
+        .pages
         .alloc_typed_page(rtcl_vm::interp::PageKind::Data, OoCaches::default());
     let method_ids_page = interp
-        .code_pages
+        .pages
         .alloc_typed_page(rtcl_vm::interp::PageKind::Data, std::cell::Cell::new(1u64));
-    let root_page = interp.code_pages.alloc_typed_page(
+    let root_page = interp.pages.alloc_typed_page(
         rtcl_vm::interp::PageKind::Data,
         OoPages {
             interner_page,
@@ -2905,41 +2905,38 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         pages.caches_page,
         pages.method_ids_page,
     );
-    if let Some(active) = interp
-        .code_pages
-        .typed_mut::<Vec<ActiveMethod>>(active_page)
-    {
+    if let Some(active) = interp.pages.typed_mut::<Vec<ActiveMethod>>(active_page) {
         active.clear();
     }
-    interp.code_pages.retire_page(active_page);
+    interp.pages.retire_page(active_page);
     if let Some(cache) = interp
-        .code_pages
+        .pages
         .typed_mut::<crate::oo::model::MethodCacheData>(proc_memo_page)
     {
         cache.clear();
     }
-    interp.code_pages.retire_page(proc_memo_page);
+    interp.pages.retire_page(proc_memo_page);
     if let Some(objects) = interp
-        .code_pages
+        .pages
         .typed_mut::<crate::oo::model::OoObjectMap>(objects_page)
     {
         objects.clear();
     }
-    interp.code_pages.retire_page(objects_page);
-    interp.code_pages.retire_page(interner_page);
-    if let Some(caches) = interp.code_pages.typed_mut::<OoCaches>(caches_page) {
+    interp.pages.retire_page(objects_page);
+    interp.pages.retire_page(interner_page);
+    if let Some(caches) = interp.pages.typed_mut::<OoCaches>(caches_page) {
         caches.clear_all();
     }
-    interp.code_pages.retire_page(caches_page);
+    interp.pages.retire_page(caches_page);
     if let Some(next) = interp
-        .code_pages
+        .pages
         .typed_mut::<std::cell::Cell<u64>>(method_ids_page)
     {
         next.set(1);
     }
-    interp.code_pages.retire_page(method_ids_page);
+    interp.pages.retire_page(method_ids_page);
     if let Some(root_page) = interp.module_root_page("oo") {
-        interp.code_pages.retire_page(root_page);
+        interp.pages.retire_page(root_page);
     }
     interp.remove_module_root_page("oo");
 

@@ -169,7 +169,7 @@ pub struct RuntimeModuleState {
     bytecode_units: Rc<FxHashedMap<String, BytecodeUnitEntry>>,
     /// Module-owned read-only lookup tables (pure data mappings).
     module_tables: Rc<FxHashedMap<String, ModuleTableEntry>>,
-    /// Module-owned page-root handles into `Interp::code_pages` (opaque).
+    /// Module-owned page-root handles into `Interp::pages` (opaque).
     module_root_pages: FxHashedMap<String, u32>,
     /// Module currently executing `install` (assigns hook/service ownership).
     loading: Option<String>,

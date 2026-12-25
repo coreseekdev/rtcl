@@ -634,11 +634,11 @@ impl CallFrame {
     /// or table misses — the caller then takes its ordinary path).  A
     /// linear scan, like tclsh's compiledLocals lookup; tables are small
     /// (params + `set`/`incr` targets).
-    pub fn slot_index_of(&self, name: &str, code_pages: &PageTable) -> Option<usize> {
+    pub fn slot_index_of(&self, name: &str, pages: &PageTable) -> Option<usize> {
         if self.slots.is_empty() {
             return None;
         }
-        code_pages
+        pages
             .bytecode(self.slot_table?)?
             .locals()
             .iter()
@@ -647,15 +647,15 @@ impl CallFrame {
 
     /// Is `name` one of the proc's compiled locals (see
     /// [`Self::compiled`])?  A linear scan, for the cold paths only.
-    pub fn is_compiled_local(&self, name: &str, code_pages: &PageTable) -> bool {
+    pub fn is_compiled_local(&self, name: &str, pages: &PageTable) -> bool {
         self.compiled
-            .and_then(|a| code_pages.bytecode(a))
+            .and_then(|a| pages.bytecode(a))
             .is_some_and(|t| t.locals().iter().any(|l| l == name))
     }
 
     /// Current value of the named slot (`None` when unset or absent).
-    pub fn slot_value(&self, name: &str, code_pages: &PageTable) -> Option<&Value> {
-        let i = self.slot_index_of(name, code_pages)?;
+    pub fn slot_value(&self, name: &str, pages: &PageTable) -> Option<&Value> {
+        let i = self.slot_index_of(name, pages)?;
         if self.has_aliased && self.slot_aliased.get(i).copied().unwrap_or(false) {
             return None;
         }
@@ -1003,7 +1003,7 @@ pub struct Interp {
     /// lambda_code_cache/const_pool/expr_check_cache 十三字段一体迁入
     /// [`components::CompileCache`]，字段文档随迁——耦合族清单第 1 条）。
     pub cc: components::CompileCache,
-    pub code_pages: PageTable,
+    pub pages: PageTable,
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
     /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
     /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
@@ -1564,7 +1564,7 @@ impl Interp {
             cmd_cache_len: 0,
             base_site_hints: core::array::from_fn(|_| Cell::new(NO_SITE_HINT)),
             cc: components::CompileCache::default(),
-            code_pages: PageTable::default(),
+            pages: PageTable::default(),
             canonical_builtins: core::cell::OnceCell::new(),
             in_locals_unit: false,
             limits: components::LimitState::new(default_max_call_depth()),
@@ -3239,11 +3239,11 @@ impl Interp {
     // perf-lint:expect(PERF009, reason = "matches cached CallSite entries by Rc::ptr_eq(def)")
     pub fn purge_proc_artifacts(&mut self, def: &Rc<ProcDef>) {
         if let Some(addr) = def.compiled {
-            if let Some(code) = self.code_pages.bytecode_rc(addr) {
+            if let Some(code) = self.pages.bytecode_rc(addr) {
                 self.cc.const_pool.remove(&(Rc::as_ptr(&code) as usize));
                 crate::interp::vm_exec::run_bytecode_retire_hook(Rc::as_ptr(&code));
             }
-            self.code_pages.retire(addr);
+            self.pages.retire(addr);
         }
         for entry in self.cc.const_pool.values() {
             let mut sites = entry.sites.take();

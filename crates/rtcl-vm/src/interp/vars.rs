@@ -315,14 +315,7 @@ impl Interp {
         slot: Option<u32>,
         link: &crate::interp::UpvarLink,
     ) {
-        degrade_frame_link_inner(
-            &mut self.frames,
-            frame_idx,
-            name,
-            slot,
-            link,
-            &self.code_pages,
-        )
+        degrade_frame_link_inner(&mut self.frames, frame_idx, name, slot, link, &self.pages)
     }
     #[cold]
     #[inline(never)]
@@ -1020,7 +1013,7 @@ impl Interp {
             .frames
             .last()
             .and_then(|f| f.slot_table)
-            .and_then(|a| self.code_pages.bytecode(a))
+            .and_then(|a| self.pages.bytecode(a))
             .and_then(|t| t.locals().get(slot).cloned());
         match name {
             Some(name) => LinkSlotWrite::SetVar(name),
@@ -1260,13 +1253,13 @@ impl Interp {
         let Some(f) = self.frames.get_mut(frame_idx) else {
             return;
         };
-        if f.slots.is_empty() || f.slot_index_of(base, &self.code_pages).is_none() {
+        if f.slots.is_empty() || f.slot_index_of(base, &self.pages).is_none() {
             return;
         }
         let names = f
             .slot_table
             .take()
-            .and_then(|addr| self.code_pages.bytecode(addr))
+            .and_then(|addr| self.pages.bytecode(addr))
             .map(|code| code.locals().to_vec());
         if let Some(names) = names {
             for (i, name) in names.iter().enumerate() {
@@ -1294,7 +1287,7 @@ fn degrade_frame_link_inner(
     name: &str,
     slot: Option<u32>,
     link: &crate::interp::UpvarLink,
-    code_pages: &super::PageTable,
+    pages: &super::PageTable,
 ) {
     let base = super::util::strip_paren(name);
     let Some(f) = frames.get_mut(frame_idx) else {
@@ -1307,7 +1300,7 @@ fn degrade_frame_link_inner(
         Some(s) if (s as usize) < f.slots.len() => {
             debug_assert_eq!(
                 f.slot_table
-                    .and_then(|addr| code_pages.bytecode(addr))
+                    .and_then(|addr| pages.bytecode(addr))
                     .and_then(|t| t.locals().get(s as usize))
                     .map(|l| l.as_str()),
                 Some(base),
@@ -1315,7 +1308,7 @@ fn degrade_frame_link_inner(
             );
             s as usize
         }
-        _ => match f.slot_index_of(base, code_pages) {
+        _ => match f.slot_index_of(base, pages) {
             Some(i) => i,
             None => return,
         },
@@ -1374,7 +1367,7 @@ impl Interp {
         //    frame — tree walk, degraded unit) the plain map entry.
         let compiled: &[String] = frame
             .compiled
-            .and_then(|a| self.code_pages.bytecode(a))
+            .and_then(|a| self.pages.bytecode(a))
             .map(|t| t.locals())
             .unwrap_or(&[]);
         for (i, name) in compiled.iter().enumerate() {
@@ -1516,7 +1509,7 @@ impl Interp {
             }
             return match self.syms.borrow().lookup(name) {
                 Some(sym) => VarLoc::Frame(idx, sym),
-                None if frame.is_compiled_local(name, &self.code_pages) => {
+                None if frame.is_compiled_local(name, &self.pages) => {
                     VarLoc::FrameOwned(idx, name.to_string())
                 }
                 None => VarLoc::Missing,
@@ -1651,13 +1644,13 @@ impl Interp {
                 let syms = self.syms.borrow();
                 let name = syms.get(*n);
                 // D1 步骤 2：在席判定走 vt（frame_local_contains）。
-                frame_local_contains(f, name) || f.slot_value(name, &self.code_pages).is_some()
+                frame_local_contains(f, name) || f.slot_value(name, &self.pages).is_some()
             }
             VarLoc::FrameOwned(i, name) => {
                 let Some(f) = self.frames.get(*i) else {
                     return false;
                 };
-                frame_local_contains(f, name) || f.slot_value(name, &self.code_pages).is_some()
+                frame_local_contains(f, name) || f.slot_value(name, &self.pages).is_some()
             }
             VarLoc::Missing => false,
         }
@@ -1957,13 +1950,13 @@ impl Interp {
                 let syms = self.syms.borrow();
                 let key = syms.get(sym);
                 frame
-                    .slot_value(key, &self.code_pages)
+                    .slot_value(key, &self.pages)
                     .or_else(|| frame_local_get(frame, key))
             }
             VarLoc::FrameOwned(i, key) => {
                 let frame = self.frames.get(i)?;
                 frame
-                    .slot_value(&key, &self.code_pages)
+                    .slot_value(&key, &self.pages)
                     .or_else(|| frame_local_get(frame, &key))
             }
             VarLoc::Missing => None,
@@ -2027,7 +2020,7 @@ impl Interp {
             self.global_insert(key, value);
         } else {
             let f = &mut self.frames[frame_idx];
-            match f.slot_index_of(name, &self.code_pages) {
+            match f.slot_index_of(name, &self.pages) {
                 // Slotted name: the slot is the canonical store.
                 Some(i) => f.slots[i] = value.clone(),
                 None => {
@@ -2160,7 +2153,7 @@ impl Interp {
             }
         } else {
             let f = &mut self.frames[frame_idx];
-            match f.slot_index_of(name, &self.code_pages) {
+            match f.slot_index_of(name, &self.pages) {
                 // Unset of a slotted name empties the cell (tclsh: the
                 // compiledLocal's Var is cleared, the table entry stays).
                 Some(i) => f.slots[i] = Value::unset(),
@@ -2243,7 +2236,7 @@ impl Interp {
         if !has_ns_sep(name) {
             if let Some(frame) = self.var_frame() {
                 if !self.frame_upvar_blocked(frame, name) {
-                    if let Some(i) = frame.slot_index_of(name, &self.code_pages) {
+                    if let Some(i) = frame.slot_index_of(name, &self.pages) {
                         let sv = &frame.slots[i];
                         return if sv.is_unset() {
                             Err(Error::var_undefined(name))
@@ -2307,8 +2300,7 @@ impl Interp {
             false
         } else if let Some(idx) = self.var_frame_idx() {
             let frame = &self.frames[idx];
-            frame.is_compiled_local(name, &self.code_pages)
-                || frame.upvar_contains(&self.syms, name)
+            frame.is_compiled_local(name, &self.pages) || frame.upvar_contains(&self.syms, name)
         } else if name.contains("::") {
             // That namespace's own table.
             Self::split_global(name).is_some_and(|key| {
@@ -2588,7 +2580,7 @@ impl Interp {
                 let slot = self
                     .var_frame_idx()
                     .and_then(|i| self.frames.get(i))
-                    .and_then(|f| f.slot_index_of(name, &self.code_pages));
+                    .and_then(|f| f.slot_index_of(name, &self.pages));
                 let wrote = if let Some(frame) = self.var_frame_mut() {
                     if (frame.upvars.is_empty()
                         || !nsym.is_some_and(|s| frame.upvars.contains_key(&s)))
@@ -2876,7 +2868,7 @@ impl Interp {
             if frame_local_is_array(frame, name) {
                 return None;
             }
-            match frame.slot_index_of(name, &self.code_pages) {
+            match frame.slot_index_of(name, &self.pages) {
                 // Slotted name: the slot is the canonical store; an unset
                 // cell is the undefined variable.
                 Some(i) => {
@@ -4504,7 +4496,7 @@ impl Interp {
             &name_s,
             slot,
             link,
-            &self.code_pages,
+            &self.pages,
         );
     }
     /// [`Self::degrade_frame_local`] on the current frame (no-op at the

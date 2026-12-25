@@ -691,7 +691,7 @@ pub(crate) fn oo_pages(interp: &Interp) -> OoPages {
         .module_root_page("oo")
         .expect("TclOO runtime module is not loaded");
     *interp
-        .code_pages
+        .pages
         .typed::<OoPages>(root)
         .expect("OO root page is allocated")
 }
@@ -699,7 +699,7 @@ pub(crate) fn oo_pages(interp: &Interp) -> OoPages {
 pub(crate) fn oo_alloc_method_id(interp: &Interp) -> MethodDefId {
     let page_no = oo_pages(interp).method_ids_page;
     let next = interp
-        .code_pages
+        .pages
         .typed::<std::cell::Cell<u64>>(page_no)
         .expect("OO method id page is allocated");
     let id = next.get();
@@ -710,7 +710,7 @@ pub(crate) fn oo_alloc_method_id(interp: &Interp) -> MethodDefId {
 pub(crate) fn oo_caches(interp: &Interp) -> &OoCaches {
     let page_no = oo_pages(interp).caches_page;
     interp
-        .code_pages
+        .pages
         .typed::<OoCaches>(page_no)
         .expect("OO cache page is allocated")
 }
@@ -718,7 +718,7 @@ pub(crate) fn oo_caches(interp: &Interp) -> &OoCaches {
 pub(crate) fn oo_caches_mut(interp: &mut Interp) -> &mut OoCaches {
     let page_no = oo_pages(interp).caches_page;
     interp
-        .code_pages
+        .pages
         .typed_mut::<OoCaches>(page_no)
         .expect("OO cache page is allocated")
 }
@@ -726,7 +726,7 @@ pub(crate) fn oo_caches_mut(interp: &mut Interp) -> &mut OoCaches {
 pub(crate) fn oo_name_of<'a>(interp: &'a Interp, id: u32) -> &'a str {
     let page_no = oo_pages(interp).interner_page;
     interp
-        .code_pages
+        .pages
         .typed::<rtcl_vm::interp::StringPages>(page_no)
         .expect("OO interner page is allocated")
         .get(to_sym_id(id))
@@ -735,7 +735,7 @@ pub(crate) fn oo_name_of<'a>(interp: &'a Interp, id: u32) -> &'a str {
 pub(crate) fn oo_lookup_name(interp: &Interp, name: &str) -> Option<u32> {
     let page_no = oo_pages(interp).interner_page;
     interp
-        .code_pages
+        .pages
         .typed::<rtcl_vm::interp::StringPages>(page_no)?
         .lookup(name)
         .map(perf_guard::SymId::as_u32)
@@ -744,7 +744,7 @@ pub(crate) fn oo_lookup_name(interp: &Interp, name: &str) -> Option<u32> {
 pub(crate) fn oo_intern_name(interp: &mut Interp, name: &str) -> u32 {
     let page_no = oo_pages(interp).interner_page;
     interp
-        .code_pages
+        .pages
         .typed_mut::<rtcl_vm::interp::StringPages>(page_no)
         .expect("OO interner page is allocated")
         .intern(name)
@@ -755,19 +755,19 @@ pub(crate) type OoObjectMap = FxMapK<u32, OoObject>;
 
 pub(crate) fn oo_object_map(interp: &Interp) -> Option<&OoObjectMap> {
     let page_no = oo_pages(interp).objects_page;
-    interp.code_pages.typed::<OoObjectMap>(page_no)
+    interp.pages.typed::<OoObjectMap>(page_no)
 }
 
 pub(crate) fn oo_object_map_mut(interp: &mut Interp) -> Option<&mut OoObjectMap> {
     let page_no = oo_pages(interp).objects_page;
-    interp.code_pages.typed_mut::<OoObjectMap>(page_no)
+    interp.pages.typed_mut::<OoObjectMap>(page_no)
 }
 
 pub(crate) fn oo_obj_insert(interp: &mut Interp, key: &str, value: OoObject) -> Option<OoObject> {
     let page_no = oo_pages(interp).objects_page;
     let id = oo_intern_name(interp, key);
     interp
-        .code_pages
+        .pages
         .typed_mut::<OoObjectMap>(page_no)?
         .insert(id, value)
 }
@@ -779,7 +779,7 @@ pub(crate) fn oo_obj_insert_by_id(
 ) -> Option<OoObject> {
     let page_no = oo_pages(interp).objects_page;
     interp
-        .code_pages
+        .pages
         .typed_mut::<OoObjectMap>(page_no)?
         .insert(id, value)
 }
@@ -787,7 +787,7 @@ pub(crate) fn oo_obj_insert_by_id(
 pub(crate) fn oo_obj_contains_id(interp: &Interp, id: u32) -> bool {
     let page_no = oo_pages(interp).objects_page;
     interp
-        .code_pages
+        .pages
         .typed::<OoObjectMap>(page_no)
         .is_some_and(|map| map.contains_key(&id))
 }
@@ -795,29 +795,23 @@ pub(crate) fn oo_obj_contains_id(interp: &Interp, id: u32) -> bool {
 pub(crate) fn oo_obj_get<'a>(interp: &'a Interp, key: &str) -> Option<&'a OoObject> {
     let page_no = oo_pages(interp).objects_page;
     let id = oo_lookup_name(interp, key)?;
-    interp.code_pages.typed::<OoObjectMap>(page_no)?.get(&id)
+    interp.pages.typed::<OoObjectMap>(page_no)?.get(&id)
 }
 
 pub(crate) fn oo_obj_get_by_id(interp: &Interp, id: u32) -> Option<&OoObject> {
     let page_no = oo_pages(interp).objects_page;
-    interp.code_pages.typed::<OoObjectMap>(page_no)?.get(&id)
+    interp.pages.typed::<OoObjectMap>(page_no)?.get(&id)
 }
 
 pub(crate) fn oo_obj_get_mut<'a>(interp: &'a mut Interp, key: &str) -> Option<&'a mut OoObject> {
     let page_no = oo_pages(interp).objects_page;
     let id = oo_lookup_name(interp, key)?;
-    interp
-        .code_pages
-        .typed_mut::<OoObjectMap>(page_no)?
-        .get_mut(&id)
+    interp.pages.typed_mut::<OoObjectMap>(page_no)?.get_mut(&id)
 }
 
 pub(crate) fn oo_obj_get_mut_by_id(interp: &mut Interp, id: u32) -> Option<&mut OoObject> {
     let page_no = oo_pages(interp).objects_page;
-    interp
-        .code_pages
-        .typed_mut::<OoObjectMap>(page_no)?
-        .get_mut(&id)
+    interp.pages.typed_mut::<OoObjectMap>(page_no)?.get_mut(&id)
 }
 
 pub(crate) fn oo_obj_contains(interp: &Interp, key: &str) -> bool {
@@ -826,7 +820,7 @@ pub(crate) fn oo_obj_contains(interp: &Interp, key: &str) -> bool {
         return false;
     };
     interp
-        .code_pages
+        .pages
         .typed::<OoObjectMap>(page_no)
         .is_some_and(|map| map.contains_key(&id))
 }
@@ -834,10 +828,7 @@ pub(crate) fn oo_obj_contains(interp: &Interp, key: &str) -> bool {
 pub(crate) fn oo_obj_remove(interp: &mut Interp, key: &str) -> Option<OoObject> {
     let page_no = oo_pages(interp).objects_page;
     let id = oo_lookup_name(interp, key)?;
-    interp
-        .code_pages
-        .typed_mut::<OoObjectMap>(page_no)?
-        .remove(&id)
+    interp.pages.typed_mut::<OoObjectMap>(page_no)?.remove(&id)
 }
 
 pub(crate) fn oo_class_of<'a>(interp: &'a Interp, key: &str) -> Option<&'a ClassPart> {
@@ -855,20 +846,20 @@ pub(crate) fn oo_is_class(interp: &Interp, key: &str) -> bool {
 pub(crate) fn active_stack(interp: &Interp) -> &[ActiveMethod] {
     let page_no = oo_pages(interp).active_page;
     interp
-        .code_pages
+        .pages
         .typed::<Vec<ActiveMethod>>(page_no)
         .map_or(&[], Vec::as_slice)
 }
 
 pub(crate) fn active_stack_mut(interp: &mut Interp) -> Option<&mut Vec<ActiveMethod>> {
     let page_no = oo_pages(interp).active_page;
-    interp.code_pages.typed_mut::<Vec<ActiveMethod>>(page_no)
+    interp.pages.typed_mut::<Vec<ActiveMethod>>(page_no)
 }
 
 pub(crate) fn take_proc_memo(interp: &mut Interp, id: MethodDefId) -> ProcMemo {
     let page_no = oo_pages(interp).proc_memo_page;
     interp
-        .code_pages
+        .pages
         .typed_mut::<MethodCacheData>(page_no)
         .and_then(|cache| cache.memos.remove(&id))
         .unwrap_or_default()
@@ -876,7 +867,7 @@ pub(crate) fn take_proc_memo(interp: &mut Interp, id: MethodDefId) -> ProcMemo {
 
 pub(crate) fn store_proc_memo(interp: &mut Interp, id: MethodDefId, memo: ProcMemo) {
     let page_no = oo_pages(interp).proc_memo_page;
-    if let Some(cache) = interp.code_pages.typed_mut::<MethodCacheData>(page_no) {
+    if let Some(cache) = interp.pages.typed_mut::<MethodCacheData>(page_no) {
         if memo.is_empty() {
             cache.memos.remove(&id);
         } else {
@@ -888,14 +879,14 @@ pub(crate) fn store_proc_memo(interp: &mut Interp, id: MethodDefId, memo: ProcMe
 pub(crate) fn take_head_cache(interp: &mut Interp, id: MethodDefId) -> Option<HeadCache> {
     let page_no = oo_pages(interp).proc_memo_page;
     interp
-        .code_pages
+        .pages
         .typed_mut::<MethodCacheData>(page_no)
         .and_then(|cache| cache.heads.remove(&id))
 }
 
 pub(crate) fn store_head_cache(interp: &mut Interp, id: MethodDefId, head: Option<HeadCache>) {
     let page_no = oo_pages(interp).proc_memo_page;
-    if let Some(cache) = interp.code_pages.typed_mut::<MethodCacheData>(page_no) {
+    if let Some(cache) = interp.pages.typed_mut::<MethodCacheData>(page_no) {
         match head {
             Some(head) => {
                 cache.heads.insert(id, head);
@@ -909,7 +900,7 @@ pub(crate) fn store_head_cache(interp: &mut Interp, id: MethodDefId, head: Optio
 
 pub(crate) fn drop_proc_memo(interp: &mut Interp, id: MethodDefId) {
     let page_no = oo_pages(interp).proc_memo_page;
-    if let Some(cache) = interp.code_pages.typed_mut::<MethodCacheData>(page_no) {
+    if let Some(cache) = interp.pages.typed_mut::<MethodCacheData>(page_no) {
         cache.memos.remove(&id);
         cache.heads.remove(&id);
     }
@@ -922,7 +913,7 @@ pub(crate) fn inspect_proc_memo<R>(
 ) -> Option<R> {
     let page_no = oo_pages(interp).proc_memo_page;
     interp
-        .code_pages
+        .pages
         .typed::<MethodCacheData>(page_no)
         .and_then(|cache| cache.memos.get(&id))
         .map(f)
@@ -930,7 +921,7 @@ pub(crate) fn inspect_proc_memo<R>(
 
 pub(crate) fn drop_object_proc_memos(interp: &mut Interp, object: &OoObject) {
     let page_no = oo_pages(interp).proc_memo_page;
-    let Some(cache) = interp.code_pages.typed_mut::<MethodCacheData>(page_no) else {
+    let Some(cache) = interp.pages.typed_mut::<MethodCacheData>(page_no) else {
         return;
     };
     if let Some(extra) = &object.extra {

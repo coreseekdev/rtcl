@@ -209,7 +209,7 @@ impl Interp {
             // 落树。`None` = 无编译体 / fallback / trace·关断在席 /
             // 重编译拒绝（理论不达）——全部落树 = 旧行为。重编译 memo
             // 见 [`Interp::stale_recompiles`]（每世代一次，非每调用）。
-            let def_compiled_rc = def.compiled.and_then(|a| self.code_pages.bytecode_rc(a));
+            let def_compiled_rc = def.compiled.and_then(|a| self.pages.bytecode_rc(a));
             let effective: Option<Rc<rtcl_parser::ByteCode>> = match def_compiled_rc.as_ref() {
                 Some(code) if super::vm_exec::bytecode_applicable(self) => {
                     if code.epoch == self.tier1_epoch {
@@ -222,8 +222,7 @@ impl Interp {
                             &def.body,
                         );
                         if let (Some(addr), Some(fresh_code)) = (def.compiled, fresh.as_ref()) {
-                            self.code_pages
-                                .replace_bytecode(addr, Rc::clone(fresh_code));
+                            self.pages.replace_bytecode(addr, Rc::clone(fresh_code));
                         }
                         fresh
                     }
@@ -1321,7 +1320,7 @@ impl Interp {
         let f = self.frames.last()?;
         if !f
             .slot_table
-            .and_then(|a| self.code_pages.bytecode(a))
+            .and_then(|a| self.pages.bytecode(a))
             .is_some_and(|t| Rc::ptr_eq(t, code))
             || f.slots.len() < n
         {
@@ -1338,7 +1337,7 @@ impl Interp {
     pub fn jit_proc_name_of(&self, code: &Rc<rtcl_ir::bytecode::ByteCode>) -> Option<String> {
         self.cmd.proc_iter().find_map(|(k, def)| {
             def.compiled
-                .and_then(|a| self.code_pages.bytecode(a))
+                .and_then(|a| self.pages.bytecode(a))
                 .filter(|cc| Rc::ptr_eq(cc, code))
                 .map(|_| k.to_string())
         })
@@ -1371,7 +1370,7 @@ impl Interp {
                     return None;
                 }
                 def.compiled
-                    .and_then(|a| self.code_pages.bytecode_rc(a))
+                    .and_then(|a| self.pages.bytecode_rc(a))
                     .map(|cc| (name.to_string(), cc))
             })
             .collect();
@@ -1417,14 +1416,14 @@ impl Interp {
         }
         if let Some(super::ResolvedCmd::Proc(key_id)) = self.cmd_cache_get(name) {
             let def = self.cmd.proc_get(self.syms.borrow().get(key_id))?;
-            return compiled_of(def, &self.code_pages);
+            return compiled_of(def, &self.pages);
         }
         let qualified =
             crate::interp::commands::namespace::qualify(self.current_ns_name_str(), name);
         let global = format!("::{}", name.trim_start_matches("::"));
         for cand in [name.to_string(), qualified, global] {
             if let Some(def) = self.cmd.proc_get(cand.as_str()) {
-                return compiled_of(def, &self.code_pages);
+                return compiled_of(def, &self.pages);
             }
         }
         None

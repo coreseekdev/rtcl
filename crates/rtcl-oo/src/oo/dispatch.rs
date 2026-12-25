@@ -679,7 +679,7 @@ fn compile_method_proc(interp: &mut Interp, pd: &mut ProcDef, body: &str) {
     );
     pd.compiled = compiled.map(|code| {
         interp.const_pool_insert(&code);
-        interp.code_pages.install_bytecode(code)
+        interp.pages.install_bytecode(code)
     });
 }
 #[inline]
@@ -690,9 +690,7 @@ fn append_private_specs(
     private: Option<&Rc<[(String, usize)]>>,
     pd: &ProcDef,
 ) {
-    let compiled = pd
-        .compiled
-        .and_then(|addr| interp.code_pages.bytecode(addr));
+    let compiled = pd.compiled.and_then(|addr| interp.pages.bytecode(addr));
     let slot_of = |name: &str| {
         compiled.and_then(|c| c.locals().iter().position(|l| l == name).map(|i| i as u32))
     };
@@ -719,9 +717,7 @@ fn method_var_specs(
     pd: &ProcDef,
 ) -> Vec<MethodVarSpec> {
     let names: Vec<&str> = def.params.iter().map(|(p, _)| p.as_str()).collect();
-    let compiled = pd
-        .compiled
-        .and_then(|addr| interp.code_pages.bytecode(addr));
+    let compiled = pd.compiled.and_then(|addr| interp.pages.bytecode(addr));
     let slot_of = |name: &str| {
         compiled.and_then(|c| c.locals().iter().position(|l| l == name).map(|i| i as u32))
     };
@@ -915,7 +911,7 @@ fn link_private_var(interp: &mut Interp, fi: usize, name: &str, objkey: &str) ->
         }
     }
     let slot = interp.frames[fi]
-        .slot_index_of(name, &interp.code_pages)
+        .slot_index_of(name, &interp.pages)
         .map(|i| i as u32);
     let glink = UpvarLink::Global(interp.syms.borrow_mut().intern(objkey));
     interp.degrade_frame_link_sym(fi, name_sym, slot, &glink);

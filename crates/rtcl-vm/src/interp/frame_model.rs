@@ -109,30 +109,30 @@ pub struct FrameCursor {
     pub symbols: Option<FrameSymbolTable>,
 }
 
-fn frame_symbols_from(f: &CallFrame, code_pages: &PageTable) -> Option<FrameSymbolTable> {
+fn frame_symbols_from(f: &CallFrame, pages: &PageTable) -> Option<FrameSymbolTable> {
     let names = f
         .slot_table
-        .and_then(|a| code_pages.bytecode(a))
+        .and_then(|a| pages.bytecode(a))
         .map(|c| c.locals())
         .or_else(|| {
             f.compiled
-                .and_then(|a| code_pages.bytecode(a))
+                .and_then(|a| pages.bytecode(a))
                 .map(|c| c.locals())
         })
         .filter(|l| !l.is_empty())?;
     Some(FrameSymbolTable::from_slice(names))
 }
 
-fn frame_slot_height(f: &CallFrame, code_pages: &PageTable) -> usize {
+fn frame_slot_height(f: &CallFrame, pages: &PageTable) -> usize {
     if !f.slots.is_empty() {
         f.slots.len()
     } else {
         f.slot_table
-            .and_then(|a| code_pages.bytecode(a))
+            .and_then(|a| pages.bytecode(a))
             .map(|c| c.locals().len())
             .or_else(|| {
                 f.compiled
-                    .and_then(|a| code_pages.bytecode(a))
+                    .and_then(|a| pages.bytecode(a))
                     .map(|c| c.locals().len())
             })
             .unwrap_or(0)
@@ -150,7 +150,7 @@ impl Interp {
         let mut bp = sp;
         for f in &self.frames {
             bp = sp;
-            sp = sp.saturating_add(frame_slot_height(f, &self.code_pages) as u32);
+            sp = sp.saturating_add(frame_slot_height(f, &self.pages) as u32);
         }
         if self.frames.is_empty() {
             bp = sp;
@@ -180,7 +180,7 @@ impl Interp {
             Some(i) => self.frames.get(i)?,
             None => self.frames.last()?,
         };
-        frame_symbols_from(f, &self.code_pages)
+        frame_symbols_from(f, &self.pages)
     }
 
     /// 当前帧游标（BP/SP + 符号表）。
@@ -205,7 +205,7 @@ impl Interp {
         let mut bp = sp;
         for (i, fr) in self.frames.iter().enumerate() {
             bp = sp;
-            sp = sp.saturating_add(frame_slot_height(fr, &self.code_pages) as u32);
+            sp = sp.saturating_add(frame_slot_height(fr, &self.pages) as u32);
             if i == index {
                 break;
             }
@@ -241,7 +241,7 @@ impl Interp {
             level,
             proc_name,
             invocation,
-            symbols: frame_symbols_from(f, &self.code_pages),
+            symbols: frame_symbols_from(f, &self.pages),
         })
     }
 
@@ -263,9 +263,9 @@ impl Interp {
             let v = f.slots.get(slot)?;
             return (!v.is_unset()).then(|| v.clone());
         }
-        let syms = frame_symbols_from(f, &self.code_pages)?;
+        let syms = frame_symbols_from(f, &self.pages)?;
         let name = syms.name_of(slot)?;
-        if let Some(v) = f.slot_value(name, &self.code_pages) {
+        if let Some(v) = f.slot_value(name, &self.pages) {
             return Some(v.clone());
         }
         vars::frame_local_get(f, name).cloned()
@@ -287,9 +287,9 @@ impl Interp {
             if i == idx {
                 break;
             }
-            bp = bp.saturating_add(frame_slot_height(fr, &self.code_pages) as u32);
+            bp = bp.saturating_add(frame_slot_height(fr, &self.pages) as u32);
         }
-        let syms = frame_symbols_from(f, &self.code_pages)?;
+        let syms = frame_symbols_from(f, &self.pages)?;
         let slot = syms.slot_of(name)?;
         let value = self.frame_slot_value_by_index(idx, slot)?;
         Some((bp.saturating_add(slot as u32), value))

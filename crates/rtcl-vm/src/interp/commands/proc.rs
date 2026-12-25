@@ -303,7 +303,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Some(code) => {
             interp.const_pool_insert(&code);
             super::super::vm_exec::run_proc_precompile_hook(interp, &code);
-            Some(interp.code_pages.install_bytecode(code))
+            Some(interp.pages.install_bytecode(code))
         }
         None => None,
     };
@@ -650,12 +650,12 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                     interp.cc.lambda_code_cache_bytes = 0;
                                 }
                                 interp.const_pool_insert(&code);
-                                let addr = interp.code_pages.install_bytecode(Rc::clone(&code));
+                                let addr = interp.pages.install_bytecode(Rc::clone(&code));
                                 interp.cc.lambda_code_cache.insert(term.to_string(), addr);
                                 interp.cc.lambda_code_cache_bytes += cost;
                                 Some(addr)
                             } else {
-                                Some(interp.code_pages.install_bytecode(code))
+                                Some(interp.pages.install_bytecode(code))
                             }
                         }
                         None => None,
@@ -1053,7 +1053,7 @@ fn local_link_blocked(
     !f.upvars.contains_key(&local_sym)
         && (vars::frame_local_contains(f, local)
             || vars::frame_local_is_array(f, local)
-            || f.slot_value(local, &interp.code_pages).is_some())
+            || f.slot_value(local, &interp.pages).is_some())
 }
 
 fn ensure_global_array(

@@ -3315,6 +3315,31 @@ mod invalidate_matrix_tests;
 mod tests {
     use super::*;
 
+    #[test]
+    fn namespace_name_register_tracks_scope_switches() {
+        let mut interp = Interp::new();
+        assert_eq!(interp.current_ns_name_str(), "::");
+        let out = interp
+            .eval("namespace eval a { namespace eval b { namespace current } }")
+            .unwrap();
+        assert_eq!(out.as_str(), "::a::b");
+        assert_eq!(interp.current_ns_name_str(), "::");
+        interp
+            .eval("namespace eval ns { proc p {} { namespace current } }")
+            .unwrap();
+        assert_eq!(interp.eval("ns::p").unwrap().as_str(), "::ns");
+        assert_eq!(interp.current_ns_name_str(), "::");
+        interp
+            .eval(
+                "proc c {} { yield [namespace current]; namespace eval x { yield [namespace current] }; return done }\nset ::co [coroutine co c]",
+            )
+            .unwrap();
+        assert_eq!(interp.current_ns_name_str(), "::");
+        assert_eq!(interp.eval("co").unwrap().as_str(), "::x");
+        assert_eq!(interp.eval("co").unwrap().as_str(), "done");
+        assert_eq!(interp.current_ns_name_str(), "::");
+    }
+
     // ---- A1 eval 步数预算（huijuan B7 前置：agent 脚本防跑飞） ----
 
     #[test]

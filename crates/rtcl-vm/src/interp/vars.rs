@@ -337,8 +337,7 @@ impl Interp {
     /// 当前 ns 体裸名的栈上键（无堆分配；超长/非 utf8 形状回落 None）。
     #[inline]
     fn stack_ns_key_current<'b>(&self, name: &str, buf: &'b mut [u8; 64]) -> Option<&'b str> {
-        let syms = self.syms.borrow();
-        stack_ns_key(syms.get(self.current_namespace), name, buf)
+        stack_ns_key(self.current_ns_name_str(), name, buf)
     }
 
     // ── D1 步骤 5：全局表 arena 单一权威（镜像/对拍退役）─────────
@@ -2112,11 +2111,8 @@ impl Interp {
             // `namespace which -variable` afterwards is empty).  Tcl 9:
             // a later read does NOT fall through to a same-named global
             // — the name is simply absent from the namespace's table.
-            if let Some(info) = self
-                .ns
-                .namespaces
-                .get_mut(self.syms.borrow().get(self.current_namespace))
-            {
+            let ns_name = std::rc::Rc::clone(&self.current_ns_name);
+            if let Some(info) = self.ns.namespaces.get_mut(&*ns_name) {
                 info.variables.remove(&key);
             }
             return;
@@ -2344,10 +2340,7 @@ impl Interp {
         let ns_to_check = if var.starts_with("::") {
             super::commands::namespace::normalise(quals)
         } else {
-            super::commands::namespace::qualify(
-                self.syms.borrow().get(self.current_namespace),
-                quals,
-            )
+            super::commands::namespace::qualify(self.current_ns_name_str(), quals)
         };
         if ns_to_check == "::" || self.ns_exists(&ns_to_check) {
             return Ok(());
@@ -3385,7 +3378,7 @@ impl Interp {
     /// not `::` — the global table's, minus names the namespace's table
     /// already holds (tclsh TclInfoConstsCmd's fallback scan).
     pub fn current_namespace_const_names(&self) -> Vec<String> {
-        let ns = self.syms.borrow().get(self.current_namespace).to_string();
+        let ns = self.current_ns_name();
         let mut names: Vec<String> = Vec::new();
         let own = |key: &str, prefix: &str| -> Option<String> {
             let leaf = key.strip_prefix(prefix)?;

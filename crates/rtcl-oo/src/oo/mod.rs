@@ -511,7 +511,7 @@ pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) {
 }
 
 pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
-    let caller_id = oo_mut!(interp).intern_name(interp.syms.borrow().get(interp.current_namespace));
+    let caller_id = oo_mut!(interp).intern_name(interp.current_ns_name_str());
     {
         let prev = scalar_u32(interp, "define_caller_ns");
         scalar_u32_set(interp, "define_caller_ns", Some(caller_id));

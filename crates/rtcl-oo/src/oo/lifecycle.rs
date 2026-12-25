@@ -145,6 +145,7 @@ pub(super) fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_g
         interp.ensure_ns_path(ns);
     }
     creation_order_push(interp, key.as_ref());
+    ensure_object_ns_path(interp, ns);
     sync_namespace_predicates(interp, ns);
 }
 #[inline]

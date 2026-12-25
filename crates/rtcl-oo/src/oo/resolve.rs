@@ -504,19 +504,9 @@ pub(super) fn top_active(interp: &mut Interp) -> Option<ActiveMethod> {
         if let Some(active) = active_stack_mut(interp) {
             active.pop();
         }
-        sync_fallback_commands(interp);
         sync_next_frame_active(interp);
         sync_frame_label(interp);
     }
-}
-
-#[inline]
-pub(crate) fn method_context_live(interp: &Interp) -> bool {
-    let len = interp.frames.len();
-    active_stack(interp)
-        .iter()
-        .rev()
-        .any(|a| len > a.frame_depth || (a.virtual_frame && len >= a.frame_depth))
 }
 
 pub(super) fn cleanup_active(interp: &mut Interp) {
@@ -529,7 +519,6 @@ pub(super) fn cleanup_active(interp: &mut Interp) {
             active.pop();
         }
     }
-    sync_fallback_commands(interp);
     sync_next_frame_active(interp);
     sync_frame_label(interp);
 }

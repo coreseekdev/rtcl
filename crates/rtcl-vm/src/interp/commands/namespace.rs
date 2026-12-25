@@ -1355,12 +1355,6 @@ fn ns_which(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if crate::interp::extensions::qualified_virtual_command(interp, &qualified).is_some() {
                 return Ok(Value::from_str(&qualified));
             }
-            if let Some(helper) = crate::interp::extensions::helper_command_name(interp, &cur, name)
-            {
-                if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
-                    return Ok(Value::from_str(&helper));
-                }
-            }
             Ok(Value::empty())
         }
         "variable" => {

@@ -48,7 +48,6 @@ pub fn namespace_virtual(interp: &Interp, ns: &str) -> bool {
 pub fn namespace_alias_parent(interp: &Interp, ns: &str) -> bool {
     namespace_predicate(interp, SVC_NAMESPACE_ALIAS_PARENT, ns)
 }
-const SVC_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
 
 const SVC_NAMESPACE_CHILDREN: &str = "ext.namespace.children";
 const SVC_INFO_ENTRY: &str = "ext.info.entry";
@@ -175,14 +174,6 @@ pub fn fallback_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option
     }
     let args = [Value::from_str(cur_ns), Value::from_str(cmd_name)];
     query_virtual_command(interp, SVC_VIRTUAL_FALLBACK, &args).map(|(f, _)| f)
-}
-pub fn helper_command_name(interp: &mut Interp, cur_ns: &str, name: &str) -> Option<String> {
-    if let Some(helper) = interp.module_table_value(SVC_HELPER_COMMAND_NAME, cur_ns, name) {
-        return Some(helper);
-    }
-    let args = [Value::from_str(cur_ns), Value::from_str(name)];
-    let v = eval_isolated_query(interp, SVC_HELPER_COMMAND_NAME, &args)?.ok()?;
-    tagged_query_string(v)
 }
 const SVC_COMMAND_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const SVC_COMMAND_NAME_AUGMENT: &str = "ext.command.name_augment";

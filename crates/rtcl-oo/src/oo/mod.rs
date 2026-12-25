@@ -467,6 +467,25 @@ fn ns_owner_namespaces(interp: &Interp) -> Vec<String> {
 pub(super) fn oo_is_object_ns(interp: &Interp, ns: &str) -> bool {
     ns_owner(interp, ns).is_some()
 }
+
+/// TclOO default command-resolution path for an object namespace:
+/// instances/objects see `::oo::Helpers`, classes additionally see `::oo`.
+/// Only seeds a namespace that has no path entry yet (a user-set path,
+/// including the empty list, is authoritative).
+pub(super) fn ensure_object_ns_path(interp: &mut Interp, ns: &str) {
+    if interp.ns.ns_command_path.contains_key(ns) {
+        return;
+    }
+    let Some(owner) = ns_owner(interp, ns) else {
+        return;
+    };
+    let path = if oo_is_class(interp, &owner) {
+        vec!["::oo::Helpers".to_string(), "::oo".to_string()]
+    } else {
+        vec!["::oo::Helpers".to_string()]
+    };
+    interp.ns.ns_command_path.insert(ns.to_string(), path);
+}
 pub(super) fn oo_ns_has_delegate_child(interp: &Interp, ns: &str) -> bool {
     let Some(owner) = ns_owner(interp, ns) else {
         return false;
@@ -619,7 +638,6 @@ pub(crate) use model::{
     cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, materialize_virtual_myclass,
     oo_ctx_resume, oo_ctx_suspend, ActiveMethod, OoPages,
 };
-pub(crate) use resolve::method_context_live;
 
 use defwords::*;
 use dispatch::*;
@@ -743,6 +761,7 @@ fn register_boot_class(
     creation_order_push(interp, key);
 
     ns_owner_set(interp, &ns_str, key);
+    ensure_object_ns_path(interp, &ns_str);
 }
 
 const DEFINE_WORDS: &str = "classmethod constructor definitionnamespace deletemethod destructor export forward initialise initialize method private renamemethod self unexport filter mixin superclass variable";
@@ -1438,6 +1457,74 @@ mod tests {
     }
 
     #[test]
+    fn object_namespace_default_path_exposes_helpers_without_fallback() {
+        let mut interp = Interp::new();
+        crate::register_and_load(&mut interp).unwrap();
+        let ns = interp
+            .eval("oo::class create C\nset o [C new]\ninfo object namespace $o")
+            .unwrap()
+            .as_str()
+            .to_string();
+        let class_ns = interp
+            .eval("info object namespace C")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert_eq!(
+            interp
+                .eval(&format!("namespace eval {ns} {{namespace path}}"))
+                .unwrap()
+                .as_str(),
+            "::oo::Helpers"
+        );
+        assert_eq!(
+            interp
+                .eval(&format!("namespace eval {class_ns} {{namespace path}}"))
+                .unwrap()
+                .as_str(),
+            "::oo::Helpers ::oo"
+        );
+        assert_eq!(
+            interp
+                .eval(&format!("namespace eval {ns} {{info commands self}}"))
+                .unwrap()
+                .as_str(),
+            "self"
+        );
+        assert_eq!(
+            interp
+                .eval(&format!(
+                    "namespace eval {ns} {{namespace which -command self}}"
+                ))
+                .unwrap()
+                .as_str(),
+            "::oo::Helpers::self"
+        );
+        assert_eq!(
+            interp
+                .eval(&format!(
+                    "namespace eval {ns} {{namespace path {{}}; namespace which -command self}}"
+                ))
+                .unwrap()
+                .as_str(),
+            ""
+        );
+        assert_eq!(
+            interp
+                .eval(&format!(
+                    "oo::class create D {{method m {{}} {{namespace path {{}}; catch {{self}} e; set e}}}}"
+                ))
+                .unwrap()
+                .as_str(),
+            "::D"
+        );
+        assert_eq!(
+            interp.eval("set d [D new]\n$d m").unwrap().as_str(),
+            "invalid command name \"self\""
+        );
+    }
+
+    #[test]
     fn core_without_oo_module_has_no_oo_surface() {
         let mut interp = Interp::new();
         assert!(interp.loaded_runtime_modules().is_empty());
@@ -1868,7 +1955,6 @@ const TBL_NS_VIRTUAL: &str = "ext.namespace.virtual";
 const TBL_NS_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
 const TBL_VIRTUAL_LOCAL: &str = "ext.virtual.local";
 const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
-const TBL_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
 const TBL_FRAME_METADATA: &str = "ext.frame.metadata";
 const TBL_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
 const TBL_SUSPENDED_BUSY: &str = "ext.coro.suspended_busy";
@@ -1877,7 +1963,6 @@ const TBL_DEFINE_PREFIX_ACTIVE: &str = "ext.define.prefix_active";
 const TBL_ERROR_FRAME_LABEL: &str = "ext.error.frame_label";
 const TBL_CMD_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const TBL_CMD_NAME_AUGMENT: &str = "ext.command.name_augment";
-const TBL_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
 const TBL_NS_CHILDREN: &str = "ext.namespace.children";
 
 fn predicate_key(ns: &str) -> (String, String) {
@@ -1973,13 +2058,6 @@ fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
     let local = [
         ("my", has_my.then_some("oo.my")),
         ("myclass", is_object_ns.then_some("oo.myclass")),
-        ("self", is_object_ns.then_some("::oo::Helpers::self")),
-        ("next", is_object_ns.then_some("::oo::Helpers::next")),
-        ("nextto", is_object_ns.then_some("::oo::Helpers::nextto")),
-        (
-            "classvariable",
-            is_object_ns.then_some("::oo::Helpers::classvariable"),
-        ),
     ];
     for (cmd, target) in local {
         set_virtual_entry(
@@ -2021,58 +2099,6 @@ fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
         String::new(),
         augment,
     );
-    for name in ["self", "next", "nextto", "classvariable"] {
-        let helper = if is_object_ns {
-            let helper = format!("::oo::Helpers::{name}");
-            if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
-                Some(helper)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        set_virtual_entry(
-            interp,
-            TBL_HELPER_COMMAND_NAME,
-            ns.to_string(),
-            name.to_string(),
-            helper.as_deref(),
-        );
-    }
-}
-
-fn set_fallback_live(interp: &mut Interp, live: bool) {
-    if scalar_flag(interp, "fallback_live") == live {
-        return;
-    }
-    scalar_flag_set(interp, "fallback_live", live);
-    for name in [
-        "callback",
-        "classvariable",
-        "link",
-        "mymethod",
-        "next",
-        "nextto",
-        "self",
-    ] {
-        let key = (name.to_string(), String::new());
-        if live {
-            let helper = format!("::oo::Helpers::{name}");
-            if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
-                interp.module_table_insert(TBL_VIRTUAL_FALLBACK, key, helper);
-            } else {
-                interp.module_table_remove(TBL_VIRTUAL_FALLBACK, &key);
-            }
-        } else {
-            interp.module_table_remove(TBL_VIRTUAL_FALLBACK, &key);
-        }
-    }
-}
-
-fn sync_fallback_commands(interp: &mut Interp) {
-    let live = method_context_live(interp);
-    set_fallback_live(interp, live);
 }
 
 fn set_define_cmd_prefix(interp: &mut Interp, prefix: Option<String>) -> Option<String> {
@@ -2220,7 +2246,6 @@ fn sync_define_body_active(interp: &mut Interp) {
 }
 
 fn sync_active_tables(interp: &mut Interp, force_meta: bool) {
-    sync_fallback_commands(interp);
     sync_next_frame_active(interp);
     sync_frame_label(interp);
     if force_meta {
@@ -2263,19 +2288,11 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     let mut qualified_table = std::collections::BTreeMap::new();
     let mut type_fallback_table = std::collections::BTreeMap::new();
     let mut name_augment_table = std::collections::BTreeMap::new();
-    let mut helper_command_table = std::collections::BTreeMap::new();
     for ns in namespaces {
         let (is_object_ns, has_my) = (oo_is_object_ns(interp, &ns), oo_has_virtual_my(interp, &ns));
         let local = [
             ("my", has_my.then_some("oo.my")),
             ("myclass", is_object_ns.then_some("oo.myclass")),
-            ("self", is_object_ns.then_some("::oo::Helpers::self")),
-            ("next", is_object_ns.then_some("::oo::Helpers::next")),
-            ("nextto", is_object_ns.then_some("::oo::Helpers::nextto")),
-            (
-                "classvariable",
-                is_object_ns.then_some("::oo::Helpers::classvariable"),
-            ),
         ];
         for (cmd, target) in local {
             if let Some(target) = target {
@@ -2297,12 +2314,6 @@ fn refresh_virtual_commands(interp: &mut Interp) {
         if is_object_ns {
             let augment = if has_my { "my myclass" } else { "myclass" };
             name_augment_table.insert((ns.clone(), String::new()), augment.to_string());
-            for name in ["self", "next", "nextto", "classvariable"] {
-                let helper = format!("::oo::Helpers::{name}");
-                if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
-                    helper_command_table.insert((ns.clone(), name.to_string()), helper);
-                }
-            }
         }
     }
     qualified_table.insert(
@@ -2313,8 +2324,6 @@ fn refresh_virtual_commands(interp: &mut Interp) {
     interp.register_module_table(TBL_VIRTUAL_QUALIFIED, qualified_table);
     interp.register_module_table(TBL_CMD_TYPE_FALLBACK, type_fallback_table);
     interp.register_module_table(TBL_CMD_NAME_AUGMENT, name_augment_table);
-    interp.register_module_table(TBL_HELPER_COMMAND_NAME, helper_command_table);
-    interp.register_module_table(TBL_VIRTUAL_FALLBACK, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_FRAME_METADATA, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_NEXT_FRAME_ACTIVE, std::collections::BTreeMap::new());
     interp.register_module_table(TBL_SUSPENDED_BUSY, std::collections::BTreeMap::new());

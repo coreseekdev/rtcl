@@ -144,7 +144,6 @@ fn builtin_eval(
             unknown_chain: false,
         });
     }
-    set_fallback_live(interp, true);
     sync_next_frame_active(interp);
     sync_frame_label(interp);
     let r = eval_namespace_body(
@@ -159,7 +158,6 @@ fn builtin_eval(
     if let Some(active) = active_stack_mut(interp) {
         active.pop();
     }
-    sync_fallback_commands(interp);
     sync_next_frame_active(interp);
     sync_frame_label(interp);
     if let Err(e) = &r {
@@ -409,7 +407,6 @@ fn push_active(
             unknown_chain,
         });
     }
-    set_fallback_live(interp, true);
     sync_next_frame_active(interp);
     sync_frame_label(interp);
 }

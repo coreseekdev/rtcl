@@ -42,6 +42,7 @@ pub(super) const PROC_HOT_LINKS_MAX: usize = 8;
 
 pub(super) type ProcMemo = std::collections::VecDeque<ProcMemoEntry>;
 pub(super) const PROC_MEMO_MAX: usize = 4;
+pub(super) type ProcMemoMap = FxMapK<MethodDefId, ProcMemo>;
 
 pub(super) type HeadCache = (Value, u32, Value, Value);
 
@@ -694,8 +695,8 @@ pub(crate) struct OoState {
     pub interner: rtcl_vm::interp::StringPages,
     pub objects: FxMapK<u32, OoObject>,
     pub active_page: u32,
+    pub proc_memo_page: u32,
     pub caches: OoCaches,
-    pub(super) proc_memos: FxMapK<MethodDefId, ProcMemo>,
 }
 
 pub(crate) fn active_stack(interp: &Interp) -> &[ActiveMethod] {
@@ -709,6 +710,69 @@ pub(crate) fn active_stack(interp: &Interp) -> &[ActiveMethod] {
 pub(crate) fn active_stack_mut(interp: &mut Interp) -> Option<&mut Vec<ActiveMethod>> {
     let page_no = oo!(interp).active_page;
     interp.code_pages.typed_mut::<Vec<ActiveMethod>>(page_no)
+}
+
+pub(crate) fn take_proc_memo(interp: &mut Interp, id: MethodDefId) -> ProcMemo {
+    let page_no = oo!(interp).proc_memo_page;
+    interp
+        .code_pages
+        .typed_mut::<ProcMemoMap>(page_no)
+        .and_then(|memos| memos.remove(&id))
+        .unwrap_or_default()
+}
+
+pub(crate) fn store_proc_memo(interp: &mut Interp, id: MethodDefId, memo: ProcMemo) {
+    let page_no = oo!(interp).proc_memo_page;
+    if let Some(memos) = interp.code_pages.typed_mut::<ProcMemoMap>(page_no) {
+        if memo.is_empty() {
+            memos.remove(&id);
+        } else {
+            memos.insert(id, memo);
+        }
+    }
+}
+
+pub(crate) fn drop_proc_memo(interp: &mut Interp, id: MethodDefId) {
+    let page_no = oo!(interp).proc_memo_page;
+    if let Some(memos) = interp.code_pages.typed_mut::<ProcMemoMap>(page_no) {
+        memos.remove(&id);
+    }
+}
+
+pub(crate) fn inspect_proc_memo<R>(
+    interp: &Interp,
+    id: MethodDefId,
+    f: impl FnOnce(&ProcMemo) -> R,
+) -> Option<R> {
+    let page_no = oo!(interp).proc_memo_page;
+    interp
+        .code_pages
+        .typed::<ProcMemoMap>(page_no)
+        .and_then(|memos| memos.get(&id))
+        .map(f)
+}
+
+pub(crate) fn drop_object_proc_memos(interp: &mut Interp, object: &OoObject) {
+    let page_no = oo!(interp).proc_memo_page;
+    let Some(memos) = interp.code_pages.typed_mut::<ProcMemoMap>(page_no) else {
+        return;
+    };
+    if let Some(extra) = &object.extra {
+        for (_, def) in &extra.methods {
+            memos.remove(&def.id);
+        }
+    }
+    if let Some(part) = &object.class_part {
+        for (_, def) in &part.methods {
+            memos.remove(&def.id);
+        }
+        if let Some(def) = &part.constructor {
+            memos.remove(&def.id);
+        }
+        if let Some(def) = &part.destructor {
+            memos.remove(&def.id);
+        }
+    }
 }
 
 impl OoState {
@@ -757,40 +821,7 @@ impl OoState {
     }
     pub(crate) fn obj_remove(&mut self, key: &str) -> Option<OoObject> {
         let id = self.lookup_name(key)?;
-        let object = self.objects.remove(&id)?;
-        if let Some(extra) = &object.extra {
-            for (_, def) in &extra.methods {
-                self.proc_memos.remove(&def.id);
-            }
-        }
-        if let Some(part) = &object.class_part {
-            for (_, def) in &part.methods {
-                self.proc_memos.remove(&def.id);
-            }
-            if let Some(def) = &part.constructor {
-                self.proc_memos.remove(&def.id);
-            }
-            if let Some(def) = &part.destructor {
-                self.proc_memos.remove(&def.id);
-            }
-        }
-        Some(object)
-    }
-
-    pub(crate) fn take_proc_memo(&mut self, id: MethodDefId) -> ProcMemo {
-        self.proc_memos.remove(&id).unwrap_or_default()
-    }
-
-    pub(crate) fn store_proc_memo(&mut self, id: MethodDefId, memo: ProcMemo) {
-        if memo.is_empty() {
-            self.proc_memos.remove(&id);
-        } else {
-            self.proc_memos.insert(id, memo);
-        }
-    }
-
-    pub(crate) fn drop_proc_memo(&mut self, id: MethodDefId) {
-        self.proc_memos.remove(&id);
+        self.objects.remove(&id)
     }
     #[inline]
     pub(crate) fn class_of(&self, key: &str) -> Option<&ClassPart> {

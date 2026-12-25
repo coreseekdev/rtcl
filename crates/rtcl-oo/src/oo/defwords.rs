@@ -1007,7 +1007,7 @@ fn arm_constructor(
         let mut old = None;
         with_class_mut(interp, target, |c| old = c.constructor.take());
         if let Some(old) = old {
-            oo_mut!(interp).drop_proc_memo(old.id);
+            drop_proc_memo(interp, old.id);
         }
         bump_mutation_stamp(interp);
         return Ok(Value::empty());
@@ -1037,7 +1037,7 @@ fn arm_constructor(
         *slot = Some(def);
     });
     if let Some(old_id) = old_id {
-        oo_mut!(interp).drop_proc_memo(old_id);
+        drop_proc_memo(interp, old_id);
     }
     bump_mutation_stamp(interp);
     Ok(Value::empty())
@@ -1574,7 +1574,7 @@ pub(super) fn set_method(
         }
     });
     if let Some(old_id) = old_id {
-        oo_mut!(interp).drop_proc_memo(old_id);
+        drop_proc_memo(interp, old_id);
     }
     Ok(Value::empty())
 }
@@ -1653,7 +1653,7 @@ pub(super) fn take_method(
     })
     .flatten();
     if let Some(def) = &taken {
-        oo_mut!(interp).drop_proc_memo(def.id);
+        drop_proc_memo(interp, def.id);
     }
     taken
 }
@@ -1668,6 +1668,6 @@ pub(super) fn delete_method(interp: &mut Interp, target: &DefineTarget, name: &s
     })
     .flatten();
     if let Some(def) = &removed {
-        oo_mut!(interp).drop_proc_memo(def.id);
+        drop_proc_memo(interp, def.id);
     }
 }

@@ -101,7 +101,10 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
             }
         }
     }
-    oo_mut!(interp).obj_remove(key);
+    let removed = oo_mut!(interp).obj_remove(key);
+    if let Some(object) = removed {
+        drop_object_proc_memos(interp, &object);
+    }
     flag_remove(interp, key, "torn_down");
     bump_mutation_stamp(interp);
     creation_order_remove(interp, key);
@@ -998,6 +1001,9 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     bump_mutation_stamp(interp);
     oo_mut!(interp).caches.clear_all();
     let removed_obj = oo_mut!(interp).obj_remove(oo_old.as_str());
+    if let Some(object) = &removed_obj {
+        drop_object_proc_memos(interp, object);
+    }
     if let Some(o) = removed_obj {
         let is_class = o.is_class();
         let ns_id = o.ns;

@@ -1050,7 +1050,7 @@ fn register_define_word(interp: &mut Interp, key: &str, word: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_oo_cmd_key, OoState};
+    use super::{inspect_proc_memo, is_oo_cmd_key, MethodDefId, OoState};
     use rtcl_vm::interp::Interp;
 
     const CASES: &str = include_str!("../data/oo_cases.txt");
@@ -1266,21 +1266,32 @@ mod tests {
                  $o m",
             )
             .expect("base/next method chain");
-        let st = interp
-            .module_state::<std::cell::RefCell<OoState>>("oo")
-            .expect("oo state");
-        let st = st.borrow();
-        for cls in ["::Base", "::Sub"] {
-            let c = st.class_of(cls).expect("class");
-            let md = &c
-                .methods
+        let ids: Vec<(&str, MethodDefId)> = {
+            let st = interp
+                .module_state::<std::cell::RefCell<OoState>>("oo")
+                .expect("oo state");
+            let st = st.borrow();
+            ["::Base", "::Sub"]
                 .iter()
-                .find(|(n, _)| n == "m")
-                .expect("method m")
-                .1;
-            let memo = st.proc_memos.get(&md.id).expect("method proc memo present");
-            assert!(!memo.is_empty(), "{cls} method body not compiled");
-            let addr = memo[0].def.compiled.expect("compiled proc body");
+                .map(|cls| {
+                    let c = st.class_of(cls).expect("class");
+                    let id = c
+                        .methods
+                        .iter()
+                        .find(|(n, _)| n == "m")
+                        .expect("method m")
+                        .1
+                        .id;
+                    (*cls, id)
+                })
+                .collect()
+        };
+        for (cls, id) in ids {
+            let addr = inspect_proc_memo(&interp, id, |memo| {
+                assert!(!memo.is_empty(), "{cls} method body not compiled");
+                memo[0].def.compiled.expect("compiled proc body")
+            })
+            .expect("method proc memo present");
             let code = interp
                 .code_pages
                 .bytecode(addr)
@@ -1297,25 +1308,20 @@ mod tests {
             .unwrap();
         let old_id = {
             let st = oo!(&interp);
-            let id = st
-                .class_of("::C")
+            st.class_of("::C")
                 .unwrap()
                 .methods
                 .iter()
                 .find(|(n, _)| n == "m")
                 .unwrap()
                 .1
-                .id;
-            assert!(st.proc_memos.contains_key(&id));
-            id
+                .id
         };
+        assert!(inspect_proc_memo(&interp, old_id, |memo| !memo.is_empty()).unwrap_or(false));
         interp
             .eval("oo::define C { method m {} { return 2 } }")
             .unwrap();
-        {
-            let st = oo!(&interp);
-            assert!(!st.proc_memos.contains_key(&old_id));
-        }
+        assert!(inspect_proc_memo(&interp, old_id, |_| ()).is_none());
         assert_eq!(interp.eval("$o m").unwrap().as_str(), "2");
     }
 
@@ -2652,8 +2658,13 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     let active_page = interp
         .code_pages
         .alloc_typed_page(rtcl_vm::interp::PageKind::Data, Vec::<ActiveMethod>::new());
+    let proc_memo_page = interp.code_pages.alloc_typed_page(
+        rtcl_vm::interp::PageKind::Data,
+        crate::oo::model::ProcMemoMap::default(),
+    );
     let mut state = OoState::new();
     state.active_page = active_page;
+    state.proc_memo_page = proc_memo_page;
     interp.set_module_state("oo", std::cell::RefCell::new(state));
     for table in [
         TBL_SLOT_WORDS,
@@ -2892,7 +2903,10 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         interp.pkg.packages_ifneeded.remove(name);
     }
     interp.pkg.package_aliases.remove("oo");
-    let active_page = oo!(interp).active_page;
+    let (active_page, proc_memo_page) = {
+        let st = oo!(interp);
+        (st.active_page, st.proc_memo_page)
+    };
     if let Some(active) = interp
         .code_pages
         .typed_mut::<Vec<ActiveMethod>>(active_page)
@@ -2900,6 +2914,13 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         active.clear();
     }
     interp.code_pages.retire_page(active_page);
+    if let Some(memos) = interp
+        .code_pages
+        .typed_mut::<crate::oo::model::ProcMemoMap>(proc_memo_page)
+    {
+        memos.clear();
+    }
+    interp.code_pages.retire_page(proc_memo_page);
     let _ = interp.take_module_state::<std::cell::RefCell<OoState>>("oo");
 
     interp.invalidate(InvalidationReason::TableMutated);

@@ -25,7 +25,6 @@
 //! child interpreter came up with every command the parent has (`exec`
 //! included), and nothing could be hidden from its scripts.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::command::{CommandCategory, CommandFunc};
@@ -144,7 +143,7 @@ thread_local! {
     /// The interpreters taken out for an evaluation, each with the
     /// interpreter that holds it and its name there — the lowest frame
     /// first.
-    static IN_FLIGHT: RefCell<Vec<InFlight>> = const { RefCell::new(Vec::new()) };
+    static IN_FLIGHT: std::cell::Cell<Vec<InFlight>> = const { std::cell::Cell::new(Vec::new()) };
     /// Interpreters an alias invocation holds (oracle `Tcl_Preserve`/
     /// `Tcl_Release`, tclInterp.c): while the invocation's words run in
     /// the target — and until the post-call reads on it are done — its
@@ -154,11 +153,12 @@ thread_local! {
     /// into [`PreservedInterp::boxed`] and drops when the last invocation
     /// releases.  An entry whose target is alive elsewhere (its table or
     /// an in-flight frame) only counts the invocations.
-    static PRESERVED: RefCell<Vec<PreservedInterp>> = const { RefCell::new(Vec::new()) };
+    static PRESERVED: std::cell::Cell<Vec<PreservedInterp>> =
+        const { std::cell::Cell::new(Vec::new()) };
     /// Deleted interpreter boxes that still have an in-flight evaluation in
     /// their subtree: kept alive until the last such evaluation unwinds
     /// (`interp-16.1`: deleting `xxx` while `{xxx yyy}` is being evaluated).
-    static DEFERRED: RefCell<Vec<Box<Interp>>> = const { RefCell::new(Vec::new()) };
+    static DEFERRED: std::cell::Cell<Vec<Box<Interp>>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
 struct PreservedInterp {
@@ -171,18 +171,17 @@ struct PreservedInterp {
 /// post-call reads).  Pairs with [`PreserveGuard`]'s release.
 fn preserve(target: *mut Interp) {
     let key = target as usize;
-    PRESERVED.with(|v| {
-        let Ok(mut v) = v.try_borrow_mut() else {
-            return;
-        };
+    PRESERVED.with(|slot| {
+        let mut v = slot.take();
         match v.iter_mut().find(|p| p.ptr == key) {
-            Some(slot) => slot.count += 1,
+            Some(entry) => entry.count += 1,
             None => v.push(PreservedInterp {
                 ptr: key,
                 count: 1,
                 boxed: None,
             }),
         }
+        slot.set(v);
     });
 }
 
@@ -190,10 +189,11 @@ fn preserve(target: *mut Interp) {
 /// checks this to divert the Box into the graveyard instead of dropping.
 fn is_preserved(target: *mut Interp) -> bool {
     let key = target as usize;
-    PRESERVED.with(|v| {
-        v.try_borrow()
-            .ok()
-            .is_some_and(|v| v.iter().any(|p| p.ptr == key))
+    PRESERVED.with(|slot| {
+        let v = slot.take();
+        let found = v.iter().any(|p| p.ptr == key);
+        slot.set(v);
+        found
     })
 }
 
@@ -202,14 +202,16 @@ fn is_preserved(target: *mut Interp) -> bool {
 /// preserved interp defers the free to `Tcl_Release`).
 fn admit_preserved(target: *mut Interp, boxed: Box<Interp>) {
     let key = target as usize;
-    PRESERVED.with(|v| {
-        let Ok(mut v) = v.try_borrow_mut() else {
-            return;
-        };
-        if let Some(slot) = v.iter_mut().find(|p| p.ptr == key) {
-            slot.boxed = Some(boxed);
-        }
+    let previous = PRESERVED.with(|slot| {
+        let mut v = slot.take();
+        let previous = v
+            .iter_mut()
+            .find(|p| p.ptr == key)
+            .and_then(|entry| entry.boxed.replace(boxed));
+        slot.set(v);
+        previous
     });
+    drop(previous);
 }
 
 /// The tree being dropped still holds preserved children in its tables:
@@ -244,53 +246,56 @@ impl PreserveGuard {
 impl Drop for PreserveGuard {
     fn drop(&mut self) {
         let key = self.0 as usize;
-        PRESERVED.with(|v| {
-            let Ok(mut v) = v.try_borrow_mut() else {
-                return;
+        let removed = PRESERVED.with(|slot| {
+            let mut v = slot.take();
+            let removed = match v.iter().position(|p| p.ptr == key) {
+                Some(i) if v[i].count > 1 => {
+                    v[i].count -= 1;
+                    None
+                }
+                Some(i) => Some(v.remove(i)),
+                None => None,
             };
-            let Some(i) = v.iter().position(|p| p.ptr == key) else {
-                return;
-            };
-            if v[i].count > 1 {
-                v[i].count -= 1;
-            } else {
-                // Drops the Box if the words deleted it mid-call.
-                v.remove(i);
-            }
+            slot.set(v);
+            removed
         });
+        drop(removed);
     }
 }
 
 /// Whether any active `with_child` frame references `box_ptr` or a box in
 /// its subtree (via the owner chain stored on holder pointers).
 fn deferred_holder_busy(box_ptr: *mut Interp) -> bool {
-    IN_FLIGHT.with(|v| {
-        v.try_borrow().ok().is_some_and(|v| {
-            v.iter().any(|f| {
-                for start in [Some(f.parent), Some(f.child)] {
-                    let mut cur = start;
-                    while let Some(p) = cur {
-                        if p == box_ptr {
-                            return true;
-                        }
-                        cur = owner_of(p);
+    IN_FLIGHT.with(|slot| {
+        let v = slot.take();
+        let busy = v.iter().any(|f| {
+            for start in [Some(f.parent), Some(f.child)] {
+                let mut cur = start;
+                while let Some(p) = cur {
+                    if p == box_ptr {
+                        return true;
                     }
+                    cur = owner_of(p);
                 }
-                false
-            })
-        })
+            }
+            false
+        });
+        slot.set(v);
+        busy
     })
 }
 
 /// Drop deferred boxes once no in-flight frame points into their subtree.
 fn release_deferred_boxes() {
     loop {
-        let victim = DEFERRED.with(|v| {
-            let mut v = v.try_borrow_mut().ok()?;
+        let victim = DEFERRED.with(|slot| {
+            let mut v = slot.take();
             let idx = v
                 .iter()
-                .position(|b| !deferred_holder_busy(b.as_ref() as *const Interp as *mut Interp))?;
-            Some(v.remove(idx))
+                .position(|b| !deferred_holder_busy(b.as_ref() as *const Interp as *mut Interp));
+            let victim = idx.map(|i| v.remove(i));
+            slot.set(v);
+            victim
         });
         let Some(boxed) = victim else { break };
         drop(boxed);
@@ -400,13 +405,15 @@ fn child_of(parent: *mut Interp, name: &str) -> Option<*mut Interp> {
         .filter(|slot| slot.is_some())
         .map(|slot| &mut **slot.as_mut().expect("checked above") as *mut Interp);
     in_table.or_else(|| {
-        IN_FLIGHT.with(|v| {
-            v.try_borrow()
-                .ok()?
+        IN_FLIGHT.with(|slot| {
+            let v = slot.take();
+            let child = v
                 .iter()
                 .rev()
                 .find(|f| f.parent == parent && f.name == name)
-                .map(|f| f.child)
+                .map(|f| f.child);
+            slot.set(v);
+            child
         })
     })
 }
@@ -416,12 +423,12 @@ fn child_of(parent: *mut Interp, name: &str) -> Option<*mut Interp> {
 fn child_names(x: *mut Interp) -> Vec<String> {
     // SAFETY: see the pointer discipline note.
     let mut names: Vec<String> = unsafe { (*x).sub.child_interps.keys().cloned().collect() };
-    IN_FLIGHT.with(|v| {
-        if let Ok(v) = v.try_borrow() {
-            for f in v.iter().filter(|f| f.parent == x) {
-                names.push(f.name.clone());
-            }
+    IN_FLIGHT.with(|slot| {
+        let mut v = slot.take();
+        for f in v.iter().filter(|f| f.parent == x) {
+            names.push(f.name.clone());
         }
+        slot.set(v);
     });
     names
 }
@@ -575,14 +582,14 @@ fn with_child_names_text<R>(
         name: name.to_string(),
         child,
     };
-    IN_FLIGHT.with(|v| {
-        if let Ok(mut v) = v.try_borrow_mut() {
-            v.push(InFlight {
-                parent: holder,
-                name: name.to_string(),
-                child: &mut **restore.child.as_mut().expect("just taken") as *mut Interp,
-            });
-        }
+    IN_FLIGHT.with(|slot| {
+        let mut v = slot.take();
+        v.push(InFlight {
+            parent: holder,
+            name: name.to_string(),
+            child: &mut **restore.child.as_mut().expect("just taken") as *mut Interp,
+        });
+        slot.set(v);
     });
     Ok(f(restore.child.as_mut().expect("the frame holds it")))
 }
@@ -599,11 +606,13 @@ struct Restore {
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        IN_FLIGHT.with(|v| {
-            if let Ok(mut v) = v.try_borrow_mut() {
-                v.pop();
-            }
+        let popped = IN_FLIGHT.with(|slot| {
+            let mut v = slot.take();
+            let popped = v.pop();
+            slot.set(v);
+            popped
         });
+        drop(popped);
         {
             // SAFETY: `holder` is kept alive while this frame is in flight
             // (deferred boxes below stay in DEFERRED until no in-flight frame
@@ -1144,10 +1153,10 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
             // tree drops here, as it would have inside the parent's Box.
             lift_preserved_children(&mut boxed);
             if deferred_holder_busy(p) {
-                DEFERRED.with(|v| {
-                    if let Ok(mut v) = v.try_borrow_mut() {
-                        v.push(boxed);
-                    }
+                DEFERRED.with(|slot| {
+                    let mut v = slot.take();
+                    v.push(boxed);
+                    slot.set(v);
                 });
             } else {
                 drop(boxed);

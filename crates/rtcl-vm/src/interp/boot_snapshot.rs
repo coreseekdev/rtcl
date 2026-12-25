@@ -31,7 +31,7 @@
 //! error.rs 同款）。快照条目进程级驻留（预置层字节码以标准库体积为
 //! 界，量级 ~数百 KB），即进程的既定语义（oracle zipfs 内嵌同形）。
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use rtcl_parser::ByteCode;
@@ -53,8 +53,8 @@ type ProcBodyMap = HashMap<(Rc<str>, Rc<str>), Rc<ByteCode>>;
 const SNAPSHOT_MAX_ENTRIES: usize = 4096;
 
 thread_local! {
-    static UNITS: RefCell<UnitMap> = RefCell::new(HashMap::default());
-    static PROC_BODIES: RefCell<ProcBodyMap> = RefCell::new(HashMap::default());
+    static UNITS: Cell<UnitMap> = Cell::new(HashMap::default());
+    static PROC_BODIES: Cell<ProcBodyMap> = Cell::new(HashMap::default());
 }
 
 /// JIT 定义点钩子在席？（vm_exec 的 OnceLock 静态）——在席即整层旁路。
@@ -65,22 +65,21 @@ pub fn jit_precompile_hook_registered() -> bool {
 macro_rules! snapshot_lookup {
     ($cell:ident, $key:expr, $epoch:ident) => {
         $cell.with(|m| {
-            let m = m.try_borrow().ok()?;
-            let code = m.get($key)?;
-            (code.epoch == $epoch).then(|| Rc::clone(code))
+            let map = m.take();
+            let code = map.get($key).filter(|code| code.epoch == $epoch).cloned();
+            m.set(map);
+            code
         })
     };
 }
 macro_rules! snapshot_insert {
     ($cell:ident, $key:expr, $code:ident) => {
         $cell.with(|m| {
-            let Ok(mut m) = m.try_borrow_mut() else {
-                return;
-            };
-            if m.len() >= SNAPSHOT_MAX_ENTRIES || m.contains_key(&$key) {
-                return;
+            let mut map = m.take();
+            if map.len() < SNAPSHOT_MAX_ENTRIES && !map.contains_key(&$key) {
+                map.insert($key, Rc::clone($code));
             }
-            m.insert($key, Rc::clone($code));
+            m.set(map);
         });
     };
 }

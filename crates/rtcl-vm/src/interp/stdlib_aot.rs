@@ -8,7 +8,7 @@
 //!   解码执行同一 VM（不经 parse/compile）。
 //! 元数据表与容器字节分离（表仅一页）；查取只触目标脚本容器所在页。
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use rtcl_parser::ByteCode;
@@ -32,7 +32,7 @@ pub(crate) static AOT_HITS: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 
 thread_local! {
-    static DECODED: RefCell<Vec<Option<Rc<ByteCode>>>> = RefCell::new(Vec::new());
+    static DECODED: Cell<Vec<Option<Rc<ByteCode>>>> = Cell::new(Vec::new());
 }
 
 fn fnv1a64(data: &[u8]) -> u64 {
@@ -62,45 +62,47 @@ fn decode_cached(
     script: Option<&str>,
 ) -> Option<Rc<ByteCode>> {
     DECODED.with(|cell| {
-        let Ok(mut cache) = cell.try_borrow_mut() else {
-            return None;
-        };
-        if cache.len() <= idx {
-            cache.resize_with(idx + 1, || None);
-        }
-        if let Some(code) = &cache[idx] {
-            return Some(Rc::clone(code));
-        }
-        // general 容器是 raw-DEFLATE 存储；解压缓冲只在本次解码期间存在
-        //（按需路径，boot 容器 compressed=false 走零拷贝静态切片）。
-        let inflated;
-        let unit: &[u8] = if entry.compressed {
-            inflated = miniz_oxide::inflate::decompress_to_vec_zlib(entry.unit).ok()?;
-            &inflated
-        } else {
-            entry.unit
-        };
-        let code = if entry.kind == 0 {
-            // boot 形容器自含源码。
-            let c = rtcl_ir::decode_unit(unit).ok()?;
-            if let Some(s) = script {
-                if c.source.as_ref() != s {
-                    return None;
-                }
+        let mut cache = cell.take();
+        let result = (|| -> Option<Rc<ByteCode>> {
+            if cache.len() <= idx {
+                cache.resize_with(idx + 1, || None);
             }
-            c
-        } else {
-            rtcl_ir::decode_unit_with_source(unit, script?).ok()?
-        };
-        let rc = Rc::new(code);
-        // boot 单元（init/history/zipfs_procs/rtcl_ext）启动期内各执行一次：
-        // 不驻长命缓存（解码后的 ByteCode/Site/源码堆对象 ~97KB 随执行
-        // 结束释放，不必留到解释器退出）。general 脚本仍缓存以便重复
-        // source 命中同一 AOT 单元。
-        if entry.kind != 0 {
-            cache[idx] = Some(Rc::clone(&rc));
-        }
-        Some(rc)
+            if let Some(code) = &cache[idx] {
+                return Some(Rc::clone(code));
+            }
+            // general 容器是 raw-DEFLATE 存储；解压缓冲只在本次解码期间存在
+            //（按需路径，boot 容器 compressed=false 走零拷贝静态切片）。
+            let inflated;
+            let unit: &[u8] = if entry.compressed {
+                inflated = miniz_oxide::inflate::decompress_to_vec_zlib(entry.unit).ok()?;
+                &inflated
+            } else {
+                entry.unit
+            };
+            let code = if entry.kind == 0 {
+                // boot 形容器自含源码。
+                let c = rtcl_ir::decode_unit(unit).ok()?;
+                if let Some(s) = script {
+                    if c.source.as_ref() != s {
+                        return None;
+                    }
+                }
+                c
+            } else {
+                rtcl_ir::decode_unit_with_source(unit, script?).ok()?
+            };
+            let rc = Rc::new(code);
+            // boot 单元（init/history/zipfs_procs/rtcl_ext）启动期内各执行一次：
+            // 不驻长命缓存（解码后的 ByteCode/Site/源码堆对象 ~97KB 随执行
+            // 结束释放，不必留到解释器退出）。general 脚本仍缓存以便重复
+            // source 命中同一 AOT 单元。
+            if entry.kind != 0 {
+                cache[idx] = Some(Rc::clone(&rc));
+            }
+            Some(rc)
+        })();
+        cell.set(cache);
+        result
     })
 }
 

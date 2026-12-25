@@ -5,7 +5,7 @@
 //! 构造骨架后直接套用蓝图（命令表/ProcDef/ByteCode 以 `Rc` 共享、命名空间
 //! 元数据/包表/变量表按本解释器隔离复制），跳过标准库脚本重放。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::command::{CommandCategory, CommandMeta};
@@ -19,10 +19,10 @@ use std::any::Any;
 /// 同一解释器树共享的运行时资源。
 pub struct RuntimeShared {
     /// 根解释器启动完成后的标准库蓝图（只读、所有子解释器共享模板）。
-    boot: RefCell<Option<Rc<BootBlueprint>>>,
+    boot: Cell<Option<Rc<BootBlueprint>>>,
     /// 模块共享的不透明数据（计数器/只读模板；模块自解释）。
     // perf-lint:expect(PERF006, reason = "cold administrative state — shared module data lookup per module op")
-    data: RefCell<FxHashedMap<String, Rc<dyn Any>>>,
+    data: Cell<FxHashedMap<String, Rc<dyn Any>>>,
     /// 进程内该解释器族共享的符号 arena：SymId 在父/子/蓝图表间必须
     /// 同源（command_meta/categories 等键直接用 SymId）。
     syms: Rc<RefCell<perf_guard::StringArena>>,
@@ -31,8 +31,8 @@ pub struct RuntimeShared {
 impl RuntimeShared {
     pub fn new() -> Self {
         Self {
-            boot: RefCell::new(None),
-            data: RefCell::new(FxHashedMap::default()),
+            boot: Cell::new(None),
+            data: Cell::new(FxHashedMap::default()),
             syms: Rc::new(RefCell::new(perf_guard::StringArena::new())),
         }
     }
@@ -42,13 +42,10 @@ impl RuntimeShared {
     }
 
     pub fn shared_data<T: 'static>(&self, key: &str) -> Option<Rc<T>> {
-        self.data
-            .try_borrow()
-            .ok()?
-            .get(key)?
-            .clone()
-            .downcast::<T>()
-            .ok()
+        let data = self.data.take();
+        let value = data.get(key).cloned();
+        self.data.set(data);
+        value?.downcast::<T>().ok()
     }
 
     pub fn shared_data_or_init<T: 'static>(&self, key: &str, init: impl FnOnce() -> T) -> Rc<T> {
@@ -56,23 +53,28 @@ impl RuntimeShared {
             return v;
         }
         let value = Rc::new(init());
-        if let Ok(mut data) = self.data.try_borrow_mut() {
-            data.insert(key.to_string(), value.clone() as Rc<dyn Any>);
-        }
-        value
+        let mut data = self.data.take();
+        let existing = if data.contains_key(key) {
+            data.get(key).cloned()
+        } else {
+            data.insert(key.to_string(), Rc::clone(&value) as Rc<dyn Any>);
+            None
+        };
+        self.data.set(data);
+        existing
+            .and_then(|v| v.downcast::<T>().ok())
+            .unwrap_or(value)
     }
 
     pub fn set_boot(&self, blueprint: Rc<BootBlueprint>) {
-        if let Ok(mut boot) = self.boot.try_borrow_mut() {
-            *boot = Some(blueprint);
-        }
+        self.boot.set(Some(blueprint));
     }
 
     pub fn boot(&self) -> Option<Rc<BootBlueprint>> {
-        self.boot
-            .try_borrow()
-            .ok()
-            .and_then(|b| b.as_ref().map(Rc::clone))
+        let boot = self.boot.take();
+        let value = boot.as_ref().map(Rc::clone);
+        self.boot.set(boot);
+        value
     }
 }
 

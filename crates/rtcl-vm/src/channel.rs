@@ -317,30 +317,35 @@ thread_local! {
     /// 的**在占通道名**——分配（lowest free）/移除（表项摘除/表整体
     /// drop）两点维护。名字跨 interp 唯一 = share 同名异本体不可达面
     /// 的第一道闸（ERR-2 #6）。
-    static GLOBAL_CHANNEL_NAMES: std::cell::RefCell<std::collections::BTreeSet<ChannelId>>
-        = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+    static GLOBAL_CHANNEL_NAMES: std::cell::Cell<std::collections::BTreeSet<ChannelId>>
+        = const { std::cell::Cell::new(std::collections::BTreeSet::new()) };
 }
 
 /// 名册占用查询（分配探针用）。
 pub(crate) fn global_names_occupied(id: &str) -> bool {
-    GLOBAL_CHANNEL_NAMES.with(|g| g.try_borrow().ok().is_some_and(|g| g.contains(id)))
+    GLOBAL_CHANNEL_NAMES.with(|g| {
+        let mut names = g.take();
+        let found = names.contains(id);
+        g.set(names);
+        found
+    })
 }
 
 /// 名册登记（register 全路径共用）。
 pub(crate) fn global_names_insert(id: &str) {
     GLOBAL_CHANNEL_NAMES.with(|g| {
-        if let Ok(mut g) = g.try_borrow_mut() {
-            g.insert(id.to_string());
-        }
+        let mut names = g.take();
+        names.insert(id.to_string());
+        g.set(names);
     });
 }
 
 /// 名册注销（表项摘除点共用）。
 pub(crate) fn global_names_remove(id: &str) {
     GLOBAL_CHANNEL_NAMES.with(|g| {
-        if let Ok(mut g) = g.try_borrow_mut() {
-            g.remove(id);
-        }
+        let mut names = g.take();
+        names.remove(id);
+        g.set(names);
     });
 }
 

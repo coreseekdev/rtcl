@@ -1296,10 +1296,7 @@ mod tests {
             .eval("oo::class create C { method m {} { return 1 } }; set o [C new]; $o m")
             .unwrap();
         let old_id = {
-            let st = interp
-                .module_state::<std::cell::RefCell<OoState>>("oo")
-                .unwrap()
-                .borrow();
+            let st = oo!(interp);
             let id = st
                 .class_of("::C")
                 .unwrap()
@@ -1316,10 +1313,7 @@ mod tests {
             .eval("oo::define C { method m {} { return 2 } }")
             .unwrap();
         {
-            let st = interp
-                .module_state::<std::cell::RefCell<OoState>>("oo")
-                .unwrap()
-                .borrow();
+            let st = oo!(interp);
             assert!(!st.proc_memos.contains_key(&old_id));
         }
         assert_eq!(interp.eval("$o m").unwrap().as_str(), "2");

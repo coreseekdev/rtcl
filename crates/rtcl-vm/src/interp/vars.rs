@@ -1533,21 +1533,20 @@ impl Interp {
         if let Some(f) = self.frames.get(frame_idx) {
             for link in f.upvars.values() {
                 if let UpvarLink::Global(g) = link {
-                    let syms = self.syms.borrow();
-                    let gname = syms.get(*g);
+                    let gname = self.sym_str(*g);
                     // 无值才谈得上瞬态条目；不在 phantom 表的键没有要
                     // 清的东西（有值的变量本来就该留下）。
-                    if !self.global_has(gname)
-                        && self.global_is_undefined(gname)
+                    if !self.global_has(&gname)
+                        && self.global_is_undefined(&gname)
                         // Aliases are namespace variables in their own right
                         // (tnode/Var.link): only the *unlinked* placeholder
                         // a `global` made is transient.  Dropping a linked
                         // entry destroys a namespace-level `upvar 0` alias
                         // that outlives the frame (oo-3.5a).
-                        && self.var_arena.root().link_of(gname).is_none()
-                        && !keys.iter().any(|k| k == gname)
+                        && self.var_arena.root().link_of(&gname).is_none()
+                        && !keys.iter().any(|k| k == &gname)
                     {
-                        keys.push(gname.to_string());
+                        keys.push(gname);
                     }
                 }
             }
@@ -1643,10 +1642,10 @@ impl Interp {
                 let Some(f) = self.frames.get(*i) else {
                     return false;
                 };
-                let syms = self.syms.borrow();
-                let name = syms.get(*n);
+                let name = self.sym_str(*n);
                 // D1 步骤 2：在席判定走 vt（frame_local_contains）。
-                frame_local_contains(f, name) || f.slot_value(name, &self.pages).is_some()
+                frame_local_contains(f, name.as_str())
+                    || f.slot_value(name.as_str(), &self.pages).is_some()
             }
             VarLoc::FrameOwned(i, name) => {
                 let Some(f) = self.frames.get(*i) else {
@@ -1950,11 +1949,10 @@ impl Interp {
             VarLoc::Global(key) => self.global_get(&key),
             VarLoc::Frame(i, sym) => {
                 let frame = self.frames.get(i)?;
-                let syms = self.syms.borrow();
-                let key = syms.get(sym);
+                let key = self.sym_str(sym);
                 frame
-                    .slot_value(key, &self.pages)
-                    .or_else(|| frame_local_get(frame, key))
+                    .slot_value(key.as_str(), &self.pages)
+                    .or_else(|| frame_local_get(frame, key.as_str()))
             }
             VarLoc::FrameOwned(i, key) => {
                 let frame = self.frames.get(i)?;
@@ -4382,9 +4380,8 @@ impl Interp {
         match loc {
             VarLoc::Global(n) => self.var_arena.root_mut().get_mut(n),
             VarLoc::Frame(i, n) => {
-                let syms = self.syms.borrow();
-                let name = syms.get(*n);
-                self.frames.get_mut(*i)?.vt.get_mut(name)
+                let name = self.sym_str(*n);
+                self.frames.get_mut(*i)?.vt.get_mut(name.as_str())
             }
             VarLoc::FrameOwned(i, n) => self.frames.get_mut(*i)?.vt.get_mut(n),
             VarLoc::Missing => None,
@@ -5294,9 +5291,8 @@ impl Interp {
                 let Some(consts) = self.frames.get(idx).and_then(|f| f.consts.as_ref()) else {
                     return false;
                 };
-                let syms = self.syms.borrow();
-                let local = syms.get(sym);
-                consts.iter().any(|c| c == local)
+                let local = self.sym_str(sym);
+                consts.iter().any(|c| c == &local)
             }
             VarLoc::FrameOwned(idx, name) => self
                 .frames

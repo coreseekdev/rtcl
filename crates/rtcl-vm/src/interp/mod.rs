@@ -47,6 +47,7 @@ pub mod cmd_meta;
 pub mod error_code;
 pub mod error_state;
 pub mod eval_site;
+pub mod frame_stack;
 pub mod page_table;
 pub mod registry;
 pub mod return_opts;

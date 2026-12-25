@@ -1,0 +1,365 @@
+use super::page_table::CodeAddr;
+use crate::value::Value;
+
+pub const INVALID_FRAME: u32 = u32::MAX;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameDesc {
+    pub params: u16,
+    pub locals: u16,
+    pub max_stack: u16,
+    pub flags: u16,
+}
+
+impl FrameDesc {
+    #[inline]
+    pub const fn new(params: u16, locals: u16, max_stack: u16) -> Self {
+        Self {
+            params,
+            locals,
+            max_stack,
+            flags: 0,
+        }
+    }
+
+    #[inline]
+    pub const fn frame_words(self) -> usize {
+        self.locals as usize + self.max_stack as usize
+    }
+
+    #[inline]
+    pub const fn is_valid(self) -> bool {
+        self.params <= self.locals
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameHeader {
+    pub fp: u32,
+    pub sp: u32,
+    pub caller_fp: u32,
+    pub pc: CodeAddr,
+    pub ns: u32,
+    pub flags: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameStackError {
+    InvalidDesc,
+    Overflow,
+    Underflow,
+    Empty,
+    Bounds,
+}
+
+#[derive(Debug, Clone)]
+pub struct FrameStack {
+    words: Vec<Value>,
+    frames: Vec<FrameHeader>,
+    descs: Vec<FrameDesc>,
+    max_words: usize,
+}
+
+impl Default for FrameStack {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameStack {
+    pub const DEFAULT_MAX_WORDS: usize = 1 << 20;
+
+    #[inline]
+    pub fn new() -> Self {
+        Self::with_limit(Self::DEFAULT_MAX_WORDS)
+    }
+
+    #[inline]
+    pub fn with_limit(max_words: usize) -> Self {
+        Self {
+            words: Vec::new(),
+            frames: Vec::new(),
+            descs: Vec::new(),
+            max_words,
+        }
+    }
+
+    #[inline]
+    pub fn max_words(&self) -> usize {
+        self.max_words
+    }
+
+    #[inline]
+    pub fn depth(&self) -> usize {
+        self.frames.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    #[inline]
+    pub fn words_len(&self) -> usize {
+        self.words.len()
+    }
+
+    #[inline]
+    pub fn current(&self) -> Option<&FrameHeader> {
+        self.frames.last()
+    }
+
+    #[inline]
+    pub fn current_desc(&self) -> Option<FrameDesc> {
+        self.descs.last().copied()
+    }
+
+    #[inline]
+    pub fn frames(&self) -> &[FrameHeader] {
+        &self.frames
+    }
+
+    pub fn push_frame(
+        &mut self,
+        desc: FrameDesc,
+        pc: CodeAddr,
+        ns: u32,
+        flags: u16,
+    ) -> Result<FrameHeader, FrameStackError> {
+        if !desc.is_valid() {
+            return Err(FrameStackError::InvalidDesc);
+        }
+        let fp = u32::try_from(self.words.len()).map_err(|_| FrameStackError::Overflow)?;
+        let sp = fp
+            .checked_add(u32::from(desc.locals))
+            .ok_or(FrameStackError::Overflow)?;
+        let end = self
+            .words
+            .len()
+            .checked_add(desc.frame_words())
+            .ok_or(FrameStackError::Overflow)?;
+        if end > self.max_words {
+            return Err(FrameStackError::Overflow);
+        }
+        u32::try_from(end).map_err(|_| FrameStackError::Overflow)?;
+        let caller_fp = self
+            .frames
+            .last()
+            .map(|frame| frame.fp)
+            .unwrap_or(INVALID_FRAME);
+        let header = FrameHeader {
+            fp,
+            sp,
+            caller_fp,
+            pc,
+            ns,
+            flags,
+        };
+        self.words.resize(end, Value::unset());
+        self.frames.push(header);
+        self.descs.push(desc);
+        Ok(header)
+    }
+
+    pub fn pop_frame(&mut self) -> Result<FrameHeader, FrameStackError> {
+        let header = self.frames.pop().ok_or(FrameStackError::Empty)?;
+        self.descs.pop();
+        self.words.truncate(header.fp as usize);
+        Ok(header)
+    }
+
+    #[inline]
+    pub fn set_pc(&mut self, pc: CodeAddr) -> Result<(), FrameStackError> {
+        let frame = self.frames.last_mut().ok_or(FrameStackError::Empty)?;
+        frame.pc = pc;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn local(&self, index: usize) -> Option<&Value> {
+        let desc = self.descs.last()?;
+        if index >= desc.locals as usize {
+            return None;
+        }
+        let frame = self.frames.last()?;
+        self.words.get(frame.fp as usize + index)
+    }
+
+    pub fn set_local(&mut self, index: usize, value: Value) -> Result<(), FrameStackError> {
+        let desc = self.descs.last().copied().ok_or(FrameStackError::Empty)?;
+        if index >= desc.locals as usize {
+            return Err(FrameStackError::Bounds);
+        }
+        let frame = self.frames.last().copied().ok_or(FrameStackError::Empty)?;
+        let slot = self
+            .words
+            .get_mut(frame.fp as usize + index)
+            .ok_or(FrameStackError::Bounds)?;
+        *slot = value;
+        Ok(())
+    }
+
+    pub fn push_operand(&mut self, value: Value) -> Result<(), FrameStackError> {
+        let desc = self.descs.last().copied().ok_or(FrameStackError::Empty)?;
+        let frame = self.frames.last_mut().ok_or(FrameStackError::Empty)?;
+        let base = frame.fp as usize + desc.locals as usize;
+        let limit = base + desc.max_stack as usize;
+        if frame.sp as usize >= limit {
+            return Err(FrameStackError::Overflow);
+        }
+        let slot = self
+            .words
+            .get_mut(frame.sp as usize)
+            .ok_or(FrameStackError::Bounds)?;
+        *slot = value;
+        frame.sp += 1;
+        Ok(())
+    }
+
+    pub fn pop_operand(&mut self) -> Result<Value, FrameStackError> {
+        let desc = self.descs.last().copied().ok_or(FrameStackError::Empty)?;
+        let frame = self.frames.last_mut().ok_or(FrameStackError::Empty)?;
+        let base = frame.fp as usize + desc.locals as usize;
+        if frame.sp as usize <= base {
+            return Err(FrameStackError::Underflow);
+        }
+        frame.sp -= 1;
+        let slot = self
+            .words
+            .get_mut(frame.sp as usize)
+            .ok_or(FrameStackError::Bounds)?;
+        Ok(std::mem::replace(slot, Value::unset()))
+    }
+
+    #[inline]
+    pub fn snapshot(&self) -> FrameStack {
+        self.clone()
+    }
+
+    pub fn restore(&mut self, snapshot: &FrameStack) -> Result<(), FrameStackError> {
+        if snapshot.words.len() > self.max_words {
+            return Err(FrameStackError::Overflow);
+        }
+        self.words.clear();
+        self.words.extend_from_slice(&snapshot.words);
+        self.frames.clear();
+        self.frames.extend_from_slice(&snapshot.frames);
+        self.descs.clear();
+        self.descs.extend_from_slice(&snapshot.descs);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interp::page_table::{PageKind, PageTable};
+
+    #[test]
+    fn push_pop_tracks_frame_links_and_locals() {
+        let mut stack = FrameStack::new();
+        let pc0 = CodeAddr::new(1, 0);
+        let pc1 = CodeAddr::new(2, 0);
+        let outer = stack
+            .push_frame(FrameDesc::new(1, 2, 2), pc0, 7, 1)
+            .unwrap();
+        assert_eq!(outer.fp, 0);
+        assert_eq!(outer.sp, 2);
+        assert_eq!(outer.caller_fp, INVALID_FRAME);
+        assert_eq!(stack.depth(), 1);
+        stack.set_local(1, Value::from_int(42)).unwrap();
+        assert_eq!(stack.local(1).and_then(Value::as_int), Some(42));
+        stack.set_pc(pc1).unwrap();
+        assert_eq!(stack.current().unwrap().pc, pc1);
+
+        let inner = stack
+            .push_frame(FrameDesc::new(0, 1, 1), pc1, 9, 2)
+            .unwrap();
+        assert_eq!(inner.fp, 4);
+        assert_eq!(inner.sp, 5);
+        assert_eq!(inner.caller_fp, outer.fp);
+        assert!(stack.local(0).is_some());
+
+        assert_eq!(stack.pop_frame().unwrap(), inner);
+        assert_eq!(stack.depth(), 1);
+        assert_eq!(stack.words_len(), 4);
+        assert_eq!(stack.current().unwrap().sp, 2);
+        assert_eq!(stack.pop_frame().unwrap(), FrameHeader { pc: pc1, ..outer });
+        assert!(stack.is_empty());
+        assert_eq!(stack.words_len(), 0);
+        assert_eq!(stack.pop_frame(), Err(FrameStackError::Empty));
+    }
+
+    #[test]
+    fn operands_are_bounded_by_frame_desc() {
+        let mut stack = FrameStack::new();
+        stack
+            .push_frame(FrameDesc::new(0, 1, 2), CodeAddr::new(1, 0), 0, 0)
+            .unwrap();
+        stack.push_operand(Value::from_int(1)).unwrap();
+        stack.push_operand(Value::from_int(2)).unwrap();
+        assert_eq!(
+            stack.push_operand(Value::from_int(3)),
+            Err(FrameStackError::Overflow)
+        );
+        assert_eq!(stack.pop_operand().unwrap().as_int(), Some(2));
+        assert_eq!(stack.pop_operand().unwrap().as_int(), Some(1));
+        assert!(matches!(
+            stack.pop_operand(),
+            Err(FrameStackError::Underflow)
+        ));
+    }
+
+    #[test]
+    fn push_rejects_invalid_desc_and_over_limit() {
+        let mut stack = FrameStack::with_limit(4);
+        assert_eq!(
+            stack.push_frame(FrameDesc::new(3, 2, 1), CodeAddr::new(1, 0), 0, 0),
+            Err(FrameStackError::InvalidDesc)
+        );
+        stack
+            .push_frame(FrameDesc::new(0, 1, 1), CodeAddr::new(1, 0), 0, 0)
+            .unwrap();
+        assert_eq!(
+            stack.push_frame(FrameDesc::new(0, 2, 1), CodeAddr::new(2, 0), 1, 0),
+            Err(FrameStackError::Overflow)
+        );
+        assert_eq!(stack.depth(), 1);
+        assert_eq!(stack.words_len(), 2);
+    }
+
+    #[test]
+    fn snapshot_restore_preserves_nested_frames() {
+        let mut stack = FrameStack::new();
+        stack
+            .push_frame(FrameDesc::new(1, 1, 1), CodeAddr::new(1, 0), 3, 0)
+            .unwrap();
+        stack
+            .push_frame(FrameDesc::new(0, 1, 1), CodeAddr::new(2, 0), 4, 0)
+            .unwrap();
+        stack.push_operand(Value::from_int(9)).unwrap();
+        let snap = stack.snapshot();
+
+        assert!(stack.pop_frame().is_ok());
+        assert_eq!(stack.depth(), 1);
+        stack.restore(&snap).unwrap();
+        assert_eq!(stack.depth(), 2);
+        assert_eq!(stack.pop_operand().unwrap().as_int(), Some(9));
+        assert_eq!(stack.current().unwrap().pc, CodeAddr::new(2, 0));
+        assert_eq!(stack.pop_frame().unwrap().caller_fp, 0);
+        assert_eq!(stack.pop_frame().unwrap().fp, 0);
+    }
+
+    #[test]
+    fn stack_pages_use_the_unified_page_table() {
+        let mut pages = PageTable::default();
+        let page_no = pages.alloc_typed_page(PageKind::Stack, FrameStack::new());
+        assert_eq!(pages.page_kind(page_no), Some(PageKind::Stack));
+        let stack = pages.typed_mut::<FrameStack>(page_no).unwrap();
+        stack
+            .push_frame(FrameDesc::new(0, 1, 1), CodeAddr::new(1, 0), 0, 0)
+            .unwrap();
+        assert_eq!(pages.typed::<FrameStack>(page_no).unwrap().depth(), 1);
+        assert!(pages.retire_page(page_no));
+    }
+}

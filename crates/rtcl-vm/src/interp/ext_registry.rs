@@ -169,18 +169,12 @@ mod tests {
         unit.emit(OpCode::LoadVar(args_const), 1);
         unit.emit(OpCode::ExpandList, 1);
         unit.emit(OpCode::DynCallExpand { argc: 1 }, 1);
-        interp.register_ext_dispatch(
-            13,
-            ExtRegistryEntry::TransparentBytecode(Rc::new(unit)),
-        );
+        interp.register_ext_dispatch(13, ExtRegistryEntry::TransparentBytecode(Rc::new(unit)));
         interp.register_command_emitter("transcmd", 13);
         interp.eval("proc transcmd {x} {return $x}").unwrap();
         assert_eq!(interp.eval("transcmd 7").unwrap().as_str(), "7");
         let err = interp.eval("transcmd a b c").unwrap_err();
-        assert_eq!(
-            err.message_text(),
-            "wrong # args: should be \"transcmd x\""
-        );
+        assert_eq!(err.message_text(), "wrong # args: should be \"transcmd x\"");
         let info = interp.error_state.info().unwrap_or("");
         assert!(
             !info.contains("rtcl_module_args"),

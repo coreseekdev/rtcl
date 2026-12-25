@@ -75,6 +75,10 @@
 - **已收口（2026-12-26）**：`my`/`myclass` 由 `oo.my`/`oo.myclass` 虚拟命令
   改为对象命名空间内实体 builtin 命令（`materialize_my_commands` 维护
   对象命名空间表项、`TBL_MY_COMMANDS`/`TBL_MYCLASS_COMMANDS`、类型回退与重命名/删除）。
+- **已收口（2026-12-26）**：`ext.ensemble.target_override`/`ext.info.subcommands`
+  改为只读模块数据表（不再执行 Tcl 查询单元）；内部虚拟桥接命令
+  `::oo::internal` 对执行 trace（enter/leave/enterstep/leavestep 与
+  ensemble 改写步事件）透明。
 - **已收口（2026-12-25）**：对象命令分派不再经 `oo.internal object_dispatch`
   Rust 回调；`ExtRegistryEntry::TransparentBytecode` 以无 `BeginCmd` 的
   `{*}$::rtcl_module_args` 单元直接在 VM 中重分派原命令（错误归因外层

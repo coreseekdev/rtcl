@@ -7,12 +7,6 @@
 //! - `register(&mut interp)` registers the `"oo"` runtime module definition;
 //! - `load(&mut interp)` installs state, commands and generic extension hooks;
 //! - unloading removes hooks, state and the OO commands/namespaces.
-macro_rules! oo {
-    ($interp:expr) => {
-        $crate::oo::borrow_state($interp)
-    };
-}
-
 pub mod oo;
 
 use rtcl_vm::interp::runtime_modules::RuntimeModuleDef;

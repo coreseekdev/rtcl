@@ -1070,7 +1070,6 @@ pub(super) fn my_cache_hit(
 }
 #[inline]
 pub(super) fn my_call_ctx(interp: &Interp, key: &str) -> Option<Owner> {
-    let st = oo!(interp);
     let act = active_stack(interp).last()?;
     if act.frame_depth + 1 != interp.frames.len() {
         return None;
@@ -1352,7 +1351,6 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
             _ => 0,
         };
         let cached_hit = {
-            let st = oo!(interp);
             oo_caches(interp).obj_slot.as_ref().and_then(|c| {
                 if c.ctx == fast_ctx_id && cache_entry_live(interp, c, &args[0], &args[1]) {
                     Some((c.key, c.method_id, Rc::clone(&c.chain)))
@@ -1608,7 +1606,6 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(
 
 #[inline]
 pub(crate) fn active_obj_ns(interp: &Interp) -> Option<String> {
-    let st = oo!(interp);
     let a = active_stack(interp).last()?;
     let o = oo_obj_get(interp, oo_name_of(interp, a.obj))?;
     Some(oo_name_of(interp, o.ns).to_string())
@@ -1711,7 +1708,6 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
                     Owner::Object => 0,
                 };
                 my_cache_hit(interp, &args[0], &args[1], ctx_id).map(|i| {
-                    let st = oo!(interp);
                     let c = oo_caches(interp).my_slots[i].as_ref().unwrap();
                     (c.key, c.method_id, Rc::clone(&c.chain), c.ctx)
                 })
@@ -1777,7 +1773,6 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
         };
         if let Some(i) = my_cache_hit(interp, &args[0], &args[1], ctx_id) {
             let (key_id, method_id, chain) = {
-                let st = oo!(interp);
                 let c = oo_caches(interp).my_slots[i].as_ref().unwrap();
                 (c.key, c.method_id, Rc::clone(&c.chain))
             };

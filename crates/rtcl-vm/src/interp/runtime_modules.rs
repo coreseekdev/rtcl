@@ -169,6 +169,8 @@ pub struct RuntimeModuleState {
     bytecode_units: Rc<FxHashedMap<String, BytecodeUnitEntry>>,
     /// Module-owned read-only lookup tables (pure data mappings).
     module_tables: Rc<FxHashedMap<String, ModuleTableEntry>>,
+    /// Module-owned page-root handles into `Interp::code_pages` (opaque).
+    module_root_pages: FxHashedMap<String, u32>,
     /// Module currently executing `install` (assigns hook/service ownership).
     loading: Option<String>,
     /// Module currently executing `uninstall` (host-module teardown).
@@ -198,6 +200,7 @@ impl RuntimeModuleState {
             virtual_commands: Rc::clone(&self.virtual_commands),
             bytecode_units: Rc::clone(&self.bytecode_units),
             module_tables: Rc::clone(&self.module_tables),
+            module_root_pages: FxHashedMap::default(),
             ext_registry: Rc::clone(&self.ext_registry),
             command_emitters: Rc::clone(&self.command_emitters),
             prefix_emitters: Rc::clone(&self.prefix_emitters),
@@ -344,6 +347,7 @@ impl RuntimeModuleState {
         for table in owned_tables {
             Rc::make_mut(&mut self.module_tables).remove(&table);
         }
+        self.module_root_pages.remove(name);
         let owned_ext: Vec<u16> = self
             .ext_registry
             .iter()
@@ -1223,6 +1227,20 @@ impl Interp {
 
     pub fn module_table_remove(&mut self, name: &str, key: &(String, String)) {
         self.runtime_modules.table_remove(name, key);
+    }
+
+    pub fn set_module_root_page(&mut self, name: &str, page_no: u32) {
+        self.runtime_modules
+            .module_root_pages
+            .insert(name.to_string(), page_no);
+    }
+
+    pub fn module_root_page(&self, name: &str) -> Option<u32> {
+        self.runtime_modules.module_root_pages.get(name).copied()
+    }
+
+    pub fn remove_module_root_page(&mut self, name: &str) -> Option<u32> {
+        self.runtime_modules.module_root_pages.remove(name)
     }
 
     /// Register an opaque virtual-command token (no Tcl visible command).

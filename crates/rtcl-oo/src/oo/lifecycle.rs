@@ -10,7 +10,7 @@ use rtcl_vm::value::tcl_quote;
 
 #[inline]
 pub(super) fn next_ns(interp: &mut Interp) -> u32 {
-    let id = oo!(interp).alloc_obj_id(interp);
+    let id = oo_alloc_obj_id(interp);
     let mut buf = [0u8; 40];
     buf[..9].copy_from_slice(b"::oo::Obj");
     let mut n = id;
@@ -165,7 +165,7 @@ pub(super) fn create_class_delegate(
     let del_key_owned = format!("{class_ns}:: oo ::delegate");
     let del_key_id = oo_intern_name(interp, &del_key_owned);
     let del_ns_id = next_ns(interp);
-    let del_epoch = oo!(interp).cur_obj_id(interp);
+    let del_epoch = oo_cur_obj_id(interp);
     let oo_class_id = oo_intern_name(interp, "::oo::class");
     oo_obj_insert_by_id(
         interp,
@@ -471,7 +471,6 @@ fn oo_create_inner(
     let is_meta =
         class_key == "::oo::class" || class_hierarchy_contains(interp, class_key, "::oo::class");
     let (abs_cls, single_cls) = {
-        let st = oo!(interp);
         match oo_class_of(interp, class_key) {
             Some(c) => (c.abstract_class, c.singleton_class),
             None => (false, false),
@@ -499,12 +498,12 @@ fn oo_create_inner(
     }
     let ns_id = match ns_override {
         Some(ns) => {
-            let _ = oo!(interp).alloc_obj_id(interp);
+            let _ = oo_alloc_obj_id(interp);
             oo_intern_name(interp, ns)
         }
         None => next_ns(interp),
     };
-    let epoch = oo!(interp).cur_obj_id(interp);
+    let epoch = oo_cur_obj_id(interp);
     let class_id = oo_intern_name(interp, class_key);
     let obj = create_object_for(interp, class_key, ns_id, epoch, class_id, is_meta);
     oo_obj_insert(interp, canonical.as_str(), obj);
@@ -578,7 +577,7 @@ pub(super) fn oo_new(
     }
     let is_meta_new = !is_singleton && class_hierarchy_contains(interp, class_key, "::oo::class");
     let ns_id = next_ns(interp);
-    let epoch = oo!(interp).cur_obj_id(interp);
+    let epoch = oo_cur_obj_id(interp);
     let class_id = oo_intern_name(interp, class_key);
     with_oo_name(interp, ns_id, |interp, ns| {
         let tail = &ns[6..]; /* "ObjN" */
@@ -780,7 +779,6 @@ pub(super) fn class_hierarchy_contains(interp: &Interp, class_key: &str, target:
 }
 #[inline]
 pub(super) fn object_is_instance_of(interp: &Interp, key: &str, class_key: &str) -> bool {
-    let st = oo!(interp);
     let Some(obj) = oo_obj_get(interp, key) else {
         return false;
     };
@@ -1188,7 +1186,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         let full = qualify(interp.current_ns_name_str(), &name);
         (name, full, None)
     } else {
-        let id = oo!(interp).alloc_obj_id(interp);
+        let id = oo_alloc_obj_id(interp);
         let name = format!("::oo::Obj{id}");
         (name.clone(), name, None)
     };
@@ -1211,7 +1209,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         let ic = o.is_class();
         (o, ns, ic, del_key, del_part)
     };
-    let copy_id = oo!(interp).alloc_obj_id(interp);
+    let copy_id = oo_alloc_obj_id(interp);
     let new_ns = ns_override.unwrap_or_else(|| format!("::oo::Obj{copy_id}"));
     let mut copy = source;
     copy.ns = oo_intern_name(interp, new_ns.as_str());

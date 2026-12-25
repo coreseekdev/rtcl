@@ -447,7 +447,6 @@ fn push_walk_methods(
 
 pub(super) fn walk_visible(interp: &Interp, key: &str) -> Vec<(String, ChainEntry, bool)> {
     let (mut out, mut seen, mut masked) = (Vec::new(), Vec::new(), Vec::new());
-    let st = oo!(interp);
     let Some(obj) = oo_obj_get(interp, key) else {
         return out;
     };
@@ -661,7 +660,6 @@ fn push_pub_entry(
 }
 
 fn pub_view_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
-    let st = oo!(interp);
     let Some(obj) = oo_obj_get(interp, key) else {
         return Vec::new();
     };

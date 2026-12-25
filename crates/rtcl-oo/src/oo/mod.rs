@@ -1,4 +1,3 @@
-use core::cell::RefCell;
 use rtcl_vm::command::CommandFunc;
 use rtcl_vm::error::{Error, ErrorCode, Result};
 use rtcl_vm::interp::commands::list::set_error_code;
@@ -444,7 +443,6 @@ fn ns_owner_key(ns: &str) -> (String, String) {
 }
 pub(super) fn ns_owner(interp: &Interp, ns: &str) -> Option<String> {
     {
-        let st = oo!(interp);
         if let Some(id) = oo_lookup_name(interp, ns) {
             if oo_obj_get_by_id(interp, id).is_some_and(|o| o.ns == id) {
                 return Some(oo_name_of(interp, id).to_string());
@@ -607,14 +605,6 @@ macro_rules! does_not_refer {
     }};
 }
 
-/// 共享 OO 状态句柄（页句柄只读；所有可变数据在 VM 页表内）。
-#[inline]
-pub(crate) fn borrow_state(interp: &Interp) -> &OoState {
-    interp
-        .module_state::<OoState>("oo")
-        .expect("TclOO runtime module is not loaded")
-}
-
 mod defwords;
 mod dispatch;
 mod info;
@@ -627,7 +617,7 @@ pub(crate) use info::cmd_info_entry;
 pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use model::{
     cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, materialize_virtual_myclass,
-    oo_ctx_resume, oo_ctx_suspend, ActiveMethod, OoState,
+    oo_ctx_resume, oo_ctx_suspend, ActiveMethod, OoPages,
 };
 pub(crate) use resolve::method_context_live;
 
@@ -779,7 +769,7 @@ pub(crate) fn init(interp: &mut Interp) {
     if let Some(info) = interp.ns.namespaces.get_mut("::oo") {
         info.export_patterns = vec!["[a-z]*".to_string()];
     }
-    let base = oo!(interp).cur_obj_id(interp);
+    let base = oo_cur_obj_id(interp);
     let boot_ns = |offset: usize| format!("::oo::Obj{}", base + offset);
     for ns in oo_rows! { flat
         boot_ns(7), boot_ns(6), "::oo::define".to_string(), boot_ns(10), "::oo::Helpers".to_string(),
@@ -1039,7 +1029,7 @@ fn register_define_word(interp: &mut Interp, key: &str, word: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_proc_memo, is_oo_cmd_key, oo_class_of, MethodDefId, OoState};
+    use super::{inspect_proc_memo, is_oo_cmd_key, oo_class_of, MethodDefId};
     use rtcl_vm::interp::Interp;
 
     const CASES: &str = include_str!("../data/oo_cases.txt");
@@ -1256,7 +1246,6 @@ mod tests {
             )
             .expect("base/next method chain");
         let ids: Vec<(&str, MethodDefId)> = {
-            let st = interp.module_state::<OoState>("oo").expect("oo state");
             ["::Base", "::Sub"]
                 .iter()
                 .map(|cls| {
@@ -1293,7 +1282,6 @@ mod tests {
             .eval("oo::class create C { method m {} { return 1 } }; set o [C new]; $o m")
             .unwrap();
         let old_id = {
-            let st = oo!(&interp);
             oo_class_of(&interp, "::C")
                 .unwrap()
                 .methods
@@ -1383,7 +1371,7 @@ mod tests {
         assert!(interp
             .module_table_value("ext.virtual.qualified", "::oo::internal", "")
             .is_none());
-        assert!(interp.module_state::<OoState>("oo").is_none());
+        assert!(interp.module_root_page("oo").is_none());
     }
 
     #[test]
@@ -1423,7 +1411,7 @@ mod tests {
         assert!(!interp.runtime_module_loaded("oo"));
         assert!(interp.pkg.packages.get("TclOO").is_none());
         assert!(interp.pkg.packages.get("oo").is_none());
-        assert!(interp.module_state::<OoState>("oo").is_none());
+        assert!(interp.module_root_page("oo").is_none());
         assert!(interp.cmd.object_keys().next().is_none());
         assert!(interp.cmd.entries.keys().all(|k| !is_oo_cmd_key(k)));
         assert_eq!(interp.eval("info commands ::oo::*").unwrap().as_str(), "");
@@ -1553,7 +1541,7 @@ mod tests {
         assert!(child
             .module_table_value("ext.namespace.virtual", &obj_ns, "")
             .is_some());
-        assert!(child.module_state::<OoState>("oo").is_some());
+        assert!(child.module_root_page("oo").is_some());
         assert_eq!(child.eval("info commands ::P").unwrap().as_str(), "");
         let c_id = child
             .eval("oo::class create C { method m {} { return c } }; info object creationid [C new]")
@@ -2198,7 +2186,6 @@ fn sync_next_frame_active(interp: &mut Interp) {
 
 fn refresh_virtual_commands(interp: &mut Interp) {
     let mut namespaces: std::collections::BTreeSet<String> = {
-        let st = oo!(&interp);
         let mut out = std::collections::BTreeSet::new();
         if let Some(map) = oo_object_map(&interp) {
             for obj in map.values() {
@@ -2284,7 +2271,6 @@ fn set_suspended_busy_table(interp: &mut Interp, busy: bool) {
 
 fn refresh_namespace_predicates(interp: &mut Interp) {
     let mut namespaces: std::collections::BTreeSet<String> = {
-        let st = oo!(&interp);
         let mut out = std::collections::BTreeSet::new();
         if let Some(map) = oo_object_map(&interp) {
             for obj in map.values() {
@@ -2633,7 +2619,7 @@ fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// Install TclOO state, commands, namespaces and extension hooks.
 pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
-    if interp.module_state::<OoState>("oo").is_some() {
+    if interp.module_root_page("oo").is_some() {
         return Ok(());
     }
     let counter = interp
@@ -2658,13 +2644,17 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     let caches_page = interp
         .code_pages
         .alloc_typed_page(rtcl_vm::interp::PageKind::Data, OoCaches::default());
-    let mut state = OoState::new();
-    state.interner_page = interner_page;
-    state.caches_page = caches_page;
-    state.active_page = active_page;
-    state.proc_memo_page = proc_memo_page;
-    state.objects_page = objects_page;
-    interp.set_module_state("oo", state);
+    let root_page = interp.code_pages.alloc_typed_page(
+        rtcl_vm::interp::PageKind::Data,
+        OoPages {
+            interner_page,
+            objects_page,
+            active_page,
+            proc_memo_page,
+            caches_page,
+        },
+    );
+    interp.set_module_root_page("oo", root_page);
     for table in [
         TBL_SLOT_WORDS,
         TBL_MY_COMMANDS,
@@ -2902,16 +2892,14 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         interp.pkg.packages_ifneeded.remove(name);
     }
     interp.pkg.package_aliases.remove("oo");
-    let (active_page, proc_memo_page, objects_page, interner_page, caches_page) = {
-        let st = oo!(interp);
-        (
-            st.active_page,
-            st.proc_memo_page,
-            st.objects_page,
-            st.interner_page,
-            st.caches_page,
-        )
-    };
+    let pages = crate::oo::model::oo_pages(interp);
+    let (active_page, proc_memo_page, objects_page, interner_page, caches_page) = (
+        pages.active_page,
+        pages.proc_memo_page,
+        pages.objects_page,
+        pages.interner_page,
+        pages.caches_page,
+    );
     if let Some(active) = interp
         .code_pages
         .typed_mut::<Vec<ActiveMethod>>(active_page)
@@ -2938,7 +2926,10 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         caches.clear_all();
     }
     interp.code_pages.retire_page(caches_page);
-    let _ = interp.take_module_state::<OoState>("oo");
+    if let Some(root_page) = interp.module_root_page("oo") {
+        interp.code_pages.retire_page(root_page);
+    }
+    interp.remove_module_root_page("oo");
 
     interp.invalidate(InvalidationReason::TableMutated);
     interp.invalidate(InvalidationReason::Sweep);

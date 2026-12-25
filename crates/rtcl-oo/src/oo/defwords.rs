@@ -422,7 +422,6 @@ pub(super) fn slot_read_storage(
     target: &DefineTarget,
     word: &str,
 ) -> Result<Value> {
-    let st = oo!(interp);
     let cls = |c: &str| oo_class_of(interp, c);
     let obj = |o: &str| oo_obj_get(interp, o);
     let private = scalar_flag(interp, "define_private");
@@ -956,7 +955,6 @@ pub(super) fn def_word_spec(word: &str) -> Option<DefWordSpec> {
 
 #[inline]
 fn class_demotion_victims(interp: &Interp, cname: &str, cid: u32) -> Vec<String> {
-    let st = oo!(interp);
     creation_order_get(interp)
         .into_iter()
         .rev()

@@ -222,7 +222,6 @@ pub(super) fn collect_filter_names(
 
 pub(super) fn forced_export_names(interp: &Interp, key: &str) -> HashSet<String> {
     let mut forced: HashSet<String> = HashSet::default();
-    let st = oo!(interp);
     if let Some(o) = oo_obj_get(interp, key) {
         forced.extend(o.exported_extra().iter().cloned());
         let mut chains: Vec<Vec<String>> = Vec::new();
@@ -250,7 +249,6 @@ pub(super) fn push_class_entry(
     forced: &HashSet<String>,
     out: &mut Vec<ChainEntry>,
 ) {
-    let st = oo!(interp);
     let Some(cls) = oo_class_of(interp, class) else {
         return;
     };
@@ -367,7 +365,6 @@ pub(super) fn build_chain(
     let mut out: Vec<ChainEntry> = Vec::new();
     let mut hidden: HashSet<String> = HashSet::default();
     let forced = forced_export_names(interp, key);
-    let st = oo!(interp);
     let Some(obj) = oo_obj_get(interp, key) else {
         return out;
     };
@@ -417,7 +414,6 @@ pub(super) fn build_chain(
         }
     }
     let cls_name = oo_name_of(interp, obj.class).to_string();
-    drop(st);
     walk_class(&cls_name, &mut hidden, &mut out);
     out
 }
@@ -428,7 +424,6 @@ fn full_walk_class(
     hidden: &mut HashSet<String>,
     out: &mut Vec<(String, ChainEntry)>,
 ) {
-    let st = oo!(interp);
     let Some(cls) = oo_class_of(interp, class) else {
         return;
     };
@@ -455,7 +450,6 @@ fn full_walk_class(
 pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)> {
     let mut out: Vec<(String, ChainEntry)> = Vec::new();
     let mut hidden: HashSet<String> = HashSet::default();
-    let st = oo!(interp);
     let Some(obj) = oo_obj_get(interp, key) else {
         return out;
     };
@@ -494,7 +488,6 @@ pub(super) fn owner_private_variables(
     owner: &Owner,
     key: &str,
 ) -> Option<Rc<[(String, usize)]>> {
-    let st = oo!(interp);
     let (list, epoch) = match owner {
         Owner::Object => {
             let o = oo_obj_get(interp, key)?;

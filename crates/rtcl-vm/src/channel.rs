@@ -2580,7 +2580,34 @@ pub(crate) struct ChanUnit {
     pub(crate) cfg: ChannelConfig,
 }
 
-pub(crate) type ChanCell = RefCell<ChanUnit>;
+pub(crate) struct ChanCell {
+    inner: RefCell<ChanUnit>,
+}
+
+impl ChanCell {
+    pub(crate) fn new(unit: ChanUnit) -> Self {
+        Self {
+            inner: RefCell::new(unit),
+        }
+    }
+
+    fn with_unit<R>(&self, f: impl FnOnce(&ChanUnit) -> R) -> R {
+        f(&self.inner.borrow())
+    }
+
+    fn with_unit_mut<R>(&self, f: impl FnOnce(&mut ChanUnit) -> R) -> R {
+        f(&mut self.inner.borrow_mut())
+    }
+
+    fn unit_ref(&self) -> Ref<'_, ChanUnit> {
+        self.inner.borrow()
+    }
+
+    fn unit_mut(&self) -> RefMut<'_, ChanUnit> {
+        self.inner.borrow_mut()
+    }
+}
+
 pub(crate) type ChanRef = Rc<ChanCell>;
 
 impl ChannelConfig {
@@ -3665,7 +3692,7 @@ impl ChannelTable {
         // stderr defaults to unbuffered (line); stdin to line; stdout to line
         table.channels.insert(
             "stdin".to_string(),
-            Rc::new(RefCell::new(ChanUnit {
+            Rc::new(ChanCell::new(ChanUnit {
                 ch: wrap_std_inet_socket(0, true, false, || {
                     std_fd_register(0);
                     Box::new(OsStdin::new())
@@ -3679,7 +3706,7 @@ impl ChannelTable {
         );
         table.channels.insert(
             "stdout".to_string(),
-            Rc::new(RefCell::new(ChanUnit {
+            Rc::new(ChanCell::new(ChanUnit {
                 ch: wrap_std_inet_socket(1, false, true, || {
                     std_fd_register(1);
                     Box::new(OsStdout {
@@ -3695,7 +3722,7 @@ impl ChannelTable {
         );
         table.channels.insert(
             "stderr".to_string(),
-            Rc::new(RefCell::new(ChanUnit {
+            Rc::new(ChanCell::new(ChanUnit {
                 ch: wrap_std_inet_socket(2, false, true, || {
                     std_fd_register(2);
                     Box::new(OsStderr)
@@ -3753,10 +3780,11 @@ impl ChannelTable {
         if !self.std_encoding_locked {
             for id in ["stdin", "stdout", "stderr"] {
                 if let Some(rc) = self.channels.get(id) {
-                    let mut unit = rc.borrow_mut();
-                    if unit.cfg.encoding == old {
-                        unit.cfg.encoding = name.to_string();
-                    }
+                    rc.with_unit_mut(|unit| {
+                        if unit.cfg.encoding == old {
+                            unit.cfg.encoding = name.to_string();
+                        }
+                    });
                 }
             }
         }
@@ -3811,7 +3839,7 @@ impl ChannelTable {
         };
         self.channels.insert(
             id.clone(),
-            Rc::new(RefCell::new(ChanUnit { ch: file, cfg })),
+            Rc::new(ChanCell::new(ChanUnit { ch: file, cfg })),
         );
         global_names_insert(&id);
         Ok(id)
@@ -3966,7 +3994,7 @@ impl ChannelTable {
         };
         self.track(id.clone());
         self.channels
-            .insert(id.clone(), Rc::new(RefCell::new(ChanUnit { ch, cfg })));
+            .insert(id.clone(), Rc::new(ChanCell::new(ChanUnit { ch, cfg })));
         global_names_insert(&id);
         id
     }
@@ -4007,7 +4035,7 @@ impl ChannelTable {
             || self
                 .channels
                 .values()
-                .any(|u| u.borrow().cfg.copy_watch != 0)
+                .any(|u| u.with_unit(|unit| unit.cfg.copy_watch != 0))
     }
 
     /// 本表项的 fileevent 处理器（X13：per-表项——读侧，不在席 = 空）。
@@ -4055,16 +4083,17 @@ impl ChannelTable {
         let (mut pollfds, ready_now) = self.socket_watch_pollfds();
         for id in extra_read {
             if let Some(rc) = self.channels.get(id) {
-                let unit = rc.borrow_mut();
-                for h in unit.ch.watch_handles() {
-                    if let Some(fd) = h.raw_fd() {
-                        pollfds.push(libc::pollfd {
-                            fd,
-                            events: libc::POLLIN,
-                            revents: 0,
-                        });
+                rc.with_unit(|unit| {
+                    for h in unit.ch.watch_handles() {
+                        if let Some(fd) = h.raw_fd() {
+                            pollfds.push(libc::pollfd {
+                                fd,
+                                events: libc::POLLIN,
+                                revents: 0,
+                            });
+                        }
                     }
-                }
+                });
             }
         }
         if std::env::var_os("RTCL_P17").is_some() {
@@ -4098,7 +4127,7 @@ impl ChannelTable {
         let mut pollfds: Vec<libc::pollfd> = Vec::new();
         let mut ready = false;
         for (id, rc) in self.channels.iter_mut() {
-            let mut unit = rc.borrow_mut();
+            let mut unit = rc.unit_mut();
             // X13：处理器 per-表项；A 面观察位随本体 cfg——copy_watch
             // bit1（io-53.3 拷贝源 readable）/ bit2（io-53.4 拷贝目标
             // writable）+ 写溢出队列滞留（BG_FLUSH_SCHEDULED 对应物，
@@ -4230,16 +4259,17 @@ impl ChannelTable {
             std::collections::hash_map::Entry::Occupied(mut occ) => {
                 // 同名重注册（exec 管道复用 id 面）：换本体、保配置
                 //（原 configs.entry().or_insert 律），读侧残段作废。
-                let mut unit = occ.get_mut().borrow_mut();
-                unit.ch = channel;
-                unit.cfg.clear_read_state();
+                occ.get_mut().with_unit_mut(|unit| {
+                    unit.ch = channel;
+                    unit.cfg.clear_read_state();
+                });
             }
             std::collections::hash_map::Entry::Vacant(vac) => {
                 let cfg = ChannelConfig {
                     encoding: sys,
                     ..ChannelConfig::default()
                 };
-                vac.insert(Rc::new(RefCell::new(ChanUnit { ch: channel, cfg })));
+                vac.insert(Rc::new(ChanCell::new(ChanUnit { ch: channel, cfg })));
             }
         }
     }
@@ -4299,12 +4329,12 @@ impl ChannelTable {
     pub fn get_mut(&mut self, id: &str) -> Option<RefMut<'_, dyn Channel>> {
         self.std_encoding_locked = true;
         let rc = self.channels.get(id)?;
-        Some(RefMut::map(rc.borrow_mut(), |unit| unit.ch.as_mut()))
+        Some(RefMut::map(rc.unit_mut(), |unit| unit.ch.as_mut()))
     }
 
     pub fn get(&self, id: &str) -> Option<Ref<'_, dyn Channel>> {
         let rc = self.channels.get(id)?;
-        Some(Ref::map(rc.borrow(), |unit| unit.ch.as_ref()))
+        Some(Ref::map(rc.unit_ref(), |unit| unit.ch.as_ref()))
     }
 
     /// 本体 Rc 取出（X13 share/transfer 搬运面——引用计数即 Rc 计数）。
@@ -4335,24 +4365,25 @@ impl ChannelTable {
                 // 本地克隆移除后计数 = 1 意味着持有者只剩本表项
                 // （Rc 语义：remove 拿走最后一个引用）。
                 let last = Rc::strong_count(&rc) == 1;
-                let mut unit = rc.borrow_mut();
-                if last {
-                    // Box 拿出后终结（close 消费 self）。隐式关闭（interp
-                    // 删除/Drop）同显式 close：先把编码 stage 与溢出队列
-                    // 排空，否则全缓冲数据随通道消失。
-                    let mut ch = std::mem::replace(
-                        &mut unit.ch,
-                        Box::new(PlaceholderChannel::new(false, false)),
-                    );
-                    let _ = drain_out_stage(&mut *ch, &mut unit.cfg);
-                    let _ = bg_flush_step(&mut *ch);
-                    if at_exit {
-                        let _ = ch.close_at_exit();
-                    } else {
-                        ch.close()?;
+                rc.with_unit_mut(|unit| -> io::Result<()> {
+                    if last {
+                        // Box 拿出后终结（close 消费 self）。隐式关闭（interp
+                        // 删除/Drop）同显式 close：先把编码 stage 与溢出队列
+                        // 排空，否则全缓冲数据随通道消失。
+                        let mut ch = std::mem::replace(
+                            &mut unit.ch,
+                            Box::new(PlaceholderChannel::new(false, false)),
+                        );
+                        let _ = drain_out_stage(&mut *ch, &mut unit.cfg);
+                        let _ = bg_flush_step(&mut *ch);
+                        if at_exit {
+                            let _ = ch.close_at_exit();
+                        } else {
+                            ch.close()?;
+                        }
                     }
-                }
-                drop(unit);
+                    Ok(())
+                })?;
                 drop(rc);
                 Ok(true)
             }
@@ -4395,28 +4426,29 @@ impl ChannelTable {
                 format!("can not find channel named \"{}\"", id),
             )
         })?;
-        let mut guard = rc.borrow_mut();
-        let ch = guard.ch.as_mut();
-        if write && !ch.is_writable() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("channel \"{}\" wasn't opened for writing", id),
-            ));
-        }
-        if !write && !ch.is_readable() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("channel \"{}\" wasn't opened for reading", id),
-            ));
-        }
-        if write {
-            ch.flush()?;
-        }
-        ch.dup_for_child(write)?.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("channel \"{}\" has no descriptor to give", id),
-            )
+        rc.with_unit_mut(|unit| {
+            let ch = unit.ch.as_mut();
+            if write && !ch.is_writable() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("channel \"{}\" wasn't opened for writing", id),
+                ));
+            }
+            if !write && !ch.is_readable() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("channel \"{}\" wasn't opened for reading", id),
+                ));
+            }
+            if write {
+                ch.flush()?;
+            }
+            ch.dup_for_child(write)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("channel \"{}\" has no descriptor to give", id),
+                )
+            })
         })
     }
 
@@ -4473,20 +4505,22 @@ impl ChannelTable {
     /// `chan names` 的位次不变。
     pub(crate) fn take_keep_config(&mut self, id: &str) -> Option<Box<dyn Channel>> {
         let rc = self.channels.get(id)?;
-        let mut unit = rc.borrow_mut();
-        Some(std::mem::replace(
-            &mut unit.ch,
-            Box::new(PlaceholderChannel::new(false, false)),
-        ))
+        Some(rc.with_unit_mut(|unit| {
+            std::mem::replace(
+                &mut unit.ch,
+                Box::new(PlaceholderChannel::new(false, false)),
+            )
+        }))
     }
 
     /// 变换栈缝：换入包装/换回内层（config 与注册序原位保留）。读侧
     /// 解码残段随层作废（clear_read_state——pop 后的数据面是新层）。
     pub fn install_transformed(&mut self, id: &str, channel: Box<dyn Channel>) {
-        if let Some(rc) = self.channels.get_mut(id) {
-            let mut unit = rc.borrow_mut();
-            unit.ch = channel;
-            unit.cfg.clear_read_state();
+        if let Some(rc) = self.channels.get(id) {
+            rc.with_unit_mut(|unit| {
+                unit.ch = channel;
+                unit.cfg.clear_read_state();
+            });
         }
         self.track(id.to_string());
     }
@@ -4521,14 +4555,14 @@ impl ChannelTable {
     /// Get the configuration for a channel.
     pub fn config(&self, id: &str) -> Option<Ref<'_, ChannelConfig>> {
         let rc = self.channels.get(id)?;
-        Some(Ref::map(rc.borrow(), |unit| &unit.cfg))
+        Some(Ref::map(rc.unit_ref(), |unit| &unit.cfg))
     }
 
     /// Mutably borrow the configuration for a channel.
     pub fn config_mut(&mut self, id: &str) -> Option<RefMut<'_, ChannelConfig>> {
         self.std_encoding_locked = true;
         let rc = self.channels.get(id)?;
-        Some(RefMut::map(rc.borrow_mut(), |unit| &mut unit.cfg))
+        Some(RefMut::map(rc.unit_mut(), |unit| &mut unit.cfg))
     }
 
     /// 同时可变借用通道与其配置（同单元拆分借用——RefMut::map_split）。
@@ -4538,7 +4572,7 @@ impl ChannelTable {
     ) -> Option<(RefMut<'_, dyn Channel>, RefMut<'_, ChannelConfig>)> {
         self.std_encoding_locked = true;
         let rc = self.channels.get(id)?;
-        let borrow = rc.borrow_mut();
+        let borrow = rc.unit_mut();
         Some(RefMut::map_split(borrow, |unit| {
             (&mut *unit.ch as &mut dyn Channel, &mut unit.cfg)
         }))
@@ -4549,15 +4583,16 @@ impl ChannelTable {
         self.track("stdin".to_string());
         match self.channels.get("stdin") {
             Some(rc) => {
-                let mut unit = rc.borrow_mut();
-                unit.ch = channel;
-                unit.cfg.clear_read_state();
+                rc.with_unit_mut(|unit| {
+                    unit.ch = channel;
+                    unit.cfg.clear_read_state();
+                });
             }
             None => {
                 let cfg = ChannelConfig::default();
                 self.channels.insert(
                     "stdin".to_string(),
-                    Rc::new(RefCell::new(ChanUnit { ch: channel, cfg })),
+                    Rc::new(ChanCell::new(ChanUnit { ch: channel, cfg })),
                 );
             }
         }
@@ -4568,14 +4603,15 @@ impl ChannelTable {
         self.track("stdout".to_string());
         match self.channels.get("stdout") {
             Some(rc) => {
-                let mut unit = rc.borrow_mut();
-                unit.ch = channel;
+                rc.with_unit_mut(|unit| {
+                    unit.ch = channel;
+                });
             }
             None => {
                 let cfg = ChannelConfig::default();
                 self.channels.insert(
                     "stdout".to_string(),
-                    Rc::new(RefCell::new(ChanUnit { ch: channel, cfg })),
+                    Rc::new(ChanCell::new(ChanUnit { ch: channel, cfg })),
                 );
             }
         }
@@ -4586,14 +4622,15 @@ impl ChannelTable {
         self.track("stderr".to_string());
         match self.channels.get("stderr") {
             Some(rc) => {
-                let mut unit = rc.borrow_mut();
-                unit.ch = channel;
+                rc.with_unit_mut(|unit| {
+                    unit.ch = channel;
+                });
             }
             None => {
                 let cfg = ChannelConfig::default();
                 self.channels.insert(
                     "stderr".to_string(),
-                    Rc::new(RefCell::new(ChanUnit { ch: channel, cfg })),
+                    Rc::new(ChanCell::new(ChanUnit { ch: channel, cfg })),
                 );
             }
         }

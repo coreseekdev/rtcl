@@ -98,9 +98,11 @@
   前部，操作数区从 `fp + locals` 起，初始 `sp = fp + locals`；
   `handler_pc = u32::MAX` 表示无异常处理器，`debug_id` 指向调试表条目
   （`with_handler`/`with_debug` 构造）。
-- `FrameHeader { fp, sp, caller_fp, pc: CodeAddr, ns, flags }`：
+- `FrameHeader { fp, sp, caller_fp, pc: CodeAddr, return_pc: CodeAddr, ns, flags }`：
   `caller_fp = u32::MAX` 表示根帧；`fp` 为本帧字区首地址（相对栈页），
-  `sp` 为操作数栈顶下一空位；`pc` 使用统一代码页地址 `CodeAddr`。
+  `sp` 为操作数栈顶下一空位；`pc` 使用统一代码页地址 `CodeAddr`；
+  `return_pc` 记录调用者返回地址（根帧为 `CodeAddr::INVALID`，压帧取自
+  调用者当前 `pc`，尾调用保留原返回地址，`return_pc`/`set_return_pc` 可读写）。
 - `FrameStack` 操作原语：`push_frame` / `pop_frame`（帧链+局部槽）、
   `push_call`（绑定参数窗口到局部槽前部）、`param_window`/`set_param`
   （参数窗访问）、`return_frame`（弹帧并把返回值推入调用者操作数窗，

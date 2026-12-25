@@ -57,6 +57,7 @@ pub struct FrameHeader {
     pub sp: u32,
     pub caller_fp: u32,
     pub pc: CodeAddr,
+    pub return_pc: CodeAddr,
     pub ns: u32,
     pub flags: u16,
 }
@@ -174,16 +175,15 @@ impl FrameStack {
             return Err(FrameStackError::Overflow);
         }
         u32::try_from(end).map_err(|_| FrameStackError::Overflow)?;
-        let caller_fp = self
-            .frames
-            .last()
-            .map(|frame| frame.fp)
-            .unwrap_or(INVALID_FRAME);
+        let caller = self.frames.last();
+        let caller_fp = caller.map(|frame| frame.fp).unwrap_or(INVALID_FRAME);
+        let return_pc = caller.map(|frame| frame.pc).unwrap_or(CodeAddr::INVALID);
         let header = FrameHeader {
             fp,
             sp,
             caller_fp,
             pc,
+            return_pc,
             ns,
             flags,
         };
@@ -371,6 +371,18 @@ impl FrameStack {
     }
 
     #[inline]
+    pub fn return_pc(&self) -> Option<CodeAddr> {
+        self.frames.last().map(|frame| frame.return_pc)
+    }
+
+    #[inline]
+    pub fn set_return_pc(&mut self, pc: CodeAddr) -> Result<(), FrameStackError> {
+        let frame = self.frames.last_mut().ok_or(FrameStackError::Empty)?;
+        frame.return_pc = pc;
+        Ok(())
+    }
+
+    #[inline]
     pub fn local(&self, index: usize) -> Option<&Value> {
         let desc = self.descs.last()?;
         if index >= desc.locals as usize {
@@ -436,9 +448,9 @@ impl FrameStack {
         if !desc.is_valid() {
             return Err(FrameStackError::InvalidDesc);
         }
-        let (fp, caller_fp) = {
+        let (fp, caller_fp, return_pc) = {
             let frame = self.frames.last().ok_or(FrameStackError::Empty)?;
-            (frame.fp, frame.caller_fp)
+            (frame.fp, frame.caller_fp, frame.return_pc)
         };
         let sp = fp
             .checked_add(u32::from(desc.locals))
@@ -455,6 +467,7 @@ impl FrameStack {
             sp,
             caller_fp,
             pc,
+            return_pc,
             ns,
             flags,
         };
@@ -542,6 +555,32 @@ mod tests {
         assert!(stack.is_empty());
         assert_eq!(stack.words_len(), 0);
         assert_eq!(stack.pop_frame(), Err(FrameStackError::Empty));
+    }
+
+    #[test]
+    fn frame_header_return_pc_tracks_call_and_tailcall() {
+        let mut stack = FrameStack::new();
+        let pc0 = CodeAddr::new(1, 0);
+        let pc1 = CodeAddr::new(1, 4);
+        let pc2 = CodeAddr::new(2, 0);
+        stack
+            .push_frame(FrameDesc::new(0, 1, 1), pc0, 1, 0)
+            .unwrap();
+        assert_eq!(stack.return_pc(), Some(CodeAddr::INVALID));
+        stack.set_pc(pc1).unwrap();
+        stack
+            .push_frame(FrameDesc::new(0, 1, 1), pc2, 2, 0)
+            .unwrap();
+        assert_eq!(stack.return_pc(), Some(pc1));
+        let pc3 = CodeAddr::new(2, 8);
+        stack
+            .tailcall_frame(FrameDesc::new(0, 1, 1), pc3, 3, 0)
+            .unwrap();
+        assert_eq!(stack.return_pc(), Some(pc1));
+        stack.set_return_pc(pc0).unwrap();
+        assert_eq!(stack.return_pc(), Some(pc0));
+        stack.pop_frame().unwrap();
+        assert_eq!(stack.return_pc(), Some(CodeAddr::INVALID));
     }
 
     #[test]

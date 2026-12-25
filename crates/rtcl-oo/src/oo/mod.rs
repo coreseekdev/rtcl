@@ -1522,6 +1522,31 @@ mod tests {
             interp.eval("set d [D new]\n$d m").unwrap().as_str(),
             "invalid command name \"self\""
         );
+        let listed = interp
+            .eval(&format!("info commands {ns}::*"))
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert!(listed.contains(&format!("{ns}::my")), "listed={listed:?}");
+        assert!(
+            listed.contains(&format!("{ns}::myclass")),
+            "listed={listed:?}"
+        );
+        assert!(!listed.contains("::oo::Helpers::"), "listed={listed:?}");
+        assert_eq!(
+            interp
+                .eval(&format!("info cmdtype {ns}::my"))
+                .unwrap()
+                .as_str(),
+            "privateObject"
+        );
+        assert_eq!(
+            interp
+                .eval(&format!("info cmdtype {ns}::myclass"))
+                .unwrap()
+                .as_str(),
+            "privateClass"
+        );
     }
 
     #[test]
@@ -2087,6 +2112,13 @@ fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
         String::new(),
         has_my.then_some("privateObject"),
     );
+    set_virtual_entry(
+        interp,
+        TBL_CMD_TYPE_FALLBACK,
+        format!("{ns}::myclass"),
+        String::new(),
+        (is_object_ns && !is_detached(interp, ns, true)).then_some("privateClass"),
+    );
     let augment = if is_object_ns {
         Some(if has_my { "my myclass" } else { "myclass" })
     } else {
@@ -2310,6 +2342,12 @@ fn refresh_virtual_commands(interp: &mut Interp) {
         }
         if let Some(target) = has_my.then_some("privateObject") {
             type_fallback_table.insert((format!("{ns}::my"), String::new()), target.to_string());
+        }
+        if is_object_ns && !is_detached(interp, &ns, true) {
+            type_fallback_table.insert(
+                (format!("{ns}::myclass"), String::new()),
+                "privateClass".to_string(),
+            );
         }
         if is_object_ns {
             let augment = if has_my { "my myclass" } else { "myclass" };

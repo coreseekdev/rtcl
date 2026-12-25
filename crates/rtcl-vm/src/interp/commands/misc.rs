@@ -1674,9 +1674,11 @@ fn list_commands_in(
         .get(&eff)
         .cloned()
         .unwrap_or_default();
-    for ns in path_ns {
-        if ns != eff {
-            push_table(&ns, &mut eff_keys);
+    if !specific {
+        for ns in path_ns {
+            if ns != eff {
+                push_table(&ns, &mut eff_keys);
+            }
         }
     }
     if merge_globals && eff != "::" {

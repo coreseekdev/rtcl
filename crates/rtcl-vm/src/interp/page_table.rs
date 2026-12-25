@@ -102,6 +102,7 @@ impl std::fmt::Debug for PageData {
 pub struct Page {
     pub header: PageHeader,
     pub data: PageData,
+    entries: Vec<u32>,
 }
 
 impl Page {
@@ -118,6 +119,16 @@ impl Page {
     #[inline]
     pub fn is_retired(&self) -> bool {
         self.header.retired
+    }
+
+    #[inline]
+    pub fn entries(&self) -> &[u32] {
+        &self.entries
+    }
+
+    #[inline]
+    pub fn entry_offset(&self, index: u32) -> Option<u32> {
+        self.entries.get(index as usize).copied()
     }
 
     #[inline]
@@ -191,8 +202,31 @@ impl PageTable {
                 retired: false,
             },
             data: PageData::ByteCode(code),
+            entries: vec![0],
         });
         CodeAddr::new(page_no, 0)
+    }
+
+    pub fn install_bytecode_entries(&mut self, code: Rc<ByteCode>, entries: &[u32]) -> Option<u32> {
+        if entries.is_empty()
+            || !entries.windows(2).all(|w| w[0] < w[1])
+            || entries
+                .iter()
+                .any(|&entry| entry as usize > code.ops().len())
+        {
+            return None;
+        }
+        let page_no = self.pages.len() as u32 + 1;
+        self.pages.push(Page {
+            header: PageHeader {
+                kind: PageKind::Code(CodeKind::ByteCode),
+                epoch: 1,
+                retired: false,
+            },
+            data: PageData::ByteCode(code),
+            entries: entries.to_vec(),
+        });
+        Some(page_no)
     }
 
     pub fn install_wasm(&mut self, bytes: Rc<[u8]>) -> CodeAddr {
@@ -204,8 +238,29 @@ impl PageTable {
                 retired: false,
             },
             data: PageData::Wasm(bytes),
+            entries: vec![0],
         });
         CodeAddr::new(page_no, 0)
+    }
+
+    pub fn install_wasm_entries(&mut self, bytes: Rc<[u8]>, entries: &[u32]) -> Option<u32> {
+        if entries.is_empty()
+            || !entries.windows(2).all(|w| w[0] < w[1])
+            || entries.iter().any(|&entry| entry as usize > bytes.len())
+        {
+            return None;
+        }
+        let page_no = self.pages.len() as u32 + 1;
+        self.pages.push(Page {
+            header: PageHeader {
+                kind: PageKind::Code(CodeKind::Wasm),
+                epoch: 1,
+                retired: false,
+            },
+            data: PageData::Wasm(bytes),
+            entries: entries.to_vec(),
+        });
+        Some(page_no)
     }
 
     pub fn alloc_bytes_page(&mut self, kind: PageKind) -> u32 {
@@ -221,6 +276,7 @@ impl PageTable {
                 retired: false,
             },
             data: PageData::Typed(Box::new(value)),
+            entries: Vec::new(),
         });
         page_no
     }
@@ -350,14 +406,22 @@ impl PageTable {
 
     #[inline]
     pub fn bytecode(&self, addr: CodeAddr) -> Option<&Rc<ByteCode>> {
-        if addr.offset != 0 {
-            return None;
-        }
         let page = self.page(addr)?;
         if page.kind() != PageKind::Code(CodeKind::ByteCode) {
             return None;
         }
+        page.entry_offset(addr.offset)?;
         page.bytecode()
+    }
+
+    #[inline]
+    pub fn bytecode_entry(&self, addr: CodeAddr) -> Option<(&Rc<ByteCode>, u32)> {
+        let page = self.page(addr)?;
+        if page.kind() != PageKind::Code(CodeKind::ByteCode) {
+            return None;
+        }
+        let pc = page.entry_offset(addr.offset)?;
+        Some((page.bytecode()?, pc))
     }
 
     #[inline]
@@ -367,24 +431,35 @@ impl PageTable {
 
     #[inline]
     pub fn wasm_bytes(&self, addr: CodeAddr) -> Option<&Rc<[u8]>> {
-        if addr.offset != 0 {
-            return None;
-        }
         let page = self.page(addr)?;
         if page.kind() != PageKind::Code(CodeKind::Wasm) {
             return None;
         }
+        page.entry_offset(addr.offset)?;
         page.wasm_bytes()
     }
 
-    pub fn replace_bytecode(&mut self, addr: CodeAddr, code: Rc<ByteCode>) -> bool {
-        if addr.offset != 0 {
-            return false;
+    #[inline]
+    pub fn wasm_entry(&self, addr: CodeAddr) -> Option<u32> {
+        let page = self.page(addr)?;
+        if page.kind() != PageKind::Code(CodeKind::Wasm) {
+            return None;
         }
+        page.entry_offset(addr.offset)
+    }
+
+    pub fn replace_bytecode(&mut self, addr: CodeAddr, code: Rc<ByteCode>) -> bool {
         let Some(page) = self.page_mut_by_no(addr.page_no) else {
             return false;
         };
-        if page.kind() != PageKind::Code(CodeKind::ByteCode) || page.header.retired {
+        if page.kind() != PageKind::Code(CodeKind::ByteCode)
+            || page.header.retired
+            || page.entry_offset(addr.offset).is_none()
+            || page
+                .entries
+                .iter()
+                .any(|&entry| entry as usize > code.ops().len())
+        {
             return false;
         }
         page.data = PageData::ByteCode(code);
@@ -393,13 +468,17 @@ impl PageTable {
     }
 
     pub fn replace_wasm(&mut self, addr: CodeAddr, bytes: Rc<[u8]>) -> bool {
-        if addr.offset != 0 {
-            return false;
-        }
         let Some(page) = self.page_mut_by_no(addr.page_no) else {
             return false;
         };
-        if page.kind() != PageKind::Code(CodeKind::Wasm) || page.header.retired {
+        if page.kind() != PageKind::Code(CodeKind::Wasm)
+            || page.header.retired
+            || page.entry_offset(addr.offset).is_none()
+            || page
+                .entries
+                .iter()
+                .any(|&entry| entry as usize > bytes.len())
+        {
             return false;
         }
         page.data = PageData::Wasm(bytes);
@@ -408,12 +487,12 @@ impl PageTable {
     }
 
     pub fn retire(&mut self, addr: CodeAddr) -> bool {
-        if addr.offset != 0 {
-            return false;
-        }
         let Some(page) = self.page_mut_by_no(addr.page_no) else {
             return false;
         };
+        if page.entries.get(addr.offset as usize).is_none() {
+            return false;
+        }
         if page.header.retired {
             return false;
         }
@@ -534,6 +613,49 @@ mod tests {
         let c = pages.install_bytecode(Rc::new(Compiler::compile_script("set x 3").unwrap()));
         assert_eq!(c.page_no, 3);
         assert_eq!(pages.page_count(), 3);
+    }
+
+    #[test]
+    fn code_pages_support_multiple_entries() {
+        let mut pages = PageTable::default();
+        let code = Rc::new(Compiler::compile_script("set a 1\nset b 2\nreturn 3").unwrap());
+        assert!(code.ops().len() >= 3);
+        let page_no = pages
+            .install_bytecode_entries(Rc::clone(&code), &[0, 2])
+            .unwrap();
+        let entry0 = CodeAddr::new(page_no, 0);
+        let entry1 = CodeAddr::new(page_no, 1);
+        assert_eq!(pages.bytecode_entry(entry0).map(|(_, pc)| pc), Some(0));
+        assert_eq!(pages.bytecode_entry(entry1).map(|(_, pc)| pc), Some(2));
+        assert!(pages.bytecode(CodeAddr::new(page_no, 2)).is_none());
+        assert!(pages.bytecode_entry(CodeAddr::new(page_no, 2)).is_none());
+        assert!(pages
+            .install_bytecode_entries(Rc::clone(&code), &[2, 1])
+            .is_none());
+        assert!(pages
+            .install_bytecode_entries(Rc::clone(&code), &[0, code.ops().len() as u32 + 1])
+            .is_none());
+        assert!(pages.replace_bytecode(
+            entry1,
+            Rc::new(Compiler::compile_script("set c 1").unwrap())
+        ));
+        assert_eq!(pages.bytecode_entry(entry1).map(|(_, pc)| pc), Some(2));
+        assert!(pages.retire(CodeAddr::new(page_no, 2)) == false);
+        assert!(pages.retire(entry1));
+        assert!(!pages.retire(entry0));
+
+        let wasm = Rc::from(&b"\0asm\x01\x02\x03"[..]);
+        let wpage = pages
+            .install_wasm_entries(Rc::clone(&wasm), &[0, 4])
+            .unwrap();
+        let w0 = CodeAddr::new(wpage, 0);
+        let w1 = CodeAddr::new(wpage, 1);
+        assert_eq!(pages.wasm_entry(w0), Some(0));
+        assert_eq!(pages.wasm_entry(w1), Some(4));
+        assert!(pages.wasm_bytes(w1).is_some());
+        assert!(pages.wasm_bytes(CodeAddr::new(wpage, 2)).is_none());
+        assert!(pages.replace_wasm(w0, Rc::from(&b"\0asm"[..])));
+        assert!(!pages.replace_wasm(w0, Rc::from(&b"\0as"[..])));
     }
 
     #[test]

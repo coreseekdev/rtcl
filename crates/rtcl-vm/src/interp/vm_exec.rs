@@ -1419,7 +1419,7 @@ impl SuspendedState {
 /// into [`Interp::coro_chain`] instead of returning to the pool.
 pub fn exec_bytecode(interp: &mut Interp, code: &Rc<ByteCode>) -> Result<Value> {
     crate::interp::dbgtrace::event("unit", "");
-    exec_bytecode_with(interp, code, None, None, None)
+    exec_bytecode_with(interp, code, None, None, None, 0)
 }
 
 pub fn exec_bytecode_adopt(
@@ -1427,7 +1427,7 @@ pub fn exec_bytecode_adopt(
     code: &Rc<ByteCode>,
     state: SuspendedState,
 ) -> Result<Value> {
-    exec_bytecode_with(interp, code, Some(state.take()), None, None)
+    exec_bytecode_with(interp, code, Some(state.take()), None, None, 0)
 }
 
 /// Execute the coroutine's synthetic ENTRY unit: the invocation values
@@ -1440,7 +1440,7 @@ pub fn exec_bytecode_seeded(
     code: &Rc<ByteCode>,
     words: &[Value],
 ) -> Result<Value> {
-    exec_bytecode_with(interp, code, None, Some(words), None)
+    exec_bytecode_with(interp, code, None, Some(words), None, 0)
 }
 
 /// 预求值词列表（`eval`/`uplevel` canonical-list 快径）经合成
@@ -1475,7 +1475,8 @@ pub fn exec_bytecode_at(
     code: &Rc<ByteCode>,
     addr: super::page_table::CodeAddr,
 ) -> Result<Value> {
-    exec_bytecode_with(interp, code, None, None, Some(addr))
+    let start_pc = interp.pages.bytecode_entry(addr).map_or(0, |(_, pc)| pc);
+    exec_bytecode_with(interp, code, None, None, Some(addr), start_pc)
 }
 
 fn exec_bytecode_with(
@@ -1484,6 +1485,7 @@ fn exec_bytecode_with(
     adopt: Option<Box<VmState>>,
     seed: Option<&[Value]>,
     page_addr: Option<super::page_table::CodeAddr>,
+    start_pc: u32,
 ) -> Result<Value> {
     // A compiled unit's DynCall'd foreach runs DISPATCHED (tclsh's
     // INST_CALL fallback): clear the lexical flag for the unit's
@@ -1572,7 +1574,7 @@ fn exec_bytecode_with(
                 s
             }
             None => {
-                let mut st = interp.vm_pool.take(entry_offset);
+                let mut st = interp.vm_pool.take(entry_offset, start_pc as usize);
                 // The frame-ownership signal is armed by `call_proc`
                 // right before it executes a body unit; every other
                 // entry (eval/cond/body units) leaves it false.  Take
@@ -2476,7 +2478,7 @@ pub struct VmPool {
 }
 
 impl VmPool {
-    fn take(&mut self, entry_offset: usize) -> Box<VmState> {
+    fn take(&mut self, entry_offset: usize, start_pc: usize) -> Box<VmState> {
         match self.spare.pop() {
             Some(mut st) => {
                 st.expand_base = 0;
@@ -2485,10 +2487,14 @@ impl VmPool {
                 st.pending_site = usize::MAX;
                 st.guard_ok = false;
                 st.entry_offset = entry_offset;
-                st.pc = 0;
+                st.pc = start_pc;
                 st
             }
-            None => Box::new(VmState::new(entry_offset)),
+            None => {
+                let mut st = Box::new(VmState::new(entry_offset));
+                st.pc = start_pc;
+                st
+            }
         }
     }
 
@@ -5453,4 +5459,45 @@ fn op_expr_fold_error(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod entry_point_tests {
+    use super::{exec_bytecode_at, Interp};
+    use crate::interp::page_table::CodeAddr;
+    use rtcl_ir::{ByteCode, OpCode};
+    use std::rc::Rc;
+
+    #[test]
+    fn exec_entry_point_starts_at_code_addr_offset() {
+        let mut interp = Interp::new();
+        let mut bc = ByteCode::new();
+        bc.source = Rc::from("entry");
+        let start = bc.add_const("start") as u16;
+        let entry = bc.add_const("entry") as u16;
+        bc.emit(OpCode::PushConst(start), 1);
+        bc.emit(OpCode::Return, 1);
+        bc.emit(OpCode::PushConst(entry), 1);
+        bc.emit(OpCode::Return, 1);
+        let code = Rc::new(bc);
+        let page = interp
+            .pages
+            .install_bytecode_entries(Rc::clone(&code), &[0, 2])
+            .expect("multi-entry code page");
+        let first = CodeAddr::new(page, 0);
+        let second = CodeAddr::new(page, 1);
+        let result_str = |r: crate::error::Result<crate::value::Value>| match r {
+            Ok(v) => v.as_str().to_string(),
+            Err(crate::error::Error::ControlFlow { value: Some(v), .. }) => v.as_str().to_string(),
+            Err(e) => panic!("unexpected error: {e:?}"),
+        };
+        assert_eq!(
+            result_str(exec_bytecode_at(&mut interp, &code, first)),
+            "start"
+        );
+        assert_eq!(
+            result_str(exec_bytecode_at(&mut interp, &code, second)),
+            "entry"
+        );
+    }
 }

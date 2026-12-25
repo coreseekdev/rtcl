@@ -1,7 +1,7 @@
 # rtcl GOAL：OO 去状态化、统一页表与调用栈架构
 
 > 文档版本：2026-12-25  
-> 当前开发分支：`refactor/delete-oo-state`（HEAD `889ffb5e`，已推送）  
+> 当前开发分支：`refactor/delete-oo-state`（HEAD `700a5a49`，已推送）  
 > 主线基线：`feat/wasm-world`（`13d40751`）  
 > 对照项目：Tcl 9.1.0（oracle `.refer/tcl910/inst/bin/tclsh9.1`）  
 > 主构建目标：`wasm32-unknown-unknown`，同时保持 native 测试/门禁可用  
@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `889ffb5e`）
+## 6. 当前基线（2026-12-25，HEAD `700a5a49`）
 
 ### 6.1 分支与工作树状态
 
@@ -247,21 +247,25 @@ Frame body:
 | `02b2c711` | `OoState.proc_memos` 由 OoState 内 Hash 表改为 `Interp.code_pages` typed 数据页 + `OoState.proc_memo_page` 句柄；方法覆盖/删除/对象销毁清理；相关测试 |
 | `56c9d200` | 更新 GOAL 基线账 |
 | `889ffb5e` | `MethodCacheData`（proc memos + head caches）共驻 typed 数据页；`ChainEntry.head_cache: Cell` 删除；`prepare_head_args` 经页缓存读写；方法覆盖/删除/对象销毁清理两份缓存 |
+| `e34d01fc` | OO 对象表迁入 typed Object 页（`OoState.objects_page`）；对象/类访问经页 helper；对象增删改/生命周期全走页表 |
+| `f7e35107` | OO name interner 迁入 typed String 页（`OoState.interner_page`）；`oo_name_of/oo_lookup_name/oo_intern_name` 页访问 helper |
+| `44eec919` | OO caches 迁入 typed Data 页并移除 `RefCell<OoState>`/`borrow_state_mut`/`oo_mut!`；`OoState` 仅存 5 个页句柄，作为普通 module state 存放 |
+| `700a5a49` | `OoCaches.keys`/`has_oo_ns_key` 去 `Cell`，对象名解析链路改 `&mut Interp`；缓存页即权威存储 |
 
 ### 6.3 当前测试/审计基线
 
 - `cargo test --release -p rtcl-vm --lib -j 2`：**978 passed / 0 failed**；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
-- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **243**（尚未清零）；
+- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **240**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
-- `OoState` 现有字段：`interner: StringPages`、`objects: FxMapK<u32, OoObject>`、`caches: OoCaches`、`active_page: u32`、`proc_memo_page: u32`；主要可变状态仍在该 `RefCell<OoState>` 外借壳内，但 active、method proc memo 与 chain head cache 数据已迁到 VM 页表。
+- `OoState` 已无 `RefCell` 包装/运行时共享可变字段，仅保留 5 个页句柄：`interner_page`、`objects_page`、`active_page`、`proc_memo_page`、`caches_page`；所有 OO 数据都在 `Interp.code_pages` typed 页中，`oo!`/`oo_mut!` 中 `oo_mut!` 已删除。
 
 ### 6.4 已知当前实现缺口/技术债
 
 1. `PageTable` 已有统一页头/页类型/epoch/typed data 页，但 `code_pages` 字段名仍保留；页回收只做 retire 标记，尚无安全回收/复用；`CodeAddr` 的跨页 offset 仍只支持 0（Wasm 入口/多入口未接）。
 2. `const_pool`/`CmdSites`/`shadow_fold_cache`/compile caches 仍以 `Rc` 指针地址或 `Cell` 存储，尚未接入页表；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
-3. `OoState.objects`、`OoState.caches`、`OoState.interner` 尚未迁页/移除；`OoState` 仍通过 `RefCell` + `oo!`/`oo_mut!` 访问（约 304 处宏调用）；chain head cache 已进 `MethodCacheData` 页，但缓存键仍为 `MethodDefId`/HashMap 句柄。
-4. `StringPages` 仍是每个 owner 独立页表（OO interner 与 `Interp.syms` 各一组页），尚未共享同一 VM 页表；`host_string`/Value 字符串/外部资源尚未资源页化。
+3. `OoState` 已仅剩 5 个页句柄且无 `RefCell`；余项为：页句柄仍存于 module state（尚未入模块页根表）、`OoState::alloc_obj_id/cur_obj_id` 等帮助方法仍经 `oo!` 读取句柄、`OoState` 类型尚未彻底删除；缓存键仍为 `MethodDefId`/HashMap 句柄。
+4. `StringPages` 仍内嵌独立 `PageTable`（OO interner 与 `Interp.syms` 各一组页，页面嵌套在 typed 页中），尚未共享同一 VM 顶层页表；`host_string`/Value 字符串/外部资源尚未资源页化。
 5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`MethodDefId` 仍为进程级 `AtomicU64` 过渡身份。
 6. `commands/namespace.rs`（29）、`vars.rs`（69）、`call.rs`（17）、`channel.rs`（17）、`host_string.rs`（17，多含测试）等 borrow 热点未降；`RuntimeShared` 仍有共享 `RefCell` 状态。
 7. 完整验收门禁尚未在本分支重跑；OO 内部服务/虚拟命令（`oo.internal`、`oo.my`/`oo.myclass`、`ext.oo.*` 模块单元）与剩余动态服务入口尚未全部清零。

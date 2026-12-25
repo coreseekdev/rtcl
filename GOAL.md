@@ -278,10 +278,11 @@ Frame body:
 | `7edd15fa` | OO 6 个数据页句柄（`OoPages` 字段）由裸 `u32` 改 `PageId`，读写走 `typed_by_id`/`typed_mut_by_id`，uninstall 按 `page_no()` retire；OO 28/0 |
 | `90be7d5c` | `const_pool_pages` 以 `CodeAddr` 为键保存页装代码单元（proc 体/lambda/OO 方法），`exec_bytecode_at` 走页键池；重编译替换时 `const_pool_evict_at` 失效旧常量；非页装 eval/boot/module 单元保留指针池过渡；补页键单测；rtcl-vm 988/0、rtcl-oo 28/0 |
 | `45a9ff4a` | `PageTable` 代码页多入口模型：`Page.entries`、`install_bytecode_entries`/`install_wasm_entries`、`bytecode_entry`/`wasm_entry`，`replace_*`/`retire` 校验入口表；`exec_bytecode_at` 按入口 pc 起始执行；补多入口/entry execution 单测；rtcl-vm 990/0 |
+| `83c7aded` | `PageTable` 增 `free_pages` 与 `recycle_released`：仅回收已 retire+released 的非代码页，复用槽位 bump epoch（`PageId` 拒绝旧代）；`alloc_typed_page` 优先复用槽位；OO uninstall 释放并回收 6 数据页与根页；补 recycled generation 单测；rtcl-vm 991/0、rtcl-oo 28/0 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**990 passed / 0 failed**（含 frame_stack 7、page_table 6、const_pool 页键 1、入口执行 1）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**991 passed / 0 failed**（含 frame_stack 7、page_table 7、const_pool 页键 1、入口执行 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **57**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。

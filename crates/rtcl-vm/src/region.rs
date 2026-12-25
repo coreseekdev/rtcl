@@ -544,6 +544,15 @@ pub(crate) fn region_epoch() -> u64 {
     with_epoch(|m| m.epoch).unwrap_or(0)
 }
 
+pub(crate) fn region_stats() -> (u64, u64) {
+    let p = epoch_fast();
+    if p.is_null() {
+        return (0, 0);
+    }
+    // SAFETY: 单线程 + 无嵌套持有（见 MEM_EPOCH_FAST 注）。
+    unsafe { ((*p).stat_bumps, (*p).stat_rewinds) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,13 +640,13 @@ mod tests {
         region_truncate_to(base);
         reset_flags();
         let e0 = region_epoch();
-        let (b0, r0) = MEM_EPOCH.with(|m| { let m = m.borrow(); (m.stat_bumps, m.stat_rewinds) });
+        let (b0, r0) = region_stats();
         region_frame_enter();
         let _v = Value::from_str_fresh("epoch_stat_probe_long_enough_xxxxx!");
         let _out = settle_ok(Value::empty());
         region_truncate_to(base);
         let e1 = region_epoch();
-        let (b1, r1) = MEM_EPOCH.with(|m| { let m = m.borrow(); (m.stat_bumps, m.stat_rewinds) });
+        let (b1, r1) = region_stats();
         assert!(e1 > e0, "回卷推进区代");
         assert!(b1 > b0, "bump 计数推进");
         assert!(r1 > r0, "回卷计数推进");

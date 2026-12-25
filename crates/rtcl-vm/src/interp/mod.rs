@@ -2391,6 +2391,21 @@ impl Interp {
         self.syms.borrow().get(id).to_string()
     }
 
+    #[inline]
+    pub fn sym_lookup(&self, s: &str) -> Option<perf_guard::SymId> {
+        self.syms.borrow().lookup(s)
+    }
+
+    #[inline]
+    pub fn sym_eq(&self, id: perf_guard::SymId, s: &str) -> bool {
+        self.syms.borrow().get(id) == s
+    }
+
+    #[inline]
+    pub fn sym_starts_with(&self, id: perf_guard::SymId, prefix: &str) -> bool {
+        self.syms.borrow().get(id).starts_with(prefix)
+    }
+
     /// Pass the string for `id` alongside `&mut self` without heap allocation
     /// for symbols <= 64 bytes (stack copy in L1).
     ///
@@ -2519,19 +2534,19 @@ impl Interp {
 
     /// 命令元数据/类别冷表（SymId 键，与 interner 去重）访问器。
     pub fn cmd_meta_insert(&mut self, key: &str, meta: CommandMeta) -> Option<CommandMeta> {
-        let id = self.syms.borrow_mut().intern(key);
+        let id = self.sym_intern(key);
         self.command_meta.insert(id, meta)
     }
     pub fn cmd_meta_get(&self, key: &str) -> Option<&CommandMeta> {
-        let id = self.syms.borrow().lookup(key)?;
+        let id = self.sym_lookup(key)?;
         self.command_meta.get(id)
     }
     pub fn cmd_meta_get_mut(&mut self, key: &str) -> Option<&mut CommandMeta> {
-        let id = self.syms.borrow().lookup(key)?;
+        let id = self.sym_lookup(key)?;
         self.command_meta.get_mut(id)
     }
     pub fn cmd_meta_remove(&mut self, key: &str) -> Option<CommandMeta> {
-        let id = self.syms.borrow().lookup(key)?;
+        let id = self.sym_lookup(key)?;
         self.command_meta.remove(id)
     }
     pub fn cmd_category_insert(
@@ -2539,15 +2554,15 @@ impl Interp {
         key: &str,
         cat: CommandCategory,
     ) -> Option<CommandCategory> {
-        let id = self.syms.borrow_mut().intern(key);
+        let id = self.sym_intern(key);
         self.command_categories.insert(id, cat)
     }
     pub fn cmd_category_get(&self, key: &str) -> Option<CommandCategory> {
-        let id = self.syms.borrow().lookup(key)?;
+        let id = self.sym_lookup(key)?;
         self.command_categories.get(id).copied()
     }
     pub fn cmd_category_remove(&mut self, key: &str) -> Option<CommandCategory> {
-        let id = self.syms.borrow().lookup(key)?;
+        let id = self.sym_lookup(key)?;
         self.command_categories.remove(id)
     }
 
@@ -2738,7 +2753,7 @@ impl Interp {
     pub fn ns_has_active_scope(&self, qualified: &str) -> bool {
         for f in &self.frames {
             if let Some(id) = f.ns {
-                if self.syms.borrow().get(id) == qualified {
+                if self.sym_eq(id, qualified) {
                     return true;
                 }
             }
@@ -2803,7 +2818,7 @@ impl Interp {
         }
         if let Some(frame) = self.frames.last() {
             if let Some(ns_id) = frame.ns {
-                let name = self.syms.borrow().get(ns_id).to_string();
+                let name = self.sym_str(ns_id);
                 return frame.ns_epoch != self.ns_epoch_of(&name);
             }
         }
@@ -4231,7 +4246,8 @@ impl Interp {
             return;
         }
         self.current_namespace = ns;
-        self.current_ns_name = std::rc::Rc::from(self.syms.borrow().get(ns));
+        let name = self.sym_str(ns);
+        self.current_ns_name = std::rc::Rc::from(name.as_str());
     }
 
     /// Replace the current namespace, returning the previous `SymId` and

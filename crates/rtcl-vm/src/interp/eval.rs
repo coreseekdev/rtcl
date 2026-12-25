@@ -1355,7 +1355,7 @@ impl Interp {
             return f(self);
         }
         let lookup_id = self.current_namespace;
-        let lookup_s = self.syms.borrow().get(lookup_id).to_string();
+        let lookup_s = self.sym_str(lookup_id);
         let ns_len = self.ns.ns_stack.len();
         let frame_depth = self.frames.last().map(|fr| fr.ns_depth).unwrap_or(0);
         let ns_idx = (ns_len > frame_depth && ns_len > 0).then(|| ns_len - 1);
@@ -1402,7 +1402,7 @@ impl Interp {
                 // A generation-valid hit implies the key is still
                 // registered (every procs mutation bumps); the defensive
                 // fall-through covers a stale entry anyway.
-                let key_str = self.syms.borrow().get(key_id).to_string();
+                let key_str = self.sym_str(key_id);
                 if let Some(def) = self.cmd.proc_get(key_str.as_str()).cloned() {
                     if let Some(r) = restore.as_deref_mut() {
                         self.end_command_lookup(r);
@@ -1412,7 +1412,7 @@ impl Interp {
                 }
             }
             Some(super::ResolvedCmd::Ensemble(key_id)) => {
-                let ens_str = self.syms.borrow().get(key_id).to_string();
+                let ens_str = self.sym_str(key_id);
                 if let Some(def) = self.cmd.ensemble_get(ens_str.as_str()).cloned() {
                     if let Some(r) = restore.as_deref_mut() {
                         self.end_command_lookup(r);
@@ -1572,7 +1572,7 @@ impl Interp {
             // explicitly-set value stops the walk even when it parses empty.
             let mut anc = self.current_namespace;
             loop {
-                let anc_s = self.syms.borrow().get(anc).to_string();
+                let anc_s = self.sym_str(anc);
                 if let Some(v) = self.ns.ns_unknown.get(&anc_s) {
                     let mut words: Vec<Value> = Value::from_str(v.as_str())
                         .as_list()

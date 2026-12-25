@@ -260,12 +260,14 @@ impl Interp {
             {
                 let def_ns = match ns_override.take() {
                     Some(ov) if self.current_ns_name_str() == ov => self.current_namespace,
-                    Some(ov) => self
-                        .frames
-                        .last()
-                        .and_then(|f| f.ns)
-                        .filter(|n| self.syms.borrow().get(*n) == ov)
-                        .unwrap_or_else(|| self.syms.borrow_mut().intern(&ov)),
+                    Some(ov) => {
+                        let existing = self
+                            .frames
+                            .last()
+                            .and_then(|f| f.ns)
+                            .filter(|n| self.sym_eq(*n, &ov));
+                        existing.unwrap_or_else(|| self.sym_intern(&ov))
+                    }
                     None => ns_of_qualified(self, &current_proc_name),
                 };
                 // SymId 值等 + Copy：原「同分配即免 clone」的身份检查写
@@ -276,7 +278,10 @@ impl Interp {
                 let def_ns_epoch = if def_ns == self.ns_root {
                     0
                 } else {
-                    self.ns_epoch_of(self.syms.borrow().get(def_ns))
+                    {
+                        let name = self.sym_str(def_ns);
+                        self.ns_epoch_of(&name)
+                    }
                 };
                 let frame = self.frames.last_mut().unwrap();
                 frame.ns = Some(def_ns);
@@ -354,11 +359,7 @@ impl Interp {
             {
                 let hide_sym = def
                     .synthetic_method_param
-                    .then(|| {
-                        regular_params
-                            .first()
-                            .map(|(p, _)| self.syms.borrow_mut().intern(p))
-                    })
+                    .then(|| regular_params.first().map(|(p, _)| self.sym_intern(p)))
                     .flatten();
                 let frame = self.frames.last_mut().unwrap();
                 frame.hide_local = hide_sym;
@@ -458,18 +459,18 @@ impl Interp {
                     Some(crate::interp::FramePrelink::Direct { ns, specs }) => {
                         let ns = ns.as_str();
                         let ns_stripped = ns.strip_prefix("::").unwrap_or(ns);
-                        let ns_sym = self.syms.borrow_mut().intern(ns);
+                        let ns_sym = self.sym_intern(ns);
                         for spec in specs.iter() {
                             let (qualified, ns_part) = {
-                                let name_s = self.syms.borrow().get(spec.name).to_string();
+                                let name_s = self.sym_str(spec.name);
                                 if let Some(suffix) = spec.target {
-                                    let suf = self.syms.borrow().get(suffix).to_string();
+                                    let suf = self.sym_str(suffix);
                                     let q = if ns_stripped.is_empty() {
                                         suf
                                     } else {
                                         format!("{}::{}", ns_stripped, suf)
                                     };
-                                    (self.syms.borrow_mut().intern(&q), ns_sym)
+                                    (self.sym_intern(&q), ns_sym)
                                 } else if !spec.has_colons
                                     && !name_s.is_empty()
                                     && !ns_stripped.is_empty()
@@ -484,7 +485,7 @@ impl Interp {
                                     buf[n1 + 1] = b':';
                                     buf[n1 + 2..n1 + 2 + b.len()].copy_from_slice(b);
                                     let q = core::str::from_utf8(&buf[..n1 + 2 + b.len()]).unwrap();
-                                    (self.syms.borrow_mut().intern(q), ns_sym)
+                                    (self.sym_intern(q), ns_sym)
                                 } else {
                                     let name_owned = name_s.to_string();
                                     crate::interp::commands::namespace::resolve_var_link(
@@ -944,7 +945,7 @@ impl Interp {
         // the frame stood: the caller's scope, the frame already gone, the
         // command looked up where the tailcall ran (tclsh `lookupNsPtr`).
         if let Some((ns, tc_values)) = tailcall_deferred {
-            let ns_name = self.syms.borrow().get(ns).to_string();
+            let ns_name = self.sym_str(ns);
             // TclNRTailcallEval resolves the namespace object stored when
             // tailcall ran: a deleted/dying namespace fails with
             // `namespace "::x" not found`.
@@ -975,8 +976,9 @@ impl Interp {
     }
 
     fn register_ns_var(&mut self, ns_part: perf_guard::SymId, qualified: perf_guard::SymId) {
-        if let Some(info) = self.ns.namespaces.get_mut(self.syms.borrow().get(ns_part)) {
-            let qs = self.syms.borrow().get(qualified).to_string();
+        let ns_key = self.sym_str(ns_part);
+        let qs = self.sym_str(qualified);
+        if let Some(info) = self.ns.namespaces.get_mut(ns_key.as_str()) {
             if !info.variables.contains(qs.as_str()) {
                 info.variables.insert(qs);
             }
@@ -995,7 +997,7 @@ impl Interp {
         self.frames[frame_idx].upvars.insert(name, glink);
         // 链接条目入帧建名日志：`info vars` 动态段按日志重放
         // （oo-27.19/20：声明变量即使方法体未提及也必须可见）。
-        let n = self.syms.borrow().get(name).to_string();
+        let n = self.sym_str(name);
         crate::interp::vars::frame_log_link(&mut self.frames[frame_idx], &n);
         // Still a class/object context variable — `info consts` reports it
         // from there; a later body link shadows it with its own entry.
@@ -1286,19 +1288,16 @@ fn ns_of_qualified(interp: &mut Interp, name: &str) -> perf_guard::SymId {
             // 即零分配（interned 同名同 id）。
             if prefix.starts_with("::") && !prefix[2..].starts_with(':') {
                 if let Some(ns) = interp.frames.last().and_then(|f| f.ns) {
-                    if interp.syms.borrow().get(ns) == prefix {
+                    if interp.sym_eq(ns, prefix) {
                         return ns;
                     }
                 }
                 if interp.current_ns_name_str() == prefix {
                     return interp.current_namespace;
                 }
-                return interp.syms.borrow_mut().intern(prefix);
+                return interp.sym_intern(prefix);
             }
-            interp
-                .syms
-                .borrow_mut()
-                .intern(&format!("::{}", prefix.trim_start_matches("::")))
+            interp.sym_intern(&format!("::{}", prefix.trim_start_matches("::")))
         }
     }
 }
@@ -1415,7 +1414,8 @@ impl Interp {
             }
         }
         if let Some(super::ResolvedCmd::Proc(key_id)) = self.cmd_cache_get(name) {
-            let def = self.cmd.proc_get(self.syms.borrow().get(key_id))?;
+            let key_name = self.sym_str(key_id);
+            let def = self.cmd.proc_get(key_name.as_str())?;
             return compiled_of(def, &self.pages);
         }
         let qualified =

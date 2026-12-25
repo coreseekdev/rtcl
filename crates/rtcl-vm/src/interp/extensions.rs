@@ -113,14 +113,20 @@ const SVC_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
 
 /// Resolve a peeled module's virtual command answer: the query service returns
 /// `[1, builtinName]` (or `[0]` / no service), and the core looks the builtin
-/// command up in its own table.
-fn lookup_virtual_target(interp: &Interp, name: &str) -> Option<CommandFunc> {
-    interp
-        .virtual_command(name)
-        .or_else(|| interp.cmd.builtin_get(name))
+/// command up in its own table.  The bool marks an internal bridge command
+/// (errors stay attributed to the calling command).
+fn lookup_virtual_target(interp: &Interp, name: &str) -> Option<(CommandFunc, bool)> {
+    if let Some(f) = interp.virtual_command(name) {
+        return Some((f, interp.virtual_command_is_internal(name)));
+    }
+    interp.cmd.builtin_get(name).map(|f| (f, false))
 }
 
-fn query_virtual_command(interp: &Interp, svc: &str, args: &[Value]) -> Option<CommandFunc> {
+fn query_virtual_command(
+    interp: &Interp,
+    svc: &str,
+    args: &[Value],
+) -> Option<(CommandFunc, bool)> {
     let first = args.first().map(Value::as_str).unwrap_or("");
     let second = args.get(1).map(Value::as_str).unwrap_or("");
     if let Some(name) = interp.module_table_value(svc, first, second) {
@@ -140,11 +146,15 @@ fn query_virtual_command(interp: &Interp, svc: &str, args: &[Value]) -> Option<C
     lookup_virtual_target(interp, &name)
 }
 
-pub fn local_virtual_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option<CommandFunc> {
+pub fn local_virtual_command(
+    interp: &Interp,
+    cur_ns: &str,
+    cmd_name: &str,
+) -> Option<(CommandFunc, bool)> {
     let args = [Value::from_str(cur_ns), Value::from_str(cmd_name)];
     query_virtual_command(interp, SVC_VIRTUAL_LOCAL, &args)
 }
-pub fn qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<CommandFunc> {
+pub fn qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<(CommandFunc, bool)> {
     let norms: Vec<String> = if cmd_name.starts_with("::") {
         vec![cmd_name.to_string()]
     } else {
@@ -161,10 +171,10 @@ pub fn qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<Comm
 }
 pub fn fallback_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option<CommandFunc> {
     if let Some(target) = interp.module_table_value(SVC_VIRTUAL_FALLBACK, cmd_name, "") {
-        return lookup_virtual_target(interp, &target);
+        return lookup_virtual_target(interp, &target).map(|(f, _)| f);
     }
     let args = [Value::from_str(cur_ns), Value::from_str(cmd_name)];
-    query_virtual_command(interp, SVC_VIRTUAL_FALLBACK, &args)
+    query_virtual_command(interp, SVC_VIRTUAL_FALLBACK, &args).map(|(f, _)| f)
 }
 pub fn helper_command_name(interp: &mut Interp, cur_ns: &str, name: &str) -> Option<String> {
     if let Some(helper) = interp.module_table_value(SVC_HELPER_COMMAND_NAME, cur_ns, name) {
@@ -562,6 +572,15 @@ mod tests {
         Ok(Value::from_str("dummy"))
     }
 
+    fn wrong_args_internal(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
+        Err(crate::error::Error::wrong_args_with_usage(
+            "info object creationid",
+            4,
+            3,
+            "objName",
+        ))
+    }
+
     #[test]
     fn isolated_query_bytecode_unit_computes_result() {
         let mut interp = Interp::new();
@@ -572,6 +591,31 @@ mod tests {
         assert!(namespace_virtual(&interp, "::virt"));
         assert!(!namespace_virtual(&interp, "::other"));
         assert!(interp.get_var("::rtcl_module_args").is_err());
+    }
+
+    #[test]
+    fn internal_virtual_command_keeps_caller_error_attribution() {
+        let mut interp = Interp::new();
+        interp.register_internal_virtual_command("test.internal", wrong_args_internal);
+        interp.module_table_insert(
+            "ext.virtual.qualified",
+            ("::test::internal".to_string(), String::new()),
+            "test.internal".to_string(),
+        );
+        let err = interp.eval("::test::internal").unwrap_err();
+        assert_eq!(
+            err.message_text(),
+            "wrong # args: should be \"info object creationid objName\""
+        );
+        assert!(
+            !interp
+                .error_state
+                .info()
+                .unwrap_or("")
+                .contains("::test::internal"),
+            "internal bridge frame leaked into errorInfo: {:?}",
+            interp.error_state.info()
+        );
     }
 
     #[test]

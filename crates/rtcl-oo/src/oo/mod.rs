@@ -2683,7 +2683,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     for prefix in ["::oo::", "oo::", "::tcl::oo::", "tcl::oo::"] {
         interp.register_command_emitter_prefix("oo", prefix, ext_id, object_command_guard);
     }
-    interp.register_virtual_command("oo.internal", cmd_oo_internal);
+    interp.register_internal_virtual_command("oo.internal", cmd_oo_internal);
     interp.module_table_insert(
         TBL_VIRTUAL_QUALIFIED,
         ("::oo::internal".to_string(), String::new()),

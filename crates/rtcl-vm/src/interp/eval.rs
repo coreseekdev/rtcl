@@ -1089,6 +1089,7 @@ impl Interp {
         cmd_name: &str,
         args: &[Value],
         f: crate::command::CommandFunc,
+        internal: bool,
     ) -> Result<Value> {
         self.note_builtin_ensemble_cmd_count(cmd_name, args.len());
         let traced =
@@ -1202,12 +1203,19 @@ impl Interp {
         if step_key.is_some() {
             self.debug.trace_guards.pop_step();
         }
-        let result = self.fill_wrong_args(cmd_name, result);
+        let result = if internal {
+            result
+        } else {
+            self.fill_wrong_args(cmd_name, result)
+        };
         if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
             let (code, res) = self.completion(&result, CompletionMode::Error).unwrap();
             if let Err(le) = self.exec_fire_leave(k, t, code, &res, None) {
                 return Err(le);
             }
+        }
+        if internal && matches!(result, Err(ref e) if !e.is_control_flow() && !e.is_suspend()) {
+            self.error_state.set_err_skip_log(true);
         }
         result
     }
@@ -1313,12 +1321,13 @@ impl Interp {
         f: crate::command::CommandFunc,
         restore: &mut Option<&mut Option<perf_guard::SymId>>,
         cache: bool,
+        internal: bool,
     ) -> Result<Value> {
         if cache {
             self.cmd_cache_put(cmd_name, super::ResolvedCmd::Builtin(f));
         }
         let looked_up_in = self.lookup_done(restore);
-        self.invoke_looked_up(looked_up_in, cmd_name, args, f)
+        self.invoke_looked_up(looked_up_in, cmd_name, args, f, internal)
     }
 
     fn invoke_looked_up(
@@ -1327,13 +1336,14 @@ impl Interp {
         cmd_name: &str,
         args: &[Value],
         f: crate::command::CommandFunc,
+        internal: bool,
     ) -> Result<Value> {
         match looked_up_in {
-            None => self.invoke_builtin_traced(cmd_name, args, f),
+            None => self.invoke_builtin_traced(cmd_name, args, f, internal),
             Some((ns, ns_name)) => {
                 let saved = self.cmd_lookup_in.replace(ns);
                 let saved_name = self.cmd_lookup_in_name.replace(ns_name);
-                let r = self.invoke_builtin_traced(cmd_name, args, f);
+                let r = self.invoke_builtin_traced(cmd_name, args, f, internal);
                 self.cmd_lookup_in = saved;
                 self.cmd_lookup_in_name = saved_name;
                 r
@@ -1393,7 +1403,7 @@ impl Interp {
         // fall straight through to the full chain.
         match self.cmd_cache_get(cmd_name) {
             Some(super::ResolvedCmd::Builtin(f)) => {
-                return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, false);
+                return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, false, false);
             }
             Some(super::ResolvedCmd::Proc(key_id)) => {
                 // A generation-valid hit implies the key is still
@@ -1463,10 +1473,17 @@ impl Interp {
         if cur_ns != "::" && !super::util::has_double_colon(cmd_name) {
             let qualified = crate::interp::commands::namespace::qualify(&cur_ns, cmd_name);
             if !self.cmd.proc_contains(&qualified) && !self.cmd.builtin_contains(&qualified) {
-                if let Some(f) =
+                if let Some((f, internal)) =
                     crate::interp::extensions::local_virtual_command(self, &cur_ns, cmd_name)
                 {
-                    return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, true);
+                    return self.invoke_builtin_resolved(
+                        cmd_name,
+                        args,
+                        f,
+                        &mut restore,
+                        !internal,
+                        internal,
+                    );
                 }
             }
         }
@@ -1506,7 +1523,7 @@ impl Interp {
                         let mut call = args.to_vec();
                         call[0] = Value::from_str(&origin);
                         let looked_up_in = self.lookup_done(&mut restore);
-                        return self.invoke_looked_up(looked_up_in, &origin, &call, f);
+                        return self.invoke_looked_up(looked_up_in, &origin, &call, f, false);
                     }
                 }
                 CmdFacet::Ensemble => {
@@ -1516,7 +1533,14 @@ impl Interp {
                 }
                 CmdFacet::Object | CmdFacet::Builtin => {
                     if let Some(f) = object_or_builtin_fn(self, &key) {
-                        return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, true);
+                        return self.invoke_builtin_resolved(
+                            cmd_name,
+                            args,
+                            f,
+                            &mut restore,
+                            true,
+                            false,
+                        );
                     }
                 }
             }
@@ -1528,11 +1552,20 @@ impl Interp {
         // Qualified virtual `::oo::ObjN::my` / `::oo::ObjN::myclass`
         // (d16 钉形：限定词从任意语境直指对象自身命令——虚拟面不落
         // 表，公共核探不到)。旧 builtin 链末 or_else 同位。
-        if let Some(f) = crate::interp::extensions::qualified_virtual_command(self, cmd_name) {
-            return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, true);
+        if let Some((f, internal)) =
+            crate::interp::extensions::qualified_virtual_command(self, cmd_name)
+        {
+            return self.invoke_builtin_resolved(
+                cmd_name,
+                args,
+                f,
+                &mut restore,
+                !internal,
+                internal,
+            );
         }
         if let Some(f) = crate::interp::extensions::fallback_command(self, &cur_ns, cmd_name) {
-            return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, false);
+            return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, false, false);
         }
         // Expr functions double as commands: `::tcl::mathfunc::abs -0`
         // (expr-38.5). The tail after tcl::mathfunc:: is the function.

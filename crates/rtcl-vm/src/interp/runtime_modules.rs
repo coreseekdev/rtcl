@@ -163,8 +163,10 @@ pub struct RuntimeModuleState {
     /// Services implemented by module ByteCode units (no Rust closure).
     static_services: Rc<FxHashedMap<String, StaticServiceEntry>>,
     /// Opaque virtual-command tokens → builtin dispatch functions (no Tcl
-    /// command-table entry; owner cleaned on module unload).
-    virtual_commands: Rc<FxHashedMap<String, (Option<String>, CommandFunc)>>,
+    /// command-table entry; owner cleaned on module unload).  The flag marks
+    /// internal bridge commands: errors crossing them keep the caller's
+    /// wrong-args head and do not log a trampoline frame.
+    virtual_commands: Rc<FxHashedMap<String, (Option<String>, CommandFunc, bool)>>,
     /// Module-owned bytecode units (unit name → Rc<ByteCode>; owner cleaned
     /// on unload).  Generic module bytecode-package payload table.
     bytecode_units: Rc<FxHashedMap<String, BytecodeUnitEntry>>,
@@ -324,7 +326,7 @@ impl RuntimeModuleState {
         let owned_virtual: Vec<String> = self
             .virtual_commands
             .iter()
-            .filter(|(_, (owner, _))| owner.as_deref() == Some(name))
+            .filter(|(_, (owner, _, _))| owner.as_deref() == Some(name))
             .map(|(k, _)| k.clone())
             .collect();
         for tok in owned_virtual {
@@ -453,12 +455,26 @@ impl RuntimeModuleState {
     }
 
     pub fn register_virtual_command(&mut self, token: &str, func: CommandFunc) {
+        self.register_virtual_command_with(token, func, false);
+    }
+
+    pub fn register_internal_virtual_command(&mut self, token: &str, func: CommandFunc) {
+        self.register_virtual_command_with(token, func, true);
+    }
+
+    fn register_virtual_command_with(&mut self, token: &str, func: CommandFunc, internal: bool) {
         Rc::make_mut(&mut self.virtual_commands)
-            .insert(token.to_string(), (self.loading.clone(), func));
+            .insert(token.to_string(), (self.loading.clone(), func, internal));
     }
 
     pub fn virtual_command(&self, token: &str) -> Option<CommandFunc> {
-        self.virtual_commands.get(token).map(|(_, f)| *f)
+        self.virtual_commands.get(token).map(|(_, f, _)| *f)
+    }
+
+    pub fn virtual_command_is_internal(&self, token: &str) -> bool {
+        self.virtual_commands
+            .get(token)
+            .is_some_and(|(_, _, internal)| *internal)
     }
 
     pub fn register_bytecode_unit(&mut self, name: &str, unit: Rc<rtcl_parser::ByteCode>) {
@@ -1249,8 +1265,20 @@ impl Interp {
         self.runtime_modules.register_virtual_command(token, func);
     }
 
+    /// Register an internal bridge virtual-command token: errors crossing it
+    /// are attributed to the caller (no wrong-args head rewrite, no
+    /// trampoline errorInfo frame).
+    pub fn register_internal_virtual_command(&mut self, token: &str, func: CommandFunc) {
+        self.runtime_modules
+            .register_internal_virtual_command(token, func);
+    }
+
     pub fn virtual_command(&self, token: &str) -> Option<CommandFunc> {
         self.runtime_modules.virtual_command(token)
+    }
+
+    pub fn virtual_command_is_internal(&self, token: &str) -> bool {
+        self.runtime_modules.virtual_command_is_internal(token)
     }
 
     /// 登记/替换编译期扩展命令 emitter（name -> ExtCall ext_id）。

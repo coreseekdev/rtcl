@@ -25,15 +25,20 @@ fn command_known(interp: &Interp, name: &str) -> bool {
         || interp.cmd.proc_contains(name)
 }
 fn alias_known(interp: &Interp, name: &str) -> bool {
-    interp.aliases.contains_key(name)
+    if interp.aliases.contains_key(name)
         || crate::interp::util::with_joined_str("::", name, |k| interp.aliases.contains_key(k))
-        || (!name.contains("::") && {
-            let q = crate::interp::commands::namespace::qualify(
-                &interp.syms.borrow().get(interp.current_namespace),
-                name,
-            );
-            interp.aliases.contains_key(&q)
-        })
+    {
+        return true;
+    }
+    if name.contains("::") {
+        return false;
+    }
+    let Ok(syms) = interp.syms.try_borrow() else {
+        return false;
+    };
+    let q = crate::interp::commands::namespace::qualify(syms.get(interp.current_namespace), name);
+    drop(syms);
+    interp.aliases.contains_key(&q)
 }
 
 /// exists ?-var|-proc|-command|-alias? name
@@ -130,7 +135,17 @@ pub fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[0].as_str();
     // 限定源优先 cmd_lookup_in，无覆盖回落当前 ns；注册键可带/不带前导 ::。
     let ns = interp.cmd_lookup_in.unwrap_or(interp.current_namespace);
-    let q = crate::interp::commands::namespace::qualify(&interp.syms.borrow().get(ns), name);
+    let q = {
+        let Ok(syms) = interp.syms.try_borrow() else {
+            return Err(crate::error::Error::runtime(
+                "interpreter symbol table busy",
+                crate::error::ErrorCode::Generic,
+            ));
+        };
+        let q = crate::interp::commands::namespace::qualify(syms.get(ns), name);
+        drop(syms);
+        q
+    };
     let alt = q.trim_start_matches("::").to_string();
     let info = interp
         .aliases

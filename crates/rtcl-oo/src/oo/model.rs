@@ -620,9 +620,6 @@ pub(crate) struct OoState {
     pub objects: FxMapK<u32, OoObject>,
     pub active: Vec<ActiveMethod>,
     pub caches: OoCaches,
-    /// Coroutine snapshot tokens → saved ActiveMethod stacks (owned by
-    /// module state; core only carries opaque token strings across freeze).
-    pub coro_states: std::collections::HashMap<u64, Vec<ActiveMethod>>,
 }
 
 impl OoState {
@@ -698,6 +695,458 @@ impl OoState {
     pub(crate) fn intern_name(&mut self, s: &str) -> u32 {
         self.interner.intern(s).as_u32()
     }
+}
+
+// ── suspended coroutine context codec (control-register data) ──────────
+
+struct StateWriter {
+    buf: Vec<u8>,
+}
+
+impl StateWriter {
+    fn new() -> Self {
+        Self { buf: Vec::new() }
+    }
+
+    fn u8(&mut self, value: u8) {
+        self.buf.push(value);
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.buf.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn bool(&mut self, value: bool) {
+        self.u8(u8::from(value));
+    }
+
+    fn str(&mut self, value: &str) {
+        self.u32(value.len() as u32);
+        self.buf.extend_from_slice(value.as_bytes());
+    }
+
+    fn opt_str(&mut self, value: Option<&str>) {
+        match value {
+            Some(s) => {
+                self.u8(1);
+                self.str(s);
+            }
+            None => self.u8(0),
+        }
+    }
+
+    fn strs(&mut self, values: &[String]) {
+        self.u32(values.len() as u32);
+        for value in values {
+            self.str(value);
+        }
+    }
+
+    fn owner(&mut self, interp: &Interp, owner: Owner) {
+        match owner {
+            Owner::Object => self.u8(0),
+            Owner::Class(cid) => {
+                self.u8(1);
+                self.str(&oo!(interp).name_of(cid));
+            }
+        }
+    }
+
+    fn opt_owner(&mut self, interp: &Interp, owner: Option<Owner>) {
+        match owner {
+            Some(owner) => {
+                self.u8(1);
+                self.owner(interp, owner);
+            }
+            None => self.u8(0),
+        }
+    }
+
+    fn method_kind(&mut self, kind: &MethodKind) {
+        match kind {
+            MethodKind::Tcl => self.u8(0),
+            MethodKind::Forward { cmd, prefix } => {
+                self.u8(1);
+                self.str(cmd);
+                self.strs(prefix);
+            }
+            MethodKind::Builtin(name) => {
+                self.u8(2);
+                self.str(name);
+            }
+            MethodKind::Slot(name) => {
+                self.u8(3);
+                self.str(name);
+            }
+            MethodKind::SlotAccessor { slot, word, which } => {
+                self.u8(4);
+                self.u32(*slot);
+                self.str(word);
+                self.u8(*which);
+            }
+            MethodKind::PropAccessor { var, is_getter } => {
+                self.u8(5);
+                self.str(var);
+                self.bool(*is_getter);
+            }
+        }
+    }
+
+    fn method_def(&mut self, interp: &Interp, def: &MethodDef) {
+        self.u32(def.params.len() as u32);
+        for (name, default) in def.params.iter() {
+            self.str(name);
+            self.opt_str(default.as_deref());
+        }
+        self.str(&oo!(interp).name_of(def.body));
+        self.bool(def.exported);
+        self.bool(def.private);
+        self.method_kind(&def.kind);
+        match &def.src {
+            Some((src, line)) => {
+                self.u8(1);
+                self.str(src);
+                self.u64(*line as u64);
+            }
+            None => self.u8(0),
+        }
+    }
+
+    fn chain_entry(&mut self, interp: &Interp, entry: &ChainEntry) {
+        self.owner(interp, entry.owner);
+        self.str(&entry.name);
+        self.method_def(interp, &entry.def);
+        match &entry.vars {
+            Some(vars) => {
+                self.u8(1);
+                self.strs(vars);
+            }
+            None => self.u8(0),
+        }
+        self.bool(entry.internal);
+        match &entry.private_vars {
+            Some(vars) => {
+                self.u8(1);
+                self.u32(vars.len() as u32);
+                for (name, epoch) in vars.iter() {
+                    self.str(name);
+                    self.u64(*epoch as u64);
+                }
+            }
+            None => self.u8(0),
+        }
+        self.bool(entry.is_filter);
+        match entry.filter_declarer {
+            Some(id) => {
+                self.u8(1);
+                self.str(&oo!(interp).name_of(id));
+            }
+            None => self.u8(0),
+        }
+    }
+
+    fn active(&mut self, interp: &Interp, active: &ActiveMethod) {
+        self.str(&oo!(interp).name_of(active.obj));
+        self.str(&oo!(interp).name_of(active.method));
+        self.u32(active.chain.len() as u32);
+        for entry in active.chain.iter() {
+            self.chain_entry(interp, entry);
+        }
+        self.u64(active.index as u64);
+        self.u64(active.frame_depth as u64);
+        self.bool(active.virtual_frame);
+        self.bool(active.chain_invalid);
+        self.bool(active.private_view);
+        self.opt_owner(interp, active.ctx);
+        self.bool(active.unknown_chain);
+    }
+}
+
+struct StateReader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> StateReader<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.pos.checked_add(len)?;
+        let out = self.buf.get(self.pos..end)?;
+        self.pos = end;
+        Some(out)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        let bytes = self.take(4)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        let bytes = self.take(8)?;
+        Some(u64::from_le_bytes(bytes.try_into().ok()?))
+    }
+
+    fn bool(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn str(&mut self) -> Option<String> {
+        let len = self.u32()? as usize;
+        let bytes = self.take(len)?;
+        core::str::from_utf8(bytes).ok().map(str::to_string)
+    }
+
+    fn opt_str(&mut self) -> Option<Option<String>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(self.str()?)),
+            _ => None,
+        }
+    }
+
+    fn strs(&mut self) -> Option<Vec<String>> {
+        let len = self.u32()? as usize;
+        let mut out = Vec::new();
+        for _ in 0..len {
+            out.push(self.str()?);
+        }
+        Some(out)
+    }
+
+    fn intern(interp: &mut Interp, s: &str) -> u32 {
+        oo_mut!(interp).intern_name(s)
+    }
+
+    fn owner(&mut self, interp: &mut Interp) -> Option<Owner> {
+        match self.u8()? {
+            0 => Some(Owner::Object),
+            1 => Some(Owner::Class(Self::intern(interp, &self.str()?))),
+            _ => None,
+        }
+    }
+
+    fn opt_owner(&mut self, interp: &mut Interp) -> Option<Option<Owner>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(self.owner(interp)?)),
+            _ => None,
+        }
+    }
+
+    fn static_name(raw: &str, builtin: bool) -> Option<&'static str> {
+        let names: &[&'static str] = if builtin {
+            &[
+                "<cloned>",
+                "class_ctor",
+                "configure",
+                "create",
+                "createWithNamespace",
+                "destroy",
+                "eval",
+                "new",
+                "singleton_cloned",
+                "singleton_destroy",
+                "unknown",
+                "variable",
+                "varname",
+            ]
+        } else {
+            &[
+                "-append",
+                "-appendifnew",
+                "-clear",
+                "-prepend",
+                "-remove",
+                "-set",
+                "Get",
+                "Resolve",
+                "Set",
+                "filter",
+                "mixin",
+                "objreadableproperties",
+                "objwritableproperties",
+                "readableproperties",
+                "superclass",
+                "unknown",
+                "variable",
+                "writableproperties",
+            ]
+        };
+        names.iter().copied().find(|name| *name == raw)
+    }
+
+    fn method_kind(&mut self) -> Option<MethodKind> {
+        match self.u8()? {
+            0 => Some(MethodKind::Tcl),
+            1 => Some(MethodKind::Forward {
+                cmd: self.str()?,
+                prefix: self.strs()?,
+            }),
+            2 => Some(MethodKind::Builtin(Self::static_name(&self.str()?, true)?)),
+            3 => Some(MethodKind::Slot(Self::static_name(&self.str()?, false)?)),
+            4 => Some(MethodKind::SlotAccessor {
+                slot: self.u32()?,
+                word: Self::static_name(&self.str()?, false)?,
+                which: self.u8()?,
+            }),
+            5 => Some(MethodKind::PropAccessor {
+                var: self.str()?,
+                is_getter: self.bool()?,
+            }),
+            _ => None,
+        }
+    }
+
+    fn method_def(&mut self, interp: &mut Interp) -> Option<MethodDef> {
+        let param_count = self.u32()? as usize;
+        let mut params = Vec::new();
+        for _ in 0..param_count {
+            let name = self.str()?;
+            let default = self.opt_str()?;
+            params.push((name, default));
+        }
+        let body = Self::intern(interp, &self.str()?);
+        let exported = self.bool()?;
+        let private = self.bool()?;
+        let kind = self.method_kind()?;
+        let src = match self.u8()? {
+            0 => None,
+            1 => Some((Rc::from(self.str()?), self.u64()? as usize)),
+            _ => return None,
+        };
+        Some(MethodDef::new(
+            params.into(),
+            body,
+            exported,
+            private,
+            kind,
+            src,
+        ))
+    }
+
+    fn chain_entry(&mut self, interp: &mut Interp) -> Option<ChainEntry> {
+        let owner = self.owner(interp)?;
+        let name = self.str()?;
+        let def = self.method_def(interp)?;
+        let vars = match self.u8()? {
+            0 => None,
+            1 => Some(Rc::from(self.strs()?)),
+            _ => return None,
+        };
+        let internal = self.bool()?;
+        let private_vars = match self.u8()? {
+            0 => None,
+            1 => {
+                let count = self.u32()? as usize;
+                let mut vars = Vec::new();
+                for _ in 0..count {
+                    vars.push((self.str()?, self.u64()? as usize));
+                }
+                Some(Rc::from(vars))
+            }
+            _ => return None,
+        };
+        let is_filter = self.bool()?;
+        let filter_declarer = match self.u8()? {
+            0 => None,
+            1 => Some(Self::intern(interp, &self.str()?)),
+            _ => return None,
+        };
+        Some(ChainEntry {
+            owner,
+            name,
+            def,
+            vars,
+            internal,
+            private_vars,
+            is_filter,
+            filter_declarer,
+        })
+    }
+
+    fn active(&mut self, interp: &mut Interp) -> Option<ActiveMethod> {
+        let obj = Self::intern(interp, &self.str()?);
+        let method = Self::intern(interp, &self.str()?);
+        let chain_len = self.u32()? as usize;
+        let mut chain = Vec::new();
+        for _ in 0..chain_len {
+            chain.push(self.chain_entry(interp)?);
+        }
+        Some(ActiveMethod {
+            obj,
+            method,
+            chain: Rc::from(chain),
+            index: self.u64()? as usize,
+            frame_depth: self.u64()? as usize,
+            virtual_frame: self.bool()?,
+            chain_invalid: self.bool()?,
+            private_view: self.bool()?,
+            ctx: self.opt_owner(interp)?,
+            unknown_chain: self.bool()?,
+        })
+    }
+}
+
+const CORO_STATE_PREFIX: &str = "OO1:";
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn hex_decode(raw: &str) -> Option<Vec<u8>> {
+    if raw.len() % 2 != 0 {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+pub(super) fn encode_coro_state(interp: &Interp, state: &[ActiveMethod]) -> String {
+    let mut writer = StateWriter::new();
+    writer.u32(state.len() as u32);
+    for active in state {
+        writer.active(interp, active);
+    }
+    format!("{CORO_STATE_PREFIX}{}", hex_encode(&writer.buf))
+}
+
+pub(super) fn decode_coro_state(interp: &mut Interp, token: &str) -> Option<Vec<ActiveMethod>> {
+    let body = token.strip_prefix(CORO_STATE_PREFIX)?;
+    let bytes = hex_decode(body)?;
+    let mut reader = StateReader::new(&bytes);
+    let count = reader.u32()? as usize;
+    let mut state = Vec::new();
+    for _ in 0..count {
+        state.push(reader.active(interp)?);
+    }
+    (reader.pos == bytes.len()).then_some(state)
 }
 
 #[inline]

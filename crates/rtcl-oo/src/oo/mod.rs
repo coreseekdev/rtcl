@@ -1764,6 +1764,32 @@ mod tests {
             "0"
         );
     }
+
+    #[test]
+    fn coroutine_round_trip_preserves_method_context() {
+        let mut interp = new_interp();
+        let out = interp
+            .eval(
+                "oo::class create C {
+                    method body {} {
+                        set before [self object]
+                        yield $before
+                        list $before [self object] [self method]
+                    }
+                }
+                set o [C new]
+                set first [coroutine co $o body]
+                set second [co]
+                list $first $second $o",
+            )
+            .unwrap();
+        let words = out.as_list().unwrap();
+        assert_eq!(words[0].as_str(), words[2].as_str());
+        let after = words[1].as_list().unwrap();
+        assert_eq!(after[0].as_str(), words[2].as_str());
+        assert_eq!(after[1].as_str(), words[2].as_str());
+        assert_eq!(after[2].as_str(), "body");
+    }
 }
 // ── 通用扩展点钩子实现（模块装载时由 install 注册）────────────────────
 
@@ -2388,15 +2414,11 @@ fn h_info_entry(interp: &mut Interp, args: &[Value]) -> Option<Result<Value>> {
 fn h_namespace_entry(interp: &mut Interp, args: &[Value]) -> Option<Result<Value>> {
     Some(cmd_namespace_entry(interp, args))
 }
-fn coro_store(interp: &mut Interp, state: Vec<ActiveMethod>) -> String {
-    let tok = scalar_u64(interp, "coro_token");
-    scalar_u64_set(interp, "coro_token", tok + 1);
-    oo_mut!(interp).coro_states.insert(tok, state);
-    tok.to_string()
+fn coro_store(interp: &Interp, state: &[ActiveMethod]) -> String {
+    encode_coro_state(interp, state)
 }
 fn coro_take_state(interp: &mut Interp, token: &str) -> Option<Vec<ActiveMethod>> {
-    let tok: u64 = token.parse().ok()?;
-    oo_mut!(interp).coro_states.remove(&tok)
+    decode_coro_state(interp, token)
 }
 
 const OO_INTERNAL_SERVICE_UNITS: &[(&str, &str)] = &[
@@ -2490,7 +2512,7 @@ fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "coro_take" => {
             let state = std::mem::take(&mut oo_mut!(interp).active);
             sync_active_tables(interp, false);
-            let token = coro_store(interp, state);
+            let token = coro_store(interp, &state);
             Ok(Value::from_list(&[
                 Value::from_int(1),
                 Value::from_str(&token),
@@ -2508,7 +2530,7 @@ fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let base = args.get(2).and_then(Value::as_int).unwrap_or(0).max(0) as usize;
             let state = oo_ctx_suspend(interp, base);
             sync_active_tables(interp, false);
-            let token = coro_store(interp, state);
+            let token = coro_store(interp, &state);
             Ok(Value::from_list(&[
                 Value::from_int(1),
                 Value::from_str(&token),

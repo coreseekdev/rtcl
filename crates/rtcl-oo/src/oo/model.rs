@@ -45,17 +45,26 @@ pub(super) const PROC_MEMO_MAX: usize = 4;
 
 pub(super) type HeadCache = (Value, u32, Value, Value);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct MethodDefId(u64);
+
+impl MethodDefId {
+    fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 /// A method definition (own methods, forwards, constructors, destructors).
+#[derive(Clone)]
 pub(crate) struct MethodDef {
+    pub id: MethodDefId,
     pub params: Rc<[(String, Option<String>)]>,
     pub body: u32,
     pub exported: bool,
     pub private: bool,
     pub kind: MethodKind,
     pub src: Option<(std::rc::Rc<str>, usize)>,
-    // perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
-    pub proc_memo: Rc<std::cell::Cell<ProcMemo>>,
-    pub head_cache: std::cell::Cell<Option<HeadCache>>,
 }
 
 impl std::fmt::Debug for MethodDef {
@@ -66,24 +75,6 @@ impl std::fmt::Debug for MethodDef {
             .field("exported", &self.exported)
             .field("private", &self.private)
             .finish()
-    }
-}
-
-impl Clone for MethodDef {
-    fn clone(&self) -> Self {
-        let head = self.head_cache.take();
-        let cloned_head = head.clone();
-        self.head_cache.set(head);
-        Self {
-            params: Rc::clone(&self.params),
-            body: self.body,
-            exported: self.exported,
-            private: self.private,
-            kind: self.kind.clone(),
-            src: self.src.clone(),
-            proc_memo: Rc::clone(&self.proc_memo),
-            head_cache: std::cell::Cell::new(cloned_head),
-        }
     }
 }
 
@@ -98,14 +89,13 @@ impl MethodDef {
         src: Option<(Rc<str>, usize)>,
     ) -> Self {
         Self {
+            id: MethodDefId::next(),
             params,
             body,
             exported,
             private,
             kind,
             src,
-            proc_memo: Rc::new(std::cell::Cell::new(std::collections::VecDeque::new())),
-            head_cache: std::cell::Cell::new(None),
         }
     }
     #[inline]
@@ -301,7 +291,6 @@ pub(crate) fn oo_ctx_resume(interp: &mut Interp, frames_base: usize, entries: Ve
 }
 
 /// One resolvable link in a method chain.
-#[derive(Debug, Clone)]
 pub(crate) struct ChainEntry {
     pub owner: Owner,
     pub name: String,
@@ -311,6 +300,37 @@ pub(crate) struct ChainEntry {
     pub private_vars: Option<Rc<[(String, usize)]>>,
     pub is_filter: bool,
     pub filter_declarer: Option<u32>,
+    pub head_cache: std::cell::Cell<Option<HeadCache>>,
+}
+
+impl std::fmt::Debug for ChainEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChainEntry")
+            .field("owner", &self.owner)
+            .field("name", &self.name)
+            .field("internal", &self.internal)
+            .field("is_filter", &self.is_filter)
+            .finish()
+    }
+}
+
+impl Clone for ChainEntry {
+    fn clone(&self) -> Self {
+        let head = self.head_cache.take();
+        let cloned_head = head.clone();
+        self.head_cache.set(head);
+        Self {
+            owner: self.owner,
+            name: self.name.clone(),
+            def: self.def.clone(),
+            vars: self.vars.clone(),
+            internal: self.internal,
+            private_vars: self.private_vars.clone(),
+            is_filter: self.is_filter,
+            filter_declarer: self.filter_declarer,
+            head_cache: std::cell::Cell::new(cloned_head),
+        }
+    }
 }
 
 impl ChainEntry {
@@ -330,6 +350,7 @@ impl ChainEntry {
             private_vars: None,
             is_filter: false,
             filter_declarer: None,
+            head_cache: std::cell::Cell::new(None),
         }
     }
 }
@@ -673,6 +694,7 @@ pub(crate) struct OoState {
     pub objects: FxMapK<u32, OoObject>,
     pub active: Vec<ActiveMethod>,
     pub caches: OoCaches,
+    pub(super) proc_memos: FxMapK<MethodDefId, ProcMemo>,
 }
 
 impl OoState {
@@ -719,10 +741,38 @@ impl OoState {
         self.lookup_name(key)
             .is_some_and(|id| self.objects.contains_key(&id))
     }
-    #[inline]
     pub(crate) fn obj_remove(&mut self, key: &str) -> Option<OoObject> {
-        self.lookup_name(key)
-            .and_then(|id| self.objects.remove(&id))
+        let id = self.lookup_name(key)?;
+        let object = self.objects.remove(&id)?;
+        if let Some(extra) = &object.extra {
+            for (_, def) in &extra.methods {
+                self.proc_memos.remove(&def.id);
+            }
+        }
+        if let Some(part) = &object.class_part {
+            for (_, def) in &part.methods {
+                self.proc_memos.remove(&def.id);
+            }
+            if let Some(def) = &part.constructor {
+                self.proc_memos.remove(&def.id);
+            }
+            if let Some(def) = &part.destructor {
+                self.proc_memos.remove(&def.id);
+            }
+        }
+        Some(object)
+    }
+
+    pub(crate) fn take_proc_memo(&mut self, id: MethodDefId) -> ProcMemo {
+        self.proc_memos.remove(&id).unwrap_or_default()
+    }
+
+    pub(crate) fn store_proc_memo(&mut self, id: MethodDefId, memo: ProcMemo) {
+        if memo.is_empty() {
+            self.proc_memos.remove(&id);
+        } else {
+            self.proc_memos.insert(id, memo);
+        }
     }
     #[inline]
     pub(crate) fn class_of(&self, key: &str) -> Option<&ClassPart> {
@@ -1129,6 +1179,7 @@ impl<'a> StateReader<'a> {
             private_vars,
             is_filter,
             filter_declarer,
+            head_cache: std::cell::Cell::new(None),
         })
     }
 

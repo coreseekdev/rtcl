@@ -1278,7 +1278,7 @@ mod tests {
                 .find(|(n, _)| n == "m")
                 .expect("method m")
                 .1;
-            let memo = md.proc_memo.take();
+            let memo = st.proc_memos.get(&md.id).expect("method proc memo present");
             assert!(!memo.is_empty(), "{cls} method body not compiled");
             let addr = memo[0].def.compiled.expect("compiled proc body");
             let code = interp
@@ -1286,7 +1286,6 @@ mod tests {
                 .bytecode(addr)
                 .expect("compiled proc body in code pages");
             assert_eq!(code.kind, rtcl_vm::UnitKind::ProcBody, "{cls}");
-            md.proc_memo.set(memo);
         }
     }
 

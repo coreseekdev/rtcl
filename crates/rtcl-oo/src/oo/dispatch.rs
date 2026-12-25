@@ -364,7 +364,7 @@ fn prepare_head_args(
     method: &str,
     args: &mut Vec<Value>,
 ) {
-    let mut hc = entry.def.head_cache.take();
+    let mut hc = entry.head_cache.take();
     match hc.as_mut() {
         Some((t, m, h0, h1)) if t.same_allocation(typed_val) && *m == method_id => {
             args.extend([h0.clone(), h1.clone()])
@@ -376,7 +376,7 @@ fn prepare_head_args(
             hc = Some((typed_val.clone(), method_id, h0, h1));
         }
     }
-    entry.def.head_cache.set(hc);
+    entry.head_cache.set(hc);
 }
 #[inline]
 fn push_active(
@@ -779,7 +779,7 @@ pub(super) fn memoised_proc_def(
                     && same_rc_opt(&e.vars, &vars)
                     && same_rc_opt(&e.private, &private)
             };
-            let mut memo = def.proc_memo.take();
+            let mut memo = oo_mut!(interp).take_proc_memo(def.id);
             let mut promote: Option<(Rc<ProcDef>, Rc<[MethodVarSpec]>)> = None;
             let mut hit: Option<(Rc<ProcDef>, Option<FramePrelink>)> = None;
             if let Some(e) = memo.iter_mut().find(|e| same_identity(e)) {
@@ -801,7 +801,7 @@ pub(super) fn memoised_proc_def(
                     ));
                 }
             }
-            def.proc_memo.set(memo);
+            oo_mut!(interp).store_proc_memo(def.id, memo);
             if let Some(hit) = hit {
                 return hit;
             }
@@ -819,7 +819,7 @@ pub(super) fn memoised_proc_def(
                         &pd,
                     ));
                     let proc_def = Rc::new(pd);
-                    let mut memo = def.proc_memo.take();
+                    let mut memo = oo_mut!(interp).take_proc_memo(def.id);
                     if memo.len() >= PROC_MEMO_MAX {
                         memo.pop_front();
                     }
@@ -833,7 +833,7 @@ pub(super) fn memoised_proc_def(
                         (!empty_specs).then_some(ns_id),
                     );
                     memo.push_back(entry);
-                    def.proc_memo.set(memo);
+                    oo_mut!(interp).store_proc_memo(def.id, memo);
                     if empty_specs {
                         return (proc_def, None);
                     }
@@ -853,7 +853,7 @@ pub(super) fn memoised_proc_def(
                     .collect::<Vec<_>>(),
             );
             {
-                let mut memo = def.proc_memo.take();
+                let mut memo = oo_mut!(interp).take_proc_memo(def.id);
                 if let Some(e) = memo.iter_mut().find(|e| same_identity(e)) {
                     if let Some(pos) = e.hot_links.iter().position(|(k, _)| *k == ns_id) {
                         e.hot_links.remove(pos);
@@ -863,7 +863,7 @@ pub(super) fn memoised_proc_def(
                     }
                     e.hot_links.push_back((ns_id, Rc::clone(&links)));
                 }
-                def.proc_memo.set(memo);
+                oo_mut!(interp).store_proc_memo(def.id, memo);
             }
             (proc_def, Some(FramePrelink::Cached(links)))
         })

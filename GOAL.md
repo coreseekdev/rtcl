@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `bbf442f4`）
+## 6. 当前基线（2026-12-25，HEAD `7edd15fa`）
 
 ### 6.1 分支与工作树状态
 
@@ -275,6 +275,7 @@ Frame body:
 | `2b522a78` | `zipfs.rs` 增 `ZipStateCell` 包装（`unit_ref`/`unit_mut`），消除 2 处外部 borrow 站点；audit 59→57 |
 | `05d2d763` | `specs/OO-BYTECODE-PEEL-2026-12.md` 增 §0.2：记录 OoState 删除、根页/数据页布局与剩余虚拟命令/模块装载/帧模型欠账 |
 | `bbf442f4` | 新增 `PageId { page_no, epoch }` 代际句柄与 `page_by_id`/`page_mut_by_id`/`typed_by_id`/`typed_mut_by_id`/`is_current`/`alloc_typed_page_id`；`module_root_pages` 改用 `PageId`（OO 根页按代际解析/retire），补 stale generation 单测 |
+| `7edd15fa` | OO 6 个数据页句柄（`OoPages` 字段）由裸 `u32` 改 `PageId`，读写走 `typed_by_id`/`typed_mut_by_id`，uninstall 按 `page_no()` retire；OO 28/0 |
 
 ### 6.3 当前测试/审计基线
 

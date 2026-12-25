@@ -1004,7 +1004,11 @@ fn arm_constructor(
     rest: &[Value],
 ) -> Result<Value> {
     if ctor && rest[1].as_str().is_empty() {
-        with_class_mut(interp, target, |c| c.constructor = None);
+        let mut old = None;
+        with_class_mut(interp, target, |c| old = c.constructor.take());
+        if let Some(old) = old {
+            oo_mut!(interp).drop_proc_memo(old.id);
+        }
         bump_mutation_stamp(interp);
         return Ok(Value::empty());
     }
@@ -1022,13 +1026,19 @@ fn arm_constructor(
         private,
         None,
     );
+    let mut old_id = None;
     with_class_mut(interp, target, |c| {
-        if ctor {
-            c.constructor = Some(def);
+        let slot = if ctor {
+            &mut c.constructor
         } else {
-            c.destructor = Some(def);
-        }
+            &mut c.destructor
+        };
+        old_id = slot.take().map(|old| old.id);
+        *slot = Some(def);
     });
+    if let Some(old_id) = old_id {
+        oo_mut!(interp).drop_proc_memo(old_id);
+    }
     bump_mutation_stamp(interp);
     Ok(Value::empty())
 }
@@ -1549,9 +1559,11 @@ pub(super) fn set_method(
     def: MethodDef,
 ) -> Result<Value> {
     let exported = def.exported;
+    let mut old_id = None;
     update_target(interp, target, |part| {
         let methods = part.methods_mut();
         if let Some(slot) = methods.iter_mut().find(|(n, _)| n == name) {
+            old_id = Some(slot.1.id);
             slot.1 = def;
         } else {
             methods.push((name.to_string(), def));
@@ -1561,6 +1573,9 @@ pub(super) fn set_method(
             part.mentioned_mut().retain(|m| m != name);
         }
     });
+    if let Some(old_id) = old_id {
+        oo_mut!(interp).drop_proc_memo(old_id);
+    }
     Ok(Value::empty())
 }
 
@@ -1631,21 +1646,28 @@ pub(super) fn take_method(
     name: &str,
 ) -> Option<MethodDef> {
     bump_mutation_stamp(interp);
-    with_target_mut(interp, target, |part| {
+    let taken = with_target_mut(interp, target, |part| {
         let table = part.methods_mut();
         let pos = table.iter().position(|(n, _)| n == name)?;
         Some(table.remove(pos).1)
     })
-    .flatten()
+    .flatten();
+    if let Some(def) = &taken {
+        oo_mut!(interp).drop_proc_memo(def.id);
+    }
+    taken
 }
 
 #[inline]
 pub(super) fn delete_method(interp: &mut Interp, target: &DefineTarget, name: &str) {
     bump_mutation_stamp(interp);
-    with_target_mut(interp, target, |part| {
+    let removed = with_target_mut(interp, target, |part| {
         let table = part.methods_mut();
-        if let Some(pos) = table.iter().position(|(n, _)| n == name) {
-            table.remove(pos);
-        }
-    });
+        let pos = table.iter().position(|(n, _)| n == name)?;
+        Some(table.remove(pos).1)
+    })
+    .flatten();
+    if let Some(def) = &removed {
+        oo_mut!(interp).drop_proc_memo(def.id);
+    }
 }

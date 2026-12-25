@@ -774,6 +774,10 @@ impl OoState {
             self.proc_memos.insert(id, memo);
         }
     }
+
+    pub(crate) fn drop_proc_memo(&mut self, id: MethodDefId) {
+        self.proc_memos.remove(&id);
+    }
     #[inline]
     pub(crate) fn class_of(&self, key: &str) -> Option<&ClassPart> {
         self.obj_get(key).and_then(|o| o.as_class())

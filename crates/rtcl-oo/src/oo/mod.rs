@@ -1290,6 +1290,42 @@ mod tests {
     }
 
     #[test]
+    fn redefined_method_drops_stale_proc_memo() {
+        let mut interp = new_interp();
+        interp
+            .eval("oo::class create C { method m {} { return 1 } }; set o [C new]; $o m")
+            .unwrap();
+        let old_id = {
+            let st = interp
+                .module_state::<std::cell::RefCell<OoState>>("oo")
+                .unwrap()
+                .borrow();
+            let id = st
+                .class_of("::C")
+                .unwrap()
+                .methods
+                .iter()
+                .find(|(n, _)| n == "m")
+                .unwrap()
+                .1
+                .id;
+            assert!(st.proc_memos.contains_key(&id));
+            id
+        };
+        interp
+            .eval("oo::define C { method m {} { return 2 } }")
+            .unwrap();
+        {
+            let st = interp
+                .module_state::<std::cell::RefCell<OoState>>("oo")
+                .unwrap()
+                .borrow();
+            assert!(!st.proc_memos.contains_key(&old_id));
+        }
+        assert_eq!(interp.eval("$o m").unwrap().as_str(), "2");
+    }
+
+    #[test]
     fn dual_facet_groups_with_oo() {
         for script in [
             include_str!("../data/probe_dual_facet_2.tcl"),

@@ -1767,49 +1767,6 @@ mod tests {
     }
 
     #[test]
-    fn state_round_trip_carries_objects_and_active_context() {
-        let mut interp = new_interp();
-        interp
-            .eval(
-                "oo::class create C {
-                    method m {} {
-                        set before [self object]
-                        yield $before
-                        list $before [self object] [self method]
-                    }
-                    method v {} { return cval }
-                }
-                set o [C new]
-                set first [coroutine co $o m]",
-            )
-            .unwrap();
-        let token = interp
-            .eval_module_bytecode_unit_with_args("ext.oo.state.encode", &[], "::")
-            .expect("encode unit registered")
-            .expect("encode succeeds")
-            .as_str()
-            .to_string();
-        interp
-            .eval("oo::class create Temp { method m {} { return temp } }")
-            .unwrap();
-        interp
-            .eval_module_bytecode_unit_with_args(
-                "ext.oo.state.decode",
-                &[rtcl_vm::value::Value::from_str(&token)],
-                "::",
-            )
-            .expect("decode unit registered")
-            .expect("decode succeeds");
-        assert!(interp.eval("Temp new").is_err());
-        let out = interp.eval("list [co] [C new]").unwrap();
-        let words = out.as_list().unwrap();
-        let after = words[0].as_list().unwrap();
-        assert_eq!(after[2].as_str(), "m");
-        let program = format!("{} v", words[1].as_str());
-        assert_eq!(interp.eval(&program).unwrap().as_str(), "cval");
-    }
-
-    #[test]
     fn coroutine_round_trip_preserves_method_context() {
         let mut interp = new_interp();
         let out = interp
@@ -2487,11 +2444,6 @@ const OO_INTERNAL_SERVICE_UNITS: &[(&str, &str)] = &[
         "ext.coro.resume",
         "::oo::internal coro_resume {*}$::rtcl_module_args",
     ),
-    ("ext.oo.state.encode", "::oo::internal state_encode"),
-    (
-        "ext.oo.state.decode",
-        "::oo::internal state_decode {*}$::rtcl_module_args",
-    ),
     (
         "ext.bytecode.resolve_type",
         "::oo::internal bytecode_resolve_type {*}$::rtcl_module_args",
@@ -2541,15 +2493,6 @@ fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "object_dispatch" => {
             let original = args.get(2..).unwrap_or(&[]);
             interp.dispatch_values(original)
-        }
-        "state_encode" => Ok(Value::from_str(&encode_oo_state(interp))),
-        "state_decode" => {
-            let token = args.get(2).map(Value::as_str).unwrap_or("");
-            if decode_oo_state(interp, token).is_some() {
-                Ok(Value::empty())
-            } else {
-                Err(Error::Msg("invalid OO state token".to_string()))
-            }
         }
         "info_entry" => {
             let out = match h_info_entry(interp, args.get(2..).unwrap_or(&[])) {

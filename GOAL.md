@@ -293,10 +293,11 @@ Frame body:
 
 | `c8010257` | tk-nsh `with_refcell_mut`/`with_thread_mut` 统一槽/线程表 borrow；capi `with_local*` 统一 thread-local 表 borrow（loader/channel/commands 接入）；audit 23→14 |
 | `b1e88f13` | 内部虚拟命令透明化：`RuntimeModuleState` 虚拟命令条目增 internal 标志（`register_internal_virtual_command`/`virtual_command_is_internal`），`oo.internal` 注册为内部桥接；`local_virtual_command`/`qualified_virtual_command` 返回 `(CommandFunc, bool)` 且内部命令不写入 cmd cache；`invoke_builtin_traced` 对内部命令跳过 `fill_wrong_args` 改写并置 `err_skip_log` 抑制 trampoline errorInfo 帧；修复 `FakePool::with_state` 测试编译错误；judge 97/0（修复 gen_namespace/gen_oo/gen_ooNext2）；rtcl-vm 993/0、rtcl-oo 28/0、sweep 0 分歧、crash-gate 13 失败（基线 13d40751 为 15，d15 已修，无新增） |
+| `6c65f0ac` | `FrameStack` 增调用/返回窗口原语：`push_call`（参数绑定）、`param_window`/`set_param`、`return_frame`（先检调用者操作数容量再弹帧，溢出原子）、`caller`/`frame_at` + 3 单测；`specs/WASM-ABI-FRAMES-2026-12.md` §4 同步；rtcl-vm 996/0 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**993 passed / 0 failed**（含 frame_stack 7、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**996 passed / 0 failed**（含 frame_stack 10、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **14**（尚未清零）；
 - `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；
@@ -307,13 +308,13 @@ Frame body:
 
 ### 6.4 已知当前实现缺口/技术债
 
-1. `PageTable` 已有统一页头/页类型/epoch/typed data 页，但 `code_pages` 字段名仍保留；新增显式 retire payload 释放（`release_retired`/`reclaim_retired`，页号不复用），尚无页号复用/代际回收；`CodeAddr` 的跨页 offset 仍只支持 0（Wasm 入口/多入口未接）。
-2. `const_pool` 页装 proc/lambda/OO 方法已改 `CodeAddr` 页键，`CmdSites` 已迁 typed Data 页（`PageId`）；eval/boot/module 非页装单元仍走指针池过渡；`shadow_fold_cache` 已迁 typed Data 页；compile caches 其余仍以 `Cell`/指针地址存储；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
-3. `OoState` 类型已删除，OO 句柄经模块根页；余项：缓存键仍为 `MethodDefId`/HashMap 句柄，模块根页清理仅对 OO 接入，OO 内部服务/虚拟命令仍依赖 Rust 回调。
-4. `StringPages` 仍内嵌独立 `PageTable`（OO interner 与 `Interp.syms` 各一组页，页面嵌套在 typed 页中），尚未共享同一 VM 顶层页表；`host_string`/Value 字符串/外部资源尚未资源页化。
-5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具压/弹帧、尾调用、展开、快照原语与单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。
-6. 符号表 borrow 热点已收敛（call/eval/mod/namespace/vars/OO → 116 总站点）；剩余热点为 `rtcl-tk-nsh` 19、`SymStore` 2、`channel.rs` 4、`zipfs.rs` 2、`host_string.rs` 2、`eventloop.rs` 1、`rtcl-capi` 12 等；核心符号表 borrow 已封装。
-7. 完整验收门禁尚未在本分支重跑；OO 内部服务/虚拟命令（`oo.internal`、`oo.my`/`oo.myclass`、`ext.oo.*` 模块单元）与剩余动态服务入口尚未全部清零。
+1. `PageTable` 已有统一页头/页类型/epoch/typed data 页；`Interp.pages` 字段已统一改名；支持显式 retire payload 释放（`release_retired`/`reclaim_retired`）与非代码页槽位回收（`recycle_released` bump epoch）；代码页多入口（`Page.entries`）与 `CodeAddr.offset` 入口下标已接；Wasm 多入口仅测试覆盖、尚无生产调用。
+2. `const_pool` 页装 proc/lambda/OO 方法已改 `CodeAddr` 页键，`CmdSites` 已迁 typed Data 页（`PageId`）；eval/boot/module 非页装单元仍走指针池过渡（`const_pool` + `Rc<ByteCode>` keepalive）；`shadow_fold_cache` 已迁 typed Data 页；compile caches 其余仍以 `Cell`/指针地址存储；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
+3. `OoState` 类型已删除，OO 句柄经模块根页；余项：缓存键仍为 `MethodDefId`/HashMap 句柄，模块根页清理仅对 OO 接入，OO 内部服务/虚拟命令（`oo.internal`/`oo.my`/`oo.myclass`）仍依赖 Rust 回调；`oo.internal` 已标记为内部桥接（错误归因透明）。
+4. `StringPages` 仍内嵌独立 `PageTable`（仅 `Interp.syms`/`SymStore` 使用，共享 `Rc<RefCell<StringPages>>`）；OO interner 名字已迁顶层 `Interp.pages` 的 `PageKind::String` 页；`host_string`/Value 字符串/外部资源尚未资源页化。
+5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具压/弹帧、参数/返回窗口、尾调用、展开、快照原语与单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。
+6. 符号表 borrow 热点已收敛至 14 个审计站点（`SymStore` 2、`ChanCell` 2、`ZipStateCell` 2、`FakePool` 1、eventloop 1、`rtcl-capi` 2、`rtcl-tk-nsh` 3、`rtcl-tk-runtime` 1），全部位于受控封装内部；核心符号表 borrow 已封装。
+7. 本分支已跑 `judge/run.sh` 97/0、`sweep` 0 分歧、`crash-gate` 121/13（基线 `13d40751` 为 119/15，无新增失败）、`quick-gates` 其余项无新增失败（crash-gate 与既有 probes/vm-embedded/perf-lint 基线项除外）、`cargo test --workspace` 全绿；wasm crash gate/acceptance/bench 对比尚未跑。
 
 ---
 

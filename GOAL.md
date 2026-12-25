@@ -276,10 +276,11 @@ Frame body:
 | `05d2d763` | `specs/OO-BYTECODE-PEEL-2026-12.md` 增 §0.2：记录 OoState 删除、根页/数据页布局与剩余虚拟命令/模块装载/帧模型欠账 |
 | `bbf442f4` | 新增 `PageId { page_no, epoch }` 代际句柄与 `page_by_id`/`page_mut_by_id`/`typed_by_id`/`typed_mut_by_id`/`is_current`/`alloc_typed_page_id`；`module_root_pages` 改用 `PageId`（OO 根页按代际解析/retire），补 stale generation 单测 |
 | `7edd15fa` | OO 6 个数据页句柄（`OoPages` 字段）由裸 `u32` 改 `PageId`，读写走 `typed_by_id`/`typed_mut_by_id`，uninstall 按 `page_no()` retire；OO 28/0 |
+| `90be7d5c` | `const_pool_pages` 以 `CodeAddr` 为键保存页装代码单元（proc 体/lambda/OO 方法），`exec_bytecode_at` 走页键池；重编译替换时 `const_pool_evict_at` 失效旧常量；非页装 eval/boot/module 单元保留指针池过渡；补页键单测；rtcl-vm 988/0、rtcl-oo 28/0 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**987 passed / 0 failed**（含 frame_stack 7、page_table 5）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**988 passed / 0 failed**（含 frame_stack 7、page_table 5、const_pool 页键 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **57**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
@@ -288,7 +289,7 @@ Frame body:
 ### 6.4 已知当前实现缺口/技术债
 
 1. `PageTable` 已有统一页头/页类型/epoch/typed data 页，但 `code_pages` 字段名仍保留；新增显式 retire payload 释放（`release_retired`/`reclaim_retired`，页号不复用），尚无页号复用/代际回收；`CodeAddr` 的跨页 offset 仍只支持 0（Wasm 入口/多入口未接）。
-2. `const_pool`/`CmdSites`/`shadow_fold_cache`/compile caches 仍以 `Rc` 指针地址或 `Cell` 存储，尚未接入页表；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
+2. `const_pool` 的页装 proc/lambda/OO 方法已改 `CodeAddr` 页键（`const_pool_pages` + `exec_bytecode_at`，重编译/删除清理）；eval/boot/module 非页装单元仍走指针池过渡；`CmdSites`/`shadow_fold_cache`/compile caches 仍以 `Rc` 指针地址或 `Cell` 存储；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
 3. `OoState` 类型已删除，OO 句柄经模块根页；余项：缓存键仍为 `MethodDefId`/HashMap 句柄，模块根页清理仅对 OO 接入，OO 内部服务/虚拟命令仍依赖 Rust 回调。
 4. `StringPages` 仍内嵌独立 `PageTable`（OO interner 与 `Interp.syms` 各一组页，页面嵌套在 typed 页中），尚未共享同一 VM 顶层页表；`host_string`/Value 字符串/外部资源尚未资源页化。
 5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具压/弹帧、尾调用、展开、快照原语与单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。

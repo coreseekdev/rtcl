@@ -674,6 +674,7 @@ fn run_eval(
     let run = with_child(interp, path, |child| {
         let saved = child.error_start();
         let r = f(child);
+        child.error_end(&r);
         let state = child.error_state();
         child.error_restore(saved);
         let r = match r {
@@ -697,6 +698,7 @@ fn run_eval_raw_return(
     let run = with_child(interp, path, |child| {
         let saved = child.error_start();
         let r = f(child);
+        child.error_end(&r);
         let state = child.error_state();
         child.error_restore(saved);
         (r, state)
@@ -1464,6 +1466,10 @@ impl Interp {
     fn error_end(&mut self, r: &Result<Value>) {
         if let Err(e) = r {
             if self.err_is_error(e) {
+                if !self.error_state.err_code_raised() {
+                    let code = e.tcl_error_code();
+                    let _ = self.global_insert("errorCode".to_string(), Value::from_str(&code));
+                }
                 if self.error_state.info_is_none() {
                     self.error_state.set_err_info(Some(e.message_text()));
                 }
@@ -2896,6 +2902,33 @@ fn alias_create(
 #[cfg(test)]
 mod tests {
     use crate::interp::commands::compat::case_tests;
+
+    #[test]
+    fn lookup_index_option_quotes_list_element() {
+        let mut interp = crate::interp::Interp::new();
+        let ec = interp
+            .eval(
+                "proc T {s} { set ::errorCode NONE; set c [catch {uplevel 1 $s} r]; return [list $c $r [expr {[info exists ::errorCode] ? $::errorCode : {}}]] }\n\
+                 lindex [T {string map {é e} déjà éÉ}] end",
+            )
+            .unwrap();
+        assert_eq!(ec.as_str(), "TCL LOOKUP INDEX option {é e}");
+    }
+
+    #[test]
+    fn cross_interp_error_derives_fresh_error_code() {
+        let mut interp = crate::interp::Interp::new();
+        let ec = interp
+            .eval(
+                "proc T {s} { set ::errorCode NONE; set c [catch {uplevel 1 $s} r]; return [list $c $r [expr {[info exists ::errorCode] ? $::errorCode : {}}]] }\n\
+                 interp create h1\n\
+                 interp hide h1 exec\n\
+                 interp eval h1 {catch {interp invokehidden h1 exec echo x} m; set m}\n\
+                 lindex [T {interp invokehidden h1 exec}] end",
+            )
+            .unwrap();
+        assert_eq!(ec.as_str(), "TCL WRONGARGS");
+    }
 
     const CASES: &str = include_str!("data/interp_test_cases.txt");
     case_tests!(CASES,

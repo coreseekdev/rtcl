@@ -131,7 +131,9 @@ macro_rules! code_fn {
     };
 }
 code_fn!(lookup_varname, "TCL LOOKUP VARNAME");
-code_fn!(lookup_index_option, "TCL LOOKUP INDEX option");
+pub fn lookup_index_option(arg: &str) -> String {
+    format!("TCL LOOKUP INDEX option {}", crate::value::tcl_quote(arg))
+}
 code_fn!(lookup_package, "TCL LOOKUP PACKAGE");
 code_fn!(icu, "TCL ICU");
 code_fn!(lookup_subcommand, "TCL LOOKUP SUBCOMMAND");

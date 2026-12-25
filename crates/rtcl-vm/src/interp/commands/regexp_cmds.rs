@@ -541,14 +541,14 @@ fn literal_text(pattern: &str, o: ReOpts) -> Option<String> {
 // and the flags, so engines are shared by every interpreter of the thread.
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
 thread_local! {
-    static ENGINES: std::cell::RefCell<Vec<(String, u8, std::rc::Rc<CachedEngine>)>> =
-        std::cell::RefCell::new(Vec::new());
+    static ENGINES: std::cell::Cell<Vec<(String, u8, std::rc::Rc<CachedEngine>)>> =
+        std::cell::Cell::new(Vec::new());
     /// The Spencer matchers, by the engine they were built for.  A
     /// matcher carries the pattern's DFA colour table, which costs
     /// microseconds to build — and was built for every single call.
     #[cfg(all(feature = "regexp", feature = "regexp-spencer"))]
-    static MATCHERS: std::cell::RefCell<Vec<(u64, super::regexp_spencer::matcher::Matcher)>> =
-        std::cell::RefCell::new(Vec::new());
+    static MATCHERS: std::cell::Cell<Vec<(u64, super::regexp_spencer::matcher::Matcher)>> =
+        std::cell::Cell::new(Vec::new());
     /// The next engine's number (odd, so never 0 after a wrap).
     #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
     static NEXT_SERIAL: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
@@ -580,10 +580,12 @@ impl std::ops::Deref for CachedEngine {
 #[cfg(all(feature = "regexp", feature = "regexp-spencer"))]
 fn matcher_take(serial: Option<u64>) -> Option<super::regexp_spencer::matcher::Matcher> {
     let serial = serial?;
-    MATCHERS.with(|pool| {
-        let mut pool = pool.try_borrow_mut().ok()?;
-        let at = pool.iter().position(|(s, _)| *s == serial)?;
-        Some(pool.swap_remove(at).1)
+    MATCHERS.with(|cell| {
+        let mut pool = cell.take();
+        let at = pool.iter().position(|(s, _)| *s == serial);
+        let taken = at.map(|i| pool.swap_remove(i).1);
+        cell.set(pool);
+        taken
     })
 }
 
@@ -592,12 +594,11 @@ fn matcher_take(serial: Option<u64>) -> Option<super::regexp_spencer::matcher::M
 #[cfg(all(feature = "regexp", feature = "regexp-spencer"))]
 fn matcher_give_back(serial: Option<u64>, matcher: super::regexp_spencer::matcher::Matcher) {
     if let Some(serial) = serial {
-        MATCHERS.with(|pool| {
-            let Ok(mut pool) = pool.try_borrow_mut() else {
-                return;
-            };
+        MATCHERS.with(|cell| {
+            let mut pool = cell.take();
             when!(pool.len() >= ENGINE_CACHE_SIZE, pool.pop());
             pool.push((serial, matcher));
+            cell.set(pool);
         });
     }
 }
@@ -695,15 +696,19 @@ pub fn compile_cached(
     o: ReOpts,
 ) -> std::result::Result<std::rc::Rc<CachedEngine>, String> {
     let flags = flag_bits(o);
-    let hit = ENGINES.with(|cache| {
-        let mut cache = cache.try_borrow_mut().ok()?;
+    let hit = ENGINES.with(|cell| {
+        let mut cache = cell.take();
         let at = cache
             .iter()
-            .position(|(p, f, _)| *f == flags && p == pattern)?;
-        let hit = cache[at].2.clone();
-        // The most recently used first, and dropped last.
-        cache.swap(0, at);
-        Some(hit)
+            .position(|(p, f, _)| *f == flags && p == pattern);
+        let hit = at.map(|at| {
+            let hit = cache[at].2.clone();
+            // The most recently used first, and dropped last.
+            cache.swap(0, at);
+            hit
+        });
+        cell.set(cache);
+        hit
     });
     when!(let Some(hit) = hit, return Ok(hit));
     // Numbers start at 1: 0 is what a cache with no engine asks for.
@@ -716,12 +721,11 @@ pub fn compile_cached(
         serial,
         engine: compile_engine_tc(interp, pattern, o)?,
     });
-    ENGINES.with(|cache| {
-        let Ok(mut cache) = cache.try_borrow_mut() else {
-            return;
-        };
+    ENGINES.with(|cell| {
+        let mut cache = cell.take();
         cache.insert(0, (pattern.to_string(), flags, engine.clone()));
         cache.truncate(ENGINE_CACHE_SIZE);
+        cell.set(cache);
     });
     Ok(engine)
 }

@@ -850,8 +850,8 @@ pub trait HostFs: Send {
 /// 多 VFS 同时挂载表：按绝对路径前缀最长匹配路由到各叶子，等价 Linux mount
 /// 命名空间（`/`、`/llm`、`/tmp` 可并存；`/` 可为空表合成目录）。
 pub struct MountTable {
-    mounts: std::cell::RefCell<Vec<MountSlot>>,
-    cwd: std::cell::RefCell<String>,
+    mounts: std::cell::Cell<Vec<MountSlot>>,
+    cwd: std::cell::Cell<String>,
 }
 
 struct MountSlot {
@@ -864,8 +864,8 @@ impl MountTable {
     /// duplicate prefixes are rejected; root `"/"` is optional).
     pub fn new(mounts: Vec<(String, Box<dyn HostFs>)>) -> Result<Self, String> {
         let table = Self {
-            mounts: std::cell::RefCell::new(Vec::new()),
-            cwd: std::cell::RefCell::new("/".to_string()),
+            mounts: std::cell::Cell::new(Vec::new()),
+            cwd: std::cell::Cell::new("/".to_string()),
         };
         for (prefix, fs) in mounts {
             table.mount(&prefix, fs)?;
@@ -873,31 +873,35 @@ impl MountTable {
         Ok(table)
     }
 
+    fn with_mounts<R>(&self, f: impl FnOnce(&mut Vec<MountSlot>) -> R) -> R {
+        let mut mounts = self.mounts.take();
+        let out = f(&mut mounts);
+        self.mounts.set(mounts);
+        out
+    }
+
     fn mount(&self, prefix: &str, fs: Box<dyn HostFs>) -> Result<(), String> {
         let prefix = Self::norm_prefix(prefix)?;
-        let Ok(mut mounts) = self.mounts.try_borrow_mut() else {
-            return Err("mount table busy".to_string());
-        };
-        if mounts.iter().any(|s| s.prefix == prefix) {
-            return Err(format!("mount point already mounted: {prefix}"));
-        }
-        mounts.push(MountSlot { prefix, fs });
-        mounts.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
-        Ok(())
+        self.with_mounts(|mounts| {
+            if mounts.iter().any(|s| s.prefix == prefix) {
+                return Err(format!("mount point already mounted: {prefix}"));
+            }
+            mounts.push(MountSlot { prefix, fs });
+            mounts.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
+            Ok(())
+        })
     }
 
     fn umount(&self, prefix: &str) -> Option<Box<dyn HostFs>> {
         let prefix = Self::norm_prefix(prefix).ok()?;
-        let mut mounts = self.mounts.try_borrow_mut().ok()?;
-        let idx = mounts.iter().position(|s| s.prefix == prefix)?;
-        Some(mounts.remove(idx).fs)
+        self.with_mounts(|mounts| {
+            let idx = mounts.iter().position(|s| s.prefix == prefix)?;
+            Some(mounts.remove(idx).fs)
+        })
     }
 
     fn mounts(&self) -> Vec<String> {
-        self.mounts
-            .try_borrow()
-            .map(|m| m.iter().map(|s| s.prefix.clone()).collect())
-            .unwrap_or_default()
+        self.with_mounts(|mounts| mounts.iter().map(|s| s.prefix.clone()).collect())
     }
 
     fn norm_prefix(prefix: &str) -> Result<String, String> {
@@ -929,70 +933,73 @@ impl MountTable {
     }
 
     fn abs(&self, path: &str) -> String {
-        self.cwd
-            .try_borrow()
-            .map(|cwd| Self::norm_abs(path, &cwd))
-            .unwrap_or_else(|_| Self::norm_abs(path, "/"))
+        let cwd = self.cwd.take();
+        let out = Self::norm_abs(path, &cwd);
+        self.cwd.set(cwd);
+        out
     }
 
     fn route_idx(&self, abs: &str) -> Option<(usize, String)> {
-        let mounts = self.mounts.try_borrow().ok()?;
-        for (i, slot) in mounts.iter().enumerate() {
-            if slot.prefix == "/" {
-                return Some((i, abs.to_string()));
+        self.with_mounts(|mounts| {
+            for (i, slot) in mounts.iter().enumerate() {
+                if slot.prefix == "/" {
+                    return Some((i, abs.to_string()));
+                }
+                if abs == slot.prefix {
+                    return Some((i, "/".to_string()));
+                }
+                if abs.starts_with(&slot.prefix)
+                    && abs.as_bytes().get(slot.prefix.len()) == Some(&b'/')
+                {
+                    return Some((i, abs[slot.prefix.len()..].to_string()));
+                }
             }
-            if abs == slot.prefix {
-                return Some((i, "/".to_string()));
-            }
-            if abs.starts_with(&slot.prefix) && abs.as_bytes().get(slot.prefix.len()) == Some(&b'/')
-            {
-                return Some((i, abs[slot.prefix.len()..].to_string()));
-            }
-        }
-        None
+            None
+        })
     }
 
     fn is_virtual_dir(&self, abs: &str) -> bool {
         if abs == "/" {
             return true;
         }
-        let Ok(mounts) = self.mounts.try_borrow() else {
-            return false;
-        };
-        mounts.iter().any(|s| {
-            s.prefix == abs
-                || (s.prefix.starts_with(abs) && s.prefix.as_bytes().get(abs.len()) == Some(&b'/'))
+        self.with_mounts(|mounts| {
+            mounts.iter().any(|s| {
+                s.prefix == abs
+                    || (s.prefix.starts_with(abs)
+                        && s.prefix.as_bytes().get(abs.len()) == Some(&b'/'))
+            })
         })
     }
 
     fn child_mount_names(&self, abs: &str, out: &mut Vec<String>) {
-        let Ok(mounts) = self.mounts.try_borrow() else {
-            return;
-        };
-        for slot in mounts.iter() {
-            let rest = if abs == "/" {
-                slot.prefix.strip_prefix('/').unwrap_or("")
-            } else if slot.prefix == abs {
-                ""
-            } else if slot.prefix.starts_with(abs)
-                && slot.prefix.as_bytes().get(abs.len()) == Some(&b'/')
-            {
-                &slot.prefix[abs.len() + 1..]
-            } else {
-                continue;
-            };
-            if let Some(first) = rest.split('/').next() {
-                if !first.is_empty() && !out.iter().any(|x| x == first) {
-                    out.push(first.to_string());
+        self.with_mounts(|mounts| {
+            for slot in mounts.iter() {
+                let rest = if abs == "/" {
+                    slot.prefix.strip_prefix('/').unwrap_or("")
+                } else if slot.prefix == abs {
+                    ""
+                } else if slot.prefix.starts_with(abs)
+                    && slot.prefix.as_bytes().get(abs.len()) == Some(&b'/')
+                {
+                    &slot.prefix[abs.len() + 1..]
+                } else {
+                    continue;
+                };
+                if let Some(first) = rest.split('/').next() {
+                    if !first.is_empty() && !out.iter().any(|x| x == first) {
+                        out.push(first.to_string());
+                    }
                 }
             }
-        }
+        });
     }
 
     fn get_leaf<T>(&self, abs: &str, f: impl FnOnce(&dyn HostFs, &str) -> T) -> Option<T> {
         let (idx, rel) = self.route_idx(abs)?;
-        let mounts = self.mounts.try_borrow().ok()?;
-        Some(f(mounts[idx].fs.as_ref(), &rel))
+        self.with_mounts(|mounts| {
+            let slot = mounts.get(idx)?;
+            Some(f(slot.fs.as_ref(), &rel))
+        })
     }
 }
 
@@ -1170,11 +1177,7 @@ impl HostFs for MountTable {
                 "Invalid cross-device link",
             ));
         }
-        let mounts = self
-            .mounts
-            .try_borrow()
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
-        mounts[si].fs.rename(&srel, &drel)
+        self.with_mounts(|mounts| mounts[si].fs.rename(&srel, &drel))
     }
 
     fn copy(&self, src: &str, dst: &str) -> std::io::Result<()> {
@@ -1191,24 +1194,10 @@ impl HostFs for MountTable {
             return vfs_not_found(src);
         };
         if si == di {
-            let mounts = self
-                .mounts
-                .try_borrow()
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
-            return mounts[si].fs.copy(&srel, &drel);
+            return self.with_mounts(|mounts| mounts[si].fs.copy(&srel, &drel));
         }
-        let bytes = {
-            let mounts = self
-                .mounts
-                .try_borrow()
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
-            mounts[si].fs.read_file_bytes(&srel)?
-        };
-        let mounts = self
-            .mounts
-            .try_borrow()
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
-        mounts[di].fs.write_file_bytes(&drel, &bytes)
+        let bytes = self.with_mounts(|mounts| mounts[si].fs.read_file_bytes(&srel))?;
+        self.with_mounts(|mounts| mounts[di].fs.write_file_bytes(&drel, &bytes))
     }
 
     fn list_dir(&self, path: &str) -> std::io::Result<Vec<String>> {
@@ -1220,11 +1209,8 @@ impl HostFs for MountTable {
             return vfs_not_found(&abs);
         }
         if let Some((idx, rel)) = routed {
-            let mounts = self
-                .mounts
-                .try_borrow()
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
-            match mounts[idx].fs.list_dir(&rel) {
+            let entries = self.with_mounts(|mounts| mounts[idx].fs.list_dir(&rel));
+            match entries {
                 Ok(v) => out.extend(v),
                 Err(e) if virtual_dir && e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
@@ -1235,10 +1221,10 @@ impl HostFs for MountTable {
     }
 
     fn pwd(&self) -> String {
-        self.cwd
-            .try_borrow()
-            .map(|cwd| cwd.clone())
-            .unwrap_or_else(|_| "/".to_string())
+        let cwd = self.cwd.take();
+        let out = cwd.clone();
+        self.cwd.set(cwd);
+        out
     }
 
     fn cd(&self, path: &str) -> std::io::Result<()> {
@@ -1252,11 +1238,7 @@ impl HostFs for MountTable {
                 "not a directory",
             ));
         }
-        let mut cwd = self
-            .cwd
-            .try_borrow_mut()
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "cwd busy"))?;
-        *cwd = abs;
+        let _previous = self.cwd.replace(abs);
         Ok(())
     }
 
@@ -1285,31 +1267,29 @@ impl HostFs for MountTable {
     }
 
     fn tempfile(&self, prefix: &str) -> std::io::Result<String> {
-        let mounts = self
-            .mounts
-            .try_borrow()
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
-        let idx = mounts
-            .iter()
-            .position(|s| s.prefix == "/")
-            .or_else(|| mounts.iter().position(|s| s.prefix == "/tmp"))
-            .or_else(|| (!mounts.is_empty()).then_some(0));
-        let Some(idx) = idx else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "no mounts for tempfile",
-            ));
-        };
-        let mp = mounts[idx].prefix.clone();
-        let leaf_path = mounts[idx].fs.tempfile(prefix)?;
-        if mp == "/" {
-            Ok(leaf_path)
-        } else {
-            Ok(Self::norm_abs(
-                &format!("{}/{}", mp, leaf_path.trim_start_matches('/')),
-                "/",
-            ))
-        }
+        self.with_mounts(|mounts| {
+            let idx = mounts
+                .iter()
+                .position(|s| s.prefix == "/")
+                .or_else(|| mounts.iter().position(|s| s.prefix == "/tmp"))
+                .or_else(|| (!mounts.is_empty()).then_some(0));
+            let Some(idx) = idx else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "no mounts for tempfile",
+                ));
+            };
+            let mp = mounts[idx].prefix.clone();
+            let leaf_path = mounts[idx].fs.tempfile(prefix)?;
+            if mp == "/" {
+                Ok(leaf_path)
+            } else {
+                Ok(Self::norm_abs(
+                    &format!("{}/{}", mp, leaf_path.trim_start_matches('/')),
+                    "/",
+                ))
+            }
+        })
     }
 
     fn stat_full(&self, path: &str, follow: bool) -> std::io::Result<FsStat> {
@@ -1376,11 +1356,7 @@ impl HostFs for MountTable {
                 "Invalid cross-device link",
             ));
         }
-        let mounts = self
-            .mounts
-            .try_borrow()
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "mount table busy"))?;
-        mounts[li].fs.hard_link(&trel, &lrel)
+        self.with_mounts(|mounts| mounts[li].fs.hard_link(&trel, &lrel))
     }
 
     fn make_fifo(&self, path: &str, mode: u32) -> std::io::Result<()> {
@@ -1485,7 +1461,7 @@ impl VfsFile for NativeVfsFile {
 /// 因此独立解释器/world 的 `cd` 互不干扰；创建时继承进程当前目录。
 #[cfg(feature = "std")]
 pub struct NativeFs {
-    cwd: std::cell::RefCell<std::path::PathBuf>,
+    cwd: std::cell::Cell<std::path::PathBuf>,
 }
 
 #[cfg(feature = "std")]
@@ -1493,7 +1469,7 @@ impl NativeFs {
     pub fn new() -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
         Self {
-            cwd: std::cell::RefCell::new(cwd),
+            cwd: std::cell::Cell::new(cwd),
         }
     }
 
@@ -1505,10 +1481,10 @@ impl NativeFs {
         if p.is_absolute() {
             p.to_path_buf()
         } else {
-            self.cwd
-                .try_borrow()
-                .map(|cwd| cwd.join(p))
-                .unwrap_or_else(|_| p.to_path_buf())
+            let cwd = self.cwd.take();
+            let out = cwd.join(p);
+            self.cwd.set(cwd);
+            out
         }
     }
 }
@@ -1640,10 +1616,10 @@ impl HostFs for NativeFs {
         Ok(out)
     }
     fn pwd(&self) -> String {
-        self.cwd
-            .try_borrow()
-            .map(|cwd| cwd.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "/".to_string())
+        let cwd = self.cwd.take();
+        let out = cwd.to_string_lossy().to_string();
+        self.cwd.set(cwd);
+        out
     }
     fn cd(&self, path: &str) -> std::io::Result<()> {
         let target = self.resolve(path);
@@ -1658,11 +1634,7 @@ impl HostFs for NativeFs {
             ));
         }
         let canon = std::fs::canonicalize(&target)?;
-        let mut cwd = self
-            .cwd
-            .try_borrow_mut()
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "cwd busy"))?;
-        *cwd = canon;
+        self.cwd.set(canon);
         Ok(())
     }
     fn read_file(&self, path: &str) -> std::io::Result<String> {

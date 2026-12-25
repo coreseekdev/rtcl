@@ -35,7 +35,7 @@ pub fn event(kind: &str, detail: &str) -> () {
 mod imp {
     use crate::interp::varmap::FxHashedMap as HashMap;
     use crate::types::mut_methods;
-    use std::cell::RefCell;
+    use std::cell::Cell;
 
     pub struct Dbg {
         pub enabled: bool,
@@ -110,33 +110,33 @@ mod imp {
     }
 
     thread_local! {
-        pub static DBG: RefCell<Dbg> = RefCell::new(Dbg::new());
+        pub static DBG: Cell<Option<Dbg>> = Cell::new(Some(Dbg::new()));
     }
 
     #[cold]
     pub fn record(kind: &str, detail: &str) -> () {
-        DBG.with(|d| {
-            let Ok(mut d) = d.try_borrow_mut() else {
+        DBG.with(|cell| {
+            let Some(mut d) = cell.take() else {
                 return;
             };
-            if !d.enabled {
-                return;
-            }
-            d.seen += 1;
-            let key = if detail.is_empty() {
-                kind.to_string()
-            } else {
-                format!("{kind}:{detail}")
-            };
-            d.bump(&key);
-            if d.seq && d.seen > d.seq_skip && d.emitted < d.seq_cap {
-                d.emitted += 1;
-                if detail.is_empty() {
-                    eprintln!("E {kind}")
+            if d.enabled {
+                d.seen += 1;
+                let key = if detail.is_empty() {
+                    kind.to_string()
                 } else {
-                    eprintln!("E {kind} {detail}")
+                    format!("{kind}:{detail}")
+                };
+                d.bump(&key);
+                if d.seq && d.seen > d.seq_skip && d.emitted < d.seq_cap {
+                    d.emitted += 1;
+                    if detail.is_empty() {
+                        eprintln!("E {kind}")
+                    } else {
+                        eprintln!("E {kind} {detail}")
+                    }
                 }
             }
+            cell.set(Some(d));
         });
     }
 }

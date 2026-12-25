@@ -1294,7 +1294,7 @@ fn degrade_frame_link_inner(
     name: &str,
     slot: Option<u32>,
     link: &crate::interp::UpvarLink,
-    code_pages: &super::CodePages,
+    code_pages: &super::PageTable,
 ) {
     let base = super::util::strip_paren(name);
     let Some(f) = frames.get_mut(frame_idx) else {

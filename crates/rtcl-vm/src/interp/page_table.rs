@@ -1,0 +1,370 @@
+use rtcl_parser::ByteCode;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CodeAddr {
+    pub page_no: u32,
+    pub offset: u32,
+}
+
+impl CodeAddr {
+    pub const INVALID: CodeAddr = CodeAddr {
+        page_no: 0,
+        offset: 0,
+    };
+
+    #[inline]
+    pub const fn new(page_no: u32, offset: u32) -> Self {
+        Self { page_no, offset }
+    }
+
+    #[inline]
+    pub const fn is_valid(self) -> bool {
+        self.page_no != 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CodeKind {
+    ByteCode,
+    Wasm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PageKind {
+    Code(CodeKind),
+    Stack,
+    Data,
+    Object,
+    String,
+    Resource,
+}
+
+impl PageKind {
+    #[inline]
+    pub const fn is_code(self) -> bool {
+        matches!(self, PageKind::Code(_))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageHeader {
+    pub kind: PageKind,
+    pub epoch: u64,
+    pub retired: bool,
+}
+
+#[derive(Debug)]
+pub enum PageData {
+    ByteCode(Rc<ByteCode>),
+    Wasm(Rc<[u8]>),
+    Bytes(Vec<u8>),
+}
+
+#[derive(Debug)]
+pub struct Page {
+    pub header: PageHeader,
+    pub data: PageData,
+}
+
+impl Page {
+    #[inline]
+    pub fn kind(&self) -> PageKind {
+        self.header.kind
+    }
+
+    #[inline]
+    pub fn epoch(&self) -> u64 {
+        self.header.epoch
+    }
+
+    #[inline]
+    pub fn is_retired(&self) -> bool {
+        self.header.retired
+    }
+
+    #[inline]
+    pub fn bytecode(&self) -> Option<&Rc<ByteCode>> {
+        match &self.data {
+            PageData::ByteCode(code) => Some(code),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn wasm_bytes(&self) -> Option<&Rc<[u8]>> {
+        match &self.data {
+            PageData::Wasm(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match &self.data {
+            PageData::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn bytes_mut(&mut self) -> Option<&mut Vec<u8>> {
+        match &mut self.data {
+            PageData::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct PageTable {
+    pages: Vec<Page>,
+}
+
+impl PageTable {
+    pub fn install_bytecode(&mut self, code: Rc<ByteCode>) -> CodeAddr {
+        let page_no = self.pages.len() as u32 + 1;
+        self.pages.push(Page {
+            header: PageHeader {
+                kind: PageKind::Code(CodeKind::ByteCode),
+                epoch: 1,
+                retired: false,
+            },
+            data: PageData::ByteCode(code),
+        });
+        CodeAddr::new(page_no, 0)
+    }
+
+    pub fn install_wasm(&mut self, bytes: Rc<[u8]>) -> CodeAddr {
+        let page_no = self.pages.len() as u32 + 1;
+        self.pages.push(Page {
+            header: PageHeader {
+                kind: PageKind::Code(CodeKind::Wasm),
+                epoch: 1,
+                retired: false,
+            },
+            data: PageData::Wasm(bytes),
+        });
+        CodeAddr::new(page_no, 0)
+    }
+
+    pub fn alloc_bytes_page(&mut self, kind: PageKind) -> u32 {
+        let page_no = self.pages.len() as u32 + 1;
+        self.pages.push(Page {
+            header: PageHeader {
+                kind,
+                epoch: 1,
+                retired: false,
+            },
+            data: PageData::Bytes(Vec::new()),
+        });
+        page_no
+    }
+
+    pub fn append_bytes(&mut self, page_no: u32, data: &[u8]) -> Option<(u32, u32)> {
+        let page = self.page_mut_by_no(page_no)?;
+        if page.header.kind.is_code() || page.header.retired {
+            return None;
+        }
+        let bytes = page.bytes_mut()?;
+        let off = u32::try_from(bytes.len()).ok()?;
+        let len = u32::try_from(data.len()).ok()?;
+        bytes.extend_from_slice(data);
+        Some((off, len))
+    }
+
+    #[inline]
+    pub fn page(&self, addr: CodeAddr) -> Option<&Page> {
+        self.page_by_no(addr.page_no)
+    }
+
+    #[inline]
+    pub fn page_by_no(&self, page_no: u32) -> Option<&Page> {
+        let idx = page_no.checked_sub(1)? as usize;
+        self.pages.get(idx)
+    }
+
+    #[inline]
+    pub fn page_mut_by_no(&mut self, page_no: u32) -> Option<&mut Page> {
+        let idx = page_no.checked_sub(1)? as usize;
+        self.pages.get_mut(idx)
+    }
+
+    #[inline]
+    pub fn bytecode(&self, addr: CodeAddr) -> Option<&Rc<ByteCode>> {
+        if addr.offset != 0 {
+            return None;
+        }
+        let page = self.page(addr)?;
+        if page.kind() != PageKind::Code(CodeKind::ByteCode) {
+            return None;
+        }
+        page.bytecode()
+    }
+
+    #[inline]
+    pub fn bytecode_rc(&self, addr: CodeAddr) -> Option<Rc<ByteCode>> {
+        self.bytecode(addr).cloned()
+    }
+
+    #[inline]
+    pub fn wasm_bytes(&self, addr: CodeAddr) -> Option<&Rc<[u8]>> {
+        if addr.offset != 0 {
+            return None;
+        }
+        let page = self.page(addr)?;
+        if page.kind() != PageKind::Code(CodeKind::Wasm) {
+            return None;
+        }
+        page.wasm_bytes()
+    }
+
+    pub fn replace_bytecode(&mut self, addr: CodeAddr, code: Rc<ByteCode>) -> bool {
+        if addr.offset != 0 {
+            return false;
+        }
+        let Some(page) = self.page_mut_by_no(addr.page_no) else {
+            return false;
+        };
+        if page.kind() != PageKind::Code(CodeKind::ByteCode) || page.header.retired {
+            return false;
+        }
+        page.data = PageData::ByteCode(code);
+        page.header.epoch = page.header.epoch.wrapping_add(1);
+        true
+    }
+
+    pub fn replace_wasm(&mut self, addr: CodeAddr, bytes: Rc<[u8]>) -> bool {
+        if addr.offset != 0 {
+            return false;
+        }
+        let Some(page) = self.page_mut_by_no(addr.page_no) else {
+            return false;
+        };
+        if page.kind() != PageKind::Code(CodeKind::Wasm) || page.header.retired {
+            return false;
+        }
+        page.data = PageData::Wasm(bytes);
+        page.header.epoch = page.header.epoch.wrapping_add(1);
+        true
+    }
+
+    pub fn retire(&mut self, addr: CodeAddr) -> bool {
+        if addr.offset != 0 {
+            return false;
+        }
+        let Some(page) = self.page_mut_by_no(addr.page_no) else {
+            return false;
+        };
+        if page.header.retired {
+            return false;
+        }
+        page.header.retired = true;
+        page.header.epoch = page.header.epoch.wrapping_add(1);
+        true
+    }
+
+    #[inline]
+    pub fn epoch(&self, addr: CodeAddr) -> Option<u64> {
+        self.page(addr).map(|p| p.header.epoch)
+    }
+
+    #[inline]
+    pub fn header(&self, addr: CodeAddr) -> Option<PageHeader> {
+        self.page(addr).map(|p| p.header)
+    }
+
+    #[inline]
+    pub fn page_kind(&self, page_no: u32) -> Option<PageKind> {
+        self.page_by_no(page_no).map(Page::kind)
+    }
+
+    #[inline]
+    pub fn page_bytes(&self, page_no: u32) -> Option<&[u8]> {
+        self.page_by_no(page_no)?.bytes()
+    }
+
+    #[inline]
+    pub fn page_bytes_mut(&mut self, page_no: u32) -> Option<&mut Vec<u8>> {
+        self.page_mut_by_no(page_no)?.bytes_mut()
+    }
+
+    #[inline]
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    #[inline]
+    pub fn bytes_used(&self) -> usize {
+        self.pages
+            .iter()
+            .map(|page| match &page.data {
+                PageData::ByteCode(_) => 0,
+                PageData::Wasm(bytes) => bytes.len(),
+                PageData::Bytes(bytes) => bytes.len(),
+            })
+            .sum()
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.pages.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.pages.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rtcl_parser::Compiler;
+
+    #[test]
+    fn install_resolve_replace_retire() {
+        let mut pages = PageTable::default();
+        let a = Compiler::compile_script("set x 1").unwrap();
+        let b = Compiler::compile_script("set x 2").unwrap();
+        let addr = pages.install_bytecode(Rc::new(a));
+        assert!(addr.is_valid());
+        assert_eq!(addr.offset, 0);
+        let first_ptr = Rc::as_ptr(pages.bytecode(addr).unwrap());
+        assert!(!pages.bytecode(addr).unwrap().ops().is_empty());
+        assert_eq!(pages.epoch(addr), Some(1));
+        assert_eq!(
+            pages.header(addr).map(|h| h.kind),
+            Some(PageKind::Code(CodeKind::ByteCode))
+        );
+        assert!(pages.replace_bytecode(addr, Rc::new(b)));
+        assert_ne!(first_ptr, Rc::as_ptr(pages.bytecode(addr).unwrap()));
+        assert_eq!(pages.epoch(addr), Some(2));
+        assert!(pages.retire(addr));
+        assert!(!pages.retire(addr));
+        assert!(pages.bytecode(addr).is_some());
+        assert_eq!(pages.epoch(addr), Some(3));
+        assert!(pages.bytecode(CodeAddr::new(addr.page_no, 1)).is_none());
+        assert!(pages.bytecode(CodeAddr::new(addr.page_no + 1, 0)).is_none());
+    }
+
+    #[test]
+    fn wasm_and_bytes_pages_share_the_table() {
+        let mut pages = PageTable::default();
+        let wasm = pages.install_wasm(Rc::from(&b"\0asm"[..]));
+        assert_eq!(pages.wasm_bytes(wasm).unwrap().as_ref(), b"\0asm");
+        assert!(pages.bytecode(wasm).is_none());
+        assert!(pages.replace_wasm(wasm, Rc::from(&b"\0asm\x01"[..])));
+        assert_eq!(pages.epoch(wasm), Some(2));
+        assert!(pages.bytecode(wasm).is_none());
+
+        let data_page = pages.alloc_bytes_page(PageKind::Resource);
+        assert_eq!(pages.append_bytes(data_page, b"abc"), Some((0, 3)));
+        assert_eq!(pages.append_bytes(data_page, b"de"), Some((3, 2)));
+        assert_eq!(pages.page_bytes(data_page), Some(&b"abcde"[..]));
+        assert_eq!(pages.page_kind(data_page), Some(PageKind::Resource));
+        assert!(pages.append_bytes(data_page, &[]).is_some());
+        assert!(pages.append_bytes(wasm.page_no, b"x").is_none());
+        assert!(pages.append_bytes(0, b"x").is_none());
+    }
+}

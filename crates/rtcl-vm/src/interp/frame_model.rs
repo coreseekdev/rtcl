@@ -12,7 +12,7 @@
 //! 调试视图按 BP/SP + 符号表查询，而不是直接遍历内部物理帧字段。
 
 use super::vars;
-use super::{CallFrame, CodePages, Interp};
+use super::{CallFrame, Interp, PageTable};
 use crate::value::Value;
 
 /// 一帧的局部槽符号表（槽下标 = 栈槽位置，名字顺序即编译期 locals 表）。
@@ -109,7 +109,7 @@ pub struct FrameCursor {
     pub symbols: Option<FrameSymbolTable>,
 }
 
-fn frame_symbols_from(f: &CallFrame, code_pages: &CodePages) -> Option<FrameSymbolTable> {
+fn frame_symbols_from(f: &CallFrame, code_pages: &PageTable) -> Option<FrameSymbolTable> {
     let names = f
         .slot_table
         .and_then(|a| code_pages.bytecode(a))
@@ -123,7 +123,7 @@ fn frame_symbols_from(f: &CallFrame, code_pages: &CodePages) -> Option<FrameSymb
     Some(FrameSymbolTable::from_slice(names))
 }
 
-fn frame_slot_height(f: &CallFrame, code_pages: &CodePages) -> usize {
+fn frame_slot_height(f: &CallFrame, code_pages: &PageTable) -> usize {
     if !f.slots.is_empty() {
         f.slots.len()
     } else {

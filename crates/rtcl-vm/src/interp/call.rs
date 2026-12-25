@@ -1407,7 +1407,7 @@ impl Interp {
         // 派清空当前命名空间缓存，定义后未调用先编译的 proc 不能因此不可见）。
         fn compiled_of(
             def: &Rc<ProcDef>,
-            pages: &super::CodePages,
+            pages: &super::PageTable,
         ) -> Option<Rc<rtcl_ir::bytecode::ByteCode>> {
             if def.statics.is_empty() {
                 def.compiled.and_then(|a| pages.bytecode_rc(a))

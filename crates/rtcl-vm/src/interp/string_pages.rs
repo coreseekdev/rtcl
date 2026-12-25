@@ -1,30 +1,8 @@
+use super::page_table::{Page, PageKind, PageTable};
 use perf_guard::SymId;
 use std::cmp::max;
 
 const DEFAULT_PAGE_BYTES: usize = 16 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResourceKind {
-    String,
-}
-
-#[derive(Debug)]
-pub struct StringPage {
-    kind: ResourceKind,
-    bytes: Vec<u8>,
-}
-
-impl StringPage {
-    #[inline]
-    pub fn kind(&self) -> ResourceKind {
-        self.kind
-    }
-
-    #[inline]
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 struct StrSpan {
@@ -35,7 +13,7 @@ struct StrSpan {
 
 #[derive(Debug)]
 pub struct StringPages {
-    pages: Vec<StringPage>,
+    pages: PageTable,
     spans: Vec<StrSpan>,
     buckets: Vec<u32>,
     page_bytes: usize,
@@ -54,7 +32,7 @@ impl StringPages {
 
     pub fn with_page_bytes(page_bytes: usize) -> Self {
         Self {
-            pages: Vec::new(),
+            pages: PageTable::default(),
             spans: Vec::new(),
             buckets: Vec::new(),
             page_bytes: max(page_bytes, 1),
@@ -63,12 +41,18 @@ impl StringPages {
 
     #[inline]
     pub fn page_count(&self) -> usize {
-        self.pages.len()
+        self.pages.page_count()
     }
 
     #[inline]
-    pub fn page(&self, index: usize) -> Option<&StringPage> {
-        self.pages.get(index)
+    pub fn page(&self, index: usize) -> Option<&Page> {
+        let page_no = u32::try_from(index).ok()?.checked_add(1)?;
+        self.pages.page_by_no(page_no)
+    }
+
+    #[inline]
+    pub fn table(&self) -> &PageTable {
+        &self.pages
     }
 
     pub fn intern(&mut self, s: &str) -> SymId {
@@ -96,14 +80,14 @@ impl StringPages {
             };
             self.rehash(new_cap);
         }
-        let page_idx = self.allocate_span(s.len());
-        let off = self.pages[page_idx].bytes.len();
-        self.pages[page_idx].bytes.extend_from_slice(s.as_bytes());
-        let off = off as u32;
-        let len = s.len() as u32;
+        let page_no = self.allocate_span(s.len());
+        let (off, len) = self
+            .pages
+            .append_bytes(page_no, s.as_bytes())
+            .expect("StringPages appends to its own string page");
         let idx = self.spans.len();
         self.spans.push(StrSpan {
-            page: page_idx as u32,
+            page: page_no,
             off,
             len,
         });
@@ -138,11 +122,14 @@ impl StringPages {
 
     #[inline]
     pub fn get(&self, id: SymId) -> &str {
-        let span = &self.spans[id.index()];
-        let page = &self.pages[span.page as usize];
+        let span = self.spans[id.index()];
+        let bytes = self
+            .pages
+            .page_bytes(span.page)
+            .expect("StringPages span points at a string page");
         let start = span.off as usize;
         let end = start + span.len as usize;
-        std::str::from_utf8(&page.bytes[start..end]).expect("StringPages contains valid UTF-8")
+        std::str::from_utf8(&bytes[start..end]).expect("StringPages contains valid UTF-8")
     }
 
     #[inline]
@@ -157,40 +144,43 @@ impl StringPages {
 
     #[inline]
     pub fn bytes_used(&self) -> usize {
-        self.pages.iter().map(|p| p.bytes.len()).sum()
+        self.pages.bytes_used()
     }
 
-    fn allocate_span(&mut self, len: usize) -> usize {
-        let needed = if len > self.page_bytes {
+    fn allocate_span(&mut self, len: usize) -> u32 {
+        let last_no = self.pages.page_count() as u32;
+        let fits = last_no > 0
+            && self
+                .pages
+                .page_bytes(last_no)
+                .is_some_and(|bytes| bytes.len().saturating_add(len) <= self.page_bytes);
+        if fits {
+            return last_no;
+        }
+        let capacity = if len > self.page_bytes {
             len
         } else {
             self.page_bytes
         };
-        let fits = self
-            .pages
-            .last()
-            .is_some_and(|page| page.bytes.len() + len <= self.page_bytes);
-        if fits {
-            return self.pages.len() - 1;
+        let page_no = self.pages.alloc_bytes_page(PageKind::String);
+        if let Some(bytes) = self.pages.page_bytes_mut(page_no) {
+            bytes.reserve(capacity);
         }
-        let idx = self.pages.len();
-        self.pages.push(StringPage {
-            kind: ResourceKind::String,
-            bytes: Vec::with_capacity(needed),
-        });
-        idx
+        page_no
     }
 
     fn rehash(&mut self, new_cap: usize) {
         debug_assert!(new_cap.is_power_of_two());
         let mut new_buckets = vec![0u32; new_cap];
         let mask = new_cap - 1;
-        for idx in 0..self.spans.len() {
-            let span = self.spans[idx];
-            let page = &self.pages[span.page as usize];
+        for (idx, span) in self.spans.iter().enumerate() {
+            let bytes = self
+                .pages
+                .page_bytes(span.page)
+                .expect("StringPages span points at a string page");
             let start = span.off as usize;
             let end = start + span.len as usize;
-            let hash = fx_hash_bytes(&page.bytes[start..end]);
+            let hash = fx_hash_bytes(&bytes[start..end]);
             let mut slot = (hash as usize) & mask;
             while new_buckets[slot] != 0 {
                 slot = (slot + 1) & mask;
@@ -241,7 +231,8 @@ mod tests {
         assert_eq!(pages.len(), 2);
         assert!(pages.page_count() >= 2);
         for i in 0..pages.page_count() {
-            assert_eq!(pages.page(i).unwrap().kind(), ResourceKind::String);
+            assert_eq!(pages.page(i).unwrap().kind(), PageKind::String);
         }
+        assert_eq!(pages.table().len(), pages.page_count());
     }
 }

@@ -2912,6 +2912,8 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         active.clear();
     }
     interp.pages.retire_page(active_page.page_no());
+    interp.pages.release_retired(active_page.page_no());
+    interp.pages.recycle_released(active_page.page_no());
     if let Some(cache) = interp
         .pages
         .typed_mut_by_id::<crate::oo::model::MethodCacheData>(proc_memo_page)
@@ -2919,6 +2921,8 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         cache.clear();
     }
     interp.pages.retire_page(proc_memo_page.page_no());
+    interp.pages.release_retired(proc_memo_page.page_no());
+    interp.pages.recycle_released(proc_memo_page.page_no());
     if let Some(objects) = interp
         .pages
         .typed_mut_by_id::<crate::oo::model::OoObjectMap>(objects_page)
@@ -2926,11 +2930,17 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         objects.clear();
     }
     interp.pages.retire_page(objects_page.page_no());
+    interp.pages.release_retired(objects_page.page_no());
+    interp.pages.recycle_released(objects_page.page_no());
     interp.pages.retire_page(interner_page.page_no());
+    interp.pages.release_retired(interner_page.page_no());
+    interp.pages.recycle_released(interner_page.page_no());
     if let Some(caches) = interp.pages.typed_mut_by_id::<OoCaches>(caches_page) {
         caches.clear_all();
     }
     interp.pages.retire_page(caches_page.page_no());
+    interp.pages.release_retired(caches_page.page_no());
+    interp.pages.recycle_released(caches_page.page_no());
     if let Some(next) = interp
         .pages
         .typed_mut_by_id::<std::cell::Cell<u64>>(method_ids_page)
@@ -2938,8 +2948,12 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         next.set(1);
     }
     interp.pages.retire_page(method_ids_page.page_no());
+    interp.pages.release_retired(method_ids_page.page_no());
+    interp.pages.recycle_released(method_ids_page.page_no());
     if let Some(root_page) = interp.module_root_page("oo") {
         interp.pages.retire_page(root_page.page_no());
+        interp.pages.release_retired(root_page.page_no());
+        interp.pages.recycle_released(root_page.page_no());
     }
     interp.remove_module_root_page("oo");
 

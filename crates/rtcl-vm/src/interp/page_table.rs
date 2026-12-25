@@ -190,6 +190,7 @@ impl Page {
 #[derive(Debug, Default)]
 pub struct PageTable {
     pages: Vec<Page>,
+    free_pages: Vec<u32>,
 }
 
 impl PageTable {
@@ -268,6 +269,19 @@ impl PageTable {
     }
 
     pub fn alloc_typed_page<T: 'static>(&mut self, kind: PageKind, value: T) -> u32 {
+        let data = PageData::Typed(Box::new(value));
+        if let Some(page_no) = self.free_pages.pop() {
+            let page = &mut self.pages[(page_no - 1) as usize];
+            debug_assert!(page.header.retired && page.is_released());
+            page.header = PageHeader {
+                kind,
+                epoch: page.header.epoch.wrapping_add(1),
+                retired: false,
+            };
+            page.data = data;
+            page.entries.clear();
+            return page_no;
+        }
         let page_no = self.pages.len() as u32 + 1;
         self.pages.push(Page {
             header: PageHeader {
@@ -275,7 +289,7 @@ impl PageTable {
                 epoch: 1,
                 retired: false,
             },
-            data: PageData::Typed(Box::new(value)),
+            data,
             entries: Vec::new(),
         });
         page_no
@@ -356,6 +370,21 @@ impl PageTable {
             return false;
         }
         page.data = PageData::Released;
+        true
+    }
+
+    pub fn recycle_released(&mut self, page_no: u32) -> bool {
+        let Some(page) = self.page_by_no(page_no) else {
+            return false;
+        };
+        if page.kind().is_code()
+            || !page.header.retired
+            || !page.is_released()
+            || self.free_pages.contains(&page_no)
+        {
+            return false;
+        }
+        self.free_pages.push(page_no);
         true
     }
 
@@ -656,6 +685,32 @@ mod tests {
         assert!(pages.wasm_bytes(CodeAddr::new(wpage, 2)).is_none());
         assert!(pages.replace_wasm(w0, Rc::from(&b"\0asm"[..])));
         assert!(!pages.replace_wasm(w0, Rc::from(&b"\0as"[..])));
+    }
+
+    #[test]
+    fn recycled_typed_pages_bump_generation_and_reject_stale_handles() {
+        let mut pages = PageTable::default();
+        let first = pages.alloc_typed_page_id(PageKind::Data, vec![1u8]);
+        assert!(!pages.recycle_released(first.page_no()));
+        assert!(pages.retire_page(first.page_no()));
+        assert!(!pages.recycle_released(first.page_no()));
+        assert!(pages.release_retired(first.page_no()));
+        assert!(!pages.recycle_released(0));
+        assert!(pages.recycle_released(first.page_no()));
+        assert!(!pages.recycle_released(first.page_no()));
+        let second = pages.alloc_typed_page_id(PageKind::Data, vec![2u8]);
+        assert_eq!(second.page_no(), first.page_no());
+        assert_ne!(second.epoch(), first.epoch());
+        assert!(pages.typed_by_id::<Vec<u8>>(first).is_none());
+        assert_eq!(pages.typed_by_id::<Vec<u8>>(second), Some(&vec![2u8]));
+        assert!(!pages.page_by_no(second.page_no()).unwrap().is_retired());
+
+        let code = pages.install_bytecode(Rc::new(Compiler::compile_script("set x 1").unwrap()));
+        assert!(pages.retire(code));
+        assert!(pages.release_retired(code.page_no));
+        assert!(!pages.recycle_released(code.page_no));
+        let code2 = pages.install_bytecode(Rc::new(Compiler::compile_script("set x 2").unwrap()));
+        assert_ne!(code2.page_no, code.page_no);
     }
 
     #[test]

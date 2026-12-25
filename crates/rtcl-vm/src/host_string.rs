@@ -176,13 +176,18 @@ mod tests {
     use crate::value::Value;
     use std::cell::Cell;
 
+    #[derive(Default)]
+    struct FakeState {
+        slots: Vec<Option<String>>,
+        rc: Vec<u32>,
+        free: Vec<u32>,
+    }
+
     /// 可观测 fake 池：语义 = 简化版 JsStringBacking（String 代替
     /// JsString；release 归零回收槽位进空闲栈）。
     #[derive(Default)]
     struct FakePool {
-        slots: std::cell::RefCell<Vec<Option<String>>>,
-        rc: std::cell::RefCell<Vec<u32>>,
-        free: std::cell::RefCell<Vec<u32>>,
+        state: std::cell::RefCell<FakeState>,
         transcodes: Cell<usize>,
         inserts: Cell<usize>,
         concats: Cell<usize>,
@@ -202,6 +207,12 @@ mod tests {
         fn new() -> Rc<Self> {
             Rc::new(FakePool::default())
         }
+        fn with_state<R>(&self, f: impl FnOnce(&FakeState) -> R) -> R {
+            f(&self.state.borrow())
+        }
+        fn with_state_mut<R>(&self, f: impl FnOnce(&mut FakeState) -> R) -> R {
+            f(&mut self.state.borrow_mut())
+        }
         fn counts(&self) -> (usize, usize, usize) {
             (
                 self.transcodes.get(),
@@ -214,70 +225,67 @@ mod tests {
         }
         fn insert_raw(&self, s: String) -> u32 {
             self.inserts.set(self.inserts.get() + 1);
-            if let Some(idx) = self.free.borrow_mut().pop() {
-                let i = idx as usize;
-                self.slots.borrow_mut()[i] = Some(s);
-                self.rc.borrow_mut()[i] = 1;
-                idx
-            } else {
-                let idx = self.slots.borrow().len() as u32;
-                self.slots.borrow_mut().push(Some(s));
-                self.rc.borrow_mut().push(1);
-                idx
-            }
+            self.with_state_mut(|st| {
+                if let Some(idx) = st.free.pop() {
+                    let i = idx as usize;
+                    st.slots[i] = Some(s);
+                    st.rc[i] = 1;
+                    idx
+                } else {
+                    let idx = st.slots.len() as u32;
+                    st.slots.push(Some(s));
+                    st.rc.push(1);
+                    idx
+                }
+            })
         }
         fn rc_of(&self, idx: u32) -> u32 {
-            self.rc.borrow()[idx as usize]
+            self.with_state(|st| st.rc[idx as usize])
         }
         fn live(&self, idx: u32) -> bool {
-            self.slots.borrow()[idx as usize].is_some()
+            self.with_state(|st| st.slots[idx as usize].is_some())
         }
     }
 
     impl HostStringBacking for FakePool {
         fn to_bytes(&self, idx: u32) -> HostStrBytes {
             self.transcodes.set(self.transcodes.get() + 1);
-            HostStrBytes::from_slice(
-                self.slots.borrow()[idx as usize]
-                    .as_ref()
-                    .unwrap()
-                    .as_bytes(),
-            )
+            self.with_state(|st| {
+                HostStrBytes::from_slice(st.slots[idx as usize].as_ref().unwrap().as_bytes())
+            })
         }
         fn equal(&self, a: u32, b: u32) -> bool {
-            self.slots.borrow()[a as usize] == self.slots.borrow()[b as usize]
+            self.with_state(|st| st.slots[a as usize] == st.slots[b as usize])
         }
         fn concat(&self, a: u32, b: u32) -> u32 {
             self.concats.set(self.concats.get() + 1);
-            let slots = self.slots.borrow();
-            let s = format!(
-                "{}{}",
-                slots[a as usize].as_ref().unwrap(),
-                slots[b as usize].as_ref().unwrap()
-            );
-            drop(slots);
+            let s = self.with_state(|st| {
+                format!(
+                    "{}{}",
+                    st.slots[a as usize].as_ref().unwrap(),
+                    st.slots[b as usize].as_ref().unwrap()
+                )
+            });
             self.insert_raw(s)
         }
         fn insert(&self, bytes: &[u8]) -> u32 {
             self.insert_raw(String::from_utf8_lossy(bytes).into_owned())
         }
         fn is_empty(&self, idx: u32) -> bool {
-            self.slots.borrow()[idx as usize]
-                .as_ref()
-                .unwrap()
-                .is_empty()
+            self.with_state(|st| st.slots[idx as usize].as_ref().unwrap().is_empty())
         }
         fn acquire(&self, idx: u32) {
-            self.rc.borrow_mut()[idx as usize] += 1;
+            self.with_state_mut(|st| st.rc[idx as usize] += 1);
         }
         fn release(&self, idx: u32) {
             let i = idx as usize;
-            let mut rc = self.rc.borrow_mut();
-            rc[i] -= 1;
-            if rc[i] == 0 {
-                self.slots.borrow_mut()[i] = None;
-                self.free.borrow_mut().push(idx);
-            }
+            self.with_state_mut(|st| {
+                st.rc[i] -= 1;
+                if st.rc[i] == 0 {
+                    st.slots[i] = None;
+                    st.free.push(idx);
+                }
+            });
         }
     }
 
@@ -409,7 +417,10 @@ mod tests {
             let mut n = Value::from_int(42);
             let nidx = n.to_host_str().unwrap();
             assert_eq!(n.as_str(), "42");
-            assert_eq!(pool.slots.borrow()[nidx as usize].as_deref(), Some("42"));
+            assert_eq!(
+                pool.with_state(|st| st.slots[nidx as usize].as_deref().map(str::to_string)),
+                Some("42".to_string())
+            );
         }
     );
 

@@ -70,9 +70,11 @@
 
 仍待完成（不掩盖的剩余耦合）：
 
-- `oo.my`/`oo.myclass` 仍经 `register_virtual_command` 注册为 Rust
-  `CommandFunc`；`oo.internal` 的 info/namespace/coro/bytecode/rename 分支
+- `oo.internal` 的 info/namespace/coro/bytecode/rename 分支
   仍经 `&mut Interp` 回调，需改造成模块 ByteCode 单元/emitter 数据表。
+- **已收口（2026-12-26）**：`my`/`myclass` 由 `oo.my`/`oo.myclass` 虚拟命令
+  改为对象命名空间内实体 builtin 命令（`materialize_my_commands` 维护
+  对象命名空间表项、`TBL_MY_COMMANDS`/`TBL_MYCLASS_COMMANDS`、类型回退与重命名/删除）。
 - **已收口（2026-12-25）**：对象命令分派不再经 `oo.internal object_dispatch`
   Rust 回调；`ExtRegistryEntry::TransparentBytecode` 以无 `BeginCmd` 的
   `{*}$::rtcl_module_args` 单元直接在 VM 中重分派原命令（错误归因外层

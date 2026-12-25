@@ -319,4 +319,4 @@ dict 呈现，键同名）：
 - 帧栈原型：`interp/frame_stack.rs` 提供 `FrameDesc`/`FrameHeader`/`FrameStack`（push/pop、`push_call`/参数窗、`return_frame` 返回窗、tailcall、unwind、snapshot、Stack typed 页），尚未接入 `CallFrame`/协程/OO active；布局对照见 `specs/WASM-ABI-FRAMES-2026-12.md` §4。
 - `CmdSites` 已迁 typed Data 页（`PageId` 句柄），`shadow_fold_cache` 已迁 typed Data 页；`oo.internal` 标记为内部虚拟命令（错误归因透明，不写入 cmd cache，不重写 wrong-args 头、不落 trampoline errorInfo 帧）。
 - 门禁（2026-12-25）：judge 97/0、sweep 0 分歧、crash-gate 121/13（基线 `13d40751` 119/15，无新增失败）、wasm crash gate 52/52 PASS、workspace 测试全绿、rtcl-vm 996/0、rtcl-oo 28/0。
-- 未完成项：`oo.internal`/`oo.my`/`oo.myclass` 仍为虚拟命令 Rust 回调；`RuntimeModuleDef` native install/uninstall 未替换；`Interp.frames` 仍为 `Vec<Box<CallFrame>>`；`tk-nsh`/`capi` 等 14 个受控 borrow 站点待页表化。
+- 未完成项：`oo.internal` 仍为内部虚拟命令 Rust 回调（`my`/`myclass` 已实体化为对象命名空间 builtin 命令）；`RuntimeModuleDef` native install/uninstall 未替换；`Interp.frames` 仍为 `Vec<Box<CallFrame>>`；`tk-nsh`/`capi` 等 14 个受控 borrow 站点待页表化。

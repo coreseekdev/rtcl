@@ -444,7 +444,7 @@ fn ns_owner_key(ns: &str) -> (String, String) {
 }
 pub(super) fn ns_owner(interp: &Interp, ns: &str) -> Option<String> {
     {
-        let st = oo!(interp);
+        let st = oo!(&interp);
         if let Some(id) = st.lookup_name(ns) {
             if st.objects.get(&id).is_some_and(|o| o.ns == id) {
                 return Some(st.name_of(id).to_string());
@@ -1296,7 +1296,7 @@ mod tests {
             .eval("oo::class create C { method m {} { return 1 } }; set o [C new]; $o m")
             .unwrap();
         let old_id = {
-            let st = oo!(interp);
+            let st = oo!(&interp);
             let id = st
                 .class_of("::C")
                 .unwrap()
@@ -1313,7 +1313,7 @@ mod tests {
             .eval("oo::define C { method m {} { return 2 } }")
             .unwrap();
         {
-            let st = oo!(interp);
+            let st = oo!(&interp);
             assert!(!st.proc_memos.contains_key(&old_id));
         }
         assert_eq!(interp.eval("$o m").unwrap().as_str(), "2");
@@ -2101,7 +2101,7 @@ fn frame_active_meta(
     interp: &Interp,
     index: usize,
 ) -> (usize, Option<(String, &'static str, String)>) {
-    let st = oo!(interp);
+    let st = oo!(&interp);
     let active = &st.active[index];
     (active.frame_depth, frame_keys_for(interp, active))
 }
@@ -2111,7 +2111,7 @@ fn sync_frame_metadata(interp: &mut Interp, force_full: bool) {
     let mut depths = scalar_usize_list(interp, "frame_meta_depths");
     let old_len = depths.len();
     let prefix_ok = !force_full && {
-        let st = oo!(interp);
+        let st = oo!(&interp);
         (0..new_len.min(old_len)).all(|i| depths[i] == st.active[i].frame_depth)
     };
     if !prefix_ok {
@@ -2139,7 +2139,7 @@ fn sync_frame_metadata(interp: &mut Interp, force_full: bool) {
             seen.push(depth);
             let mut found = None;
             {
-                let st = oo!(interp);
+                let st = oo!(&interp);
                 for i in (0..st.active.len()).rev() {
                     if st.active[i].frame_depth == depth {
                         found = Some(i);
@@ -2213,7 +2213,7 @@ fn sync_next_frame_active(interp: &mut Interp) {
 
 fn refresh_virtual_commands(interp: &mut Interp) {
     let mut namespaces: std::collections::BTreeSet<String> = {
-        let st = oo!(interp);
+        let st = oo!(&interp);
         st.objects
             .values()
             .map(|obj| st.name_of(obj.ns).to_string())
@@ -2296,7 +2296,7 @@ fn set_suspended_busy_table(interp: &mut Interp, busy: bool) {
 
 fn refresh_namespace_predicates(interp: &mut Interp) {
     let mut namespaces: std::collections::BTreeSet<String> = {
-        let st = oo!(interp);
+        let st = oo!(&interp);
         st.objects
             .values()
             .map(|obj| st.name_of(obj.ns).to_string())

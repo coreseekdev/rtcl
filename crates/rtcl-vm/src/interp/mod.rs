@@ -213,7 +213,7 @@ impl CallFrame {
     #[inline]
     pub fn upvar_get<'a>(
         &'a self,
-        syms: &'a std::cell::RefCell<perf_guard::StringArena>,
+        syms: &'a std::cell::RefCell<StringPages>,
         name: &str,
     ) -> Option<&'a UpvarLink> {
         let id = syms.borrow().lookup(name)?;
@@ -221,11 +221,7 @@ impl CallFrame {
     }
 
     #[inline]
-    pub fn upvar_contains(
-        &self,
-        syms: &std::cell::RefCell<perf_guard::StringArena>,
-        name: &str,
-    ) -> bool {
+    pub fn upvar_contains(&self, syms: &std::cell::RefCell<StringPages>, name: &str) -> bool {
         syms.borrow()
             .lookup(name)
             .is_some_and(|id| self.upvars.contains_key(&id))
@@ -1052,7 +1048,7 @@ pub struct Interp {
     pub cmd_lookup_in_name: Option<std::rc::Rc<str>>,
     /// Interpreter-owned zero-leak symbol arena (`perf_guard::StringArena`):
     /// single contiguous UTF-8 buffer addressed by 4-byte `SymId`, freed on `Drop`.
-    pub syms: std::rc::Rc<std::cell::RefCell<perf_guard::StringArena>>,
+    pub syms: std::rc::Rc<std::cell::RefCell<StringPages>>,
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
     pub ns_root: perf_guard::SymId,

@@ -624,7 +624,7 @@ enum VarLoc {
 }
 
 impl VarLoc {
-    fn base_name<'a>(&'a self, syms: &'a perf_guard::StringArena) -> &'a str {
+    fn base_name<'a>(&'a self, syms: &'a super::StringPages) -> &'a str {
         match self {
             VarLoc::Global(n) => n.as_str(),
             VarLoc::Frame(_, n) => syms.get(*n),
@@ -823,7 +823,7 @@ impl Interp {
 }
 
 /// Canonical identity key for a variable location (scope-aware).
-fn stamp_key(loc: &VarLoc, syms: &std::cell::RefCell<perf_guard::StringArena>) -> String {
+fn stamp_key(loc: &VarLoc, syms: &std::cell::RefCell<super::StringPages>) -> String {
     fn push_usize(s: &mut String, mut v: usize) {
         if v == 0 {
             s.push('0');

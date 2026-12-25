@@ -25,7 +25,7 @@ pub struct RuntimeShared {
     data: Cell<FxHashedMap<String, Rc<dyn Any>>>,
     /// 进程内该解释器族共享的符号 arena：SymId 在父/子/蓝图表间必须
     /// 同源（command_meta/categories 等键直接用 SymId）。
-    syms: Rc<RefCell<perf_guard::StringArena>>,
+    syms: Rc<RefCell<super::StringPages>>,
 }
 
 impl RuntimeShared {
@@ -33,11 +33,11 @@ impl RuntimeShared {
         Self {
             boot: Cell::new(None),
             data: Cell::new(FxHashedMap::default()),
-            syms: Rc::new(RefCell::new(perf_guard::StringArena::new())),
+            syms: Rc::new(RefCell::new(super::StringPages::new())),
         }
     }
 
-    pub fn syms(&self) -> Rc<RefCell<perf_guard::StringArena>> {
+    pub fn syms(&self) -> Rc<RefCell<super::StringPages>> {
         Rc::clone(&self.syms)
     }
 

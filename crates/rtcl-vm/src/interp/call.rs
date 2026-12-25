@@ -222,6 +222,7 @@ impl Interp {
                             &def.body,
                         );
                         if let (Some(addr), Some(fresh_code)) = (def.compiled, fresh.as_ref()) {
+                            self.const_pool_evict_at(addr);
                             self.pages.replace_bytecode(addr, Rc::clone(fresh_code));
                         }
                         fresh
@@ -555,12 +556,16 @@ impl Interp {
                         // gets first shot at this body; None keeps the
                         // bytecode executor.  All downstream decoding (ret /
                         // (procedure …) frames / break conversion) is shared.
+                        let run_vm = |body_ctx: &mut Interp| match def.compiled {
+                            Some(addr) => super::vm_exec::exec_bytecode_at(body_ctx, code, addr),
+                            None => super::vm_exec::exec_bytecode(body_ctx, code),
+                        };
                         if code.jit_skip.get() {
-                            super::vm_exec::exec_bytecode(&mut *body_ctx, code)
+                            run_vm(&mut *body_ctx)
                         } else {
                             match super::vm_exec::proc_body_executor(&mut *body_ctx, code) {
                                 Some(r) => r,
-                                None => super::vm_exec::exec_bytecode(&mut *body_ctx, code),
+                                None => run_vm(&mut *body_ctx),
                             }
                         }
                     }

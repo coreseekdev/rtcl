@@ -678,8 +678,9 @@ fn compile_method_proc(interp: &mut Interp, pd: &mut ProcDef, body: &str) {
         &*interp,
     );
     pd.compiled = compiled.map(|code| {
-        interp.const_pool_insert(&code);
-        interp.pages.install_bytecode(code)
+        let addr = interp.pages.install_bytecode(Rc::clone(&code));
+        interp.const_pool_insert_at(addr, &code);
+        addr
     });
 }
 #[inline]

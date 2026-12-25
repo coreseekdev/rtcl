@@ -1419,7 +1419,7 @@ impl SuspendedState {
 /// into [`Interp::coro_chain`] instead of returning to the pool.
 pub fn exec_bytecode(interp: &mut Interp, code: &Rc<ByteCode>) -> Result<Value> {
     crate::interp::dbgtrace::event("unit", "");
-    exec_bytecode_with(interp, code, None, None)
+    exec_bytecode_with(interp, code, None, None, None)
 }
 
 pub fn exec_bytecode_adopt(
@@ -1427,7 +1427,7 @@ pub fn exec_bytecode_adopt(
     code: &Rc<ByteCode>,
     state: SuspendedState,
 ) -> Result<Value> {
-    exec_bytecode_with(interp, code, Some(state.take()), None)
+    exec_bytecode_with(interp, code, Some(state.take()), None, None)
 }
 
 /// Execute the coroutine's synthetic ENTRY unit: the invocation values
@@ -1440,7 +1440,7 @@ pub fn exec_bytecode_seeded(
     code: &Rc<ByteCode>,
     words: &[Value],
 ) -> Result<Value> {
-    exec_bytecode_with(interp, code, None, Some(words))
+    exec_bytecode_with(interp, code, None, Some(words), None)
 }
 
 /// 预求值词列表（`eval`/`uplevel` canonical-list 快径）经合成
@@ -1470,11 +1470,20 @@ pub fn exec_value_words(interp: &mut Interp, words: &[Value]) -> Result<Value> {
     exec_bytecode_seeded(interp, &Rc::new(bc), words)
 }
 
+pub fn exec_bytecode_at(
+    interp: &mut Interp,
+    code: &Rc<ByteCode>,
+    addr: super::page_table::CodeAddr,
+) -> Result<Value> {
+    exec_bytecode_with(interp, code, None, None, Some(addr))
+}
+
 fn exec_bytecode_with(
     interp: &mut Interp,
     code: &Rc<ByteCode>,
     adopt: Option<Box<VmState>>,
     seed: Option<&[Value]>,
+    page_addr: Option<super::page_table::CodeAddr>,
 ) -> Result<Value> {
     // A compiled unit's DynCall'd foreach runs DISPATCHED (tclsh's
     // INST_CALL fallback): clear the lexical flag for the unit's
@@ -1592,7 +1601,7 @@ fn exec_bytecode_with(
             // 帧重优化批：池取装配（consts/cmd_sites Rc 活集）拆出驻留
             // 链（[`refresh_unit_consts`]）——递归每层的池取 miss 同样
             // 不再把装配活集压进执行器热帧。
-            refresh_unit_consts(interp, code, &mut st);
+            refresh_unit_consts(interp, code, page_addr, &mut st);
         }
         let r = exec_inner(interp, code, &mut st);
         if matches!(&r, Err(e) if e.is_suspend()) {
@@ -1689,11 +1698,22 @@ fn top_slots_setup(interp: &mut Interp, code: &ByteCode) {
 /// `Rc`，回插后必命中。
 #[inline(never)]
 // perf-lint:expect(PERF009, reason = "const_pool lookup by Rc::as_ptr and pins Rc::clone into VmState")
-fn refresh_unit_consts(interp: &mut Interp, code: &Rc<ByteCode>, st: &mut VmState) {
-    let parts = interp.const_pool_get(code).or_else(|| {
-        interp.const_pool_insert(code);
-        interp.const_pool_get(code)
-    });
+fn refresh_unit_consts(
+    interp: &mut Interp,
+    code: &Rc<ByteCode>,
+    page_addr: Option<super::page_table::CodeAddr>,
+    st: &mut VmState,
+) {
+    let parts = match page_addr {
+        Some(addr) => interp.const_pool_get_at(addr).or_else(|| {
+            interp.const_pool_insert_at(addr, code);
+            interp.const_pool_get_at(addr)
+        }),
+        None => interp.const_pool_get(code).or_else(|| {
+            interp.const_pool_insert(code);
+            interp.const_pool_get(code)
+        }),
+    };
     st.consts = parts.as_ref().map(|p| Rc::clone(&p.0));
     st.cmd_sites = parts.map(|p| p.1);
     st.consts_code = Some(Rc::clone(code));

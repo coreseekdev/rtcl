@@ -270,6 +270,9 @@ pub struct CompileCache {
     /// clear-on-overflow (wasm32 is a target).  A miss simply falls back
     /// to `Value::from_str` — correctness never depends on residency.
     pub const_pool: HashMap<usize, super::ConstPoolEntry>,
+    /// Literal pool for page-installed units, keyed by generation-safe code
+    /// address instead of the Rc allocation pointer.
+    pub const_pool_pages: HashMap<super::page_table::CodeAddr, super::ConstPoolEntry>,
     /// `check_expr` verdict memo: expr text → `Err(msg)` on syntax error,
     /// `Ok(())` when clean (see `types::expr_check::check_expr_with_options`).  Pure function
     /// of the text; loop conditions re-check every iteration.
@@ -304,6 +307,7 @@ impl Default for CompileCache {
             lambda_code_cache: HashMap::default(),
             lambda_def_cache: HashMap::default(),
             const_pool: HashMap::default(),
+            const_pool_pages: HashMap::default(),
             expr_check_cache: varmap::FxHashedMap::default(),
             shadow_fold_cache: std::cell::Cell::new(Vec::new()),
             record_unit: None,

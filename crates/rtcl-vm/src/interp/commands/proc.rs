@@ -301,9 +301,10 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     let compiled = match compiled {
         Some(code) => {
-            interp.const_pool_insert(&code);
             super::super::vm_exec::run_proc_precompile_hook(interp, &code);
-            Some(interp.pages.install_bytecode(code))
+            let addr = interp.pages.install_bytecode(Rc::clone(&code));
+            interp.const_pool_insert_at(addr, &code);
+            Some(addr)
         }
         None => None,
     };
@@ -649,8 +650,8 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                     interp.cc.lambda_code_cache.clear();
                                     interp.cc.lambda_code_cache_bytes = 0;
                                 }
-                                interp.const_pool_insert(&code);
                                 let addr = interp.pages.install_bytecode(Rc::clone(&code));
+                                interp.const_pool_insert_at(addr, &code);
                                 interp.cc.lambda_code_cache.insert(term.to_string(), addr);
                                 interp.cc.lambda_code_cache_bytes += cost;
                                 Some(addr)
@@ -1879,4 +1880,29 @@ mod tests {
         test_rename_qualified_delete,
         test_rename_missing_message
     );
+
+    #[test]
+    fn compiled_proc_const_pool_is_page_keyed() {
+        use std::rc::Rc;
+        let mut interp = crate::interp::Interp::new();
+        interp
+            .eval("proc page_pool_probe {} { set x 111; return $x }")
+            .unwrap();
+        let def = interp
+            .cmd
+            .proc_get("page_pool_probe")
+            .or_else(|| interp.cmd.proc_get("::page_pool_probe"))
+            .expect("proc")
+            .clone();
+        let addr = def.compiled.expect("compiled proc body");
+        let code = interp.pages.bytecode_rc(addr).expect("compiled unit");
+        assert!(interp.cc.const_pool_pages.contains_key(&addr));
+        assert!(!interp
+            .cc
+            .const_pool
+            .contains_key(&(Rc::as_ptr(&code) as usize)));
+        assert_eq!(interp.eval("page_pool_probe").unwrap().as_int(), Some(111));
+        interp.eval("rename page_pool_probe {}").unwrap();
+        assert!(!interp.cc.const_pool_pages.contains_key(&addr));
+    }
 }

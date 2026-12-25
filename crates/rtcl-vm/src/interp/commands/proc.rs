@@ -299,14 +299,14 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             rtcl_ir::UnitKind::ProcBody,
         )
     };
-    if let Some(code) = &compiled {
-        interp.const_pool_insert(code);
-        // M4「定义即编译」：JIT 引擎（若注册）就地发射 wasm 模块并缓存
-        // （拒绝落负缓存）——首调用零编译延迟。门在钩子运行侧
-        // （fallback/epoch/bytecode_applicable 与 Site A 同构）；无钩子
-        // 注册时此处零开销（解释器构建零变化）。
-        super::super::vm_exec::run_proc_precompile_hook(interp, code);
-    }
+    let compiled = match compiled {
+        Some(code) => {
+            interp.const_pool_insert(&code);
+            super::super::vm_exec::run_proc_precompile_hook(interp, &code);
+            Some(interp.code_pages.install_bytecode(code))
+        }
+        None => None,
+    };
     let qname: Rc<str> = Rc::from(super::namespace::qualify("::", &name));
     let (src_file, body_base, src_anchored) =
         body_provenance(interp, body_word_idx, body_arg, args.len());
@@ -624,10 +624,10 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             };
             let cacheable = body_cl.is_none() && !super::super::vm_exec::diagnostic_mode();
             let compiled = match cacheable
-                .then(|| interp.cc.lambda_code_cache.get(term))
+                .then(|| interp.cc.lambda_code_cache.get(term).copied())
                 .flatten()
             {
-                Some(c) => Some(Rc::clone(c)),
+                Some(addr) => Some(addr),
                 None => {
                     let shadows = interp.shadowed_tier1_folds_any_ns();
                     let c = compile_body_cl(
@@ -638,26 +638,28 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         body_cl.clone(),
                         rtcl_ir::UnitKind::LambdaBody,
                     );
-                    if cacheable {
-                        if let Some(code) = &c {
-                            // F4 诊断模式：编译即用，不驻 lambda_code_cache。
-                            let cost = code.estimated_heap_size() + term.len() * 2 + 64;
-                            if interp.cc.lambda_code_cache.len() >= 1024
-                                || interp.cc.lambda_code_cache_bytes + cost
-                                    > crate::interp::LAMBDA_CACHE_BYTE_BUDGET
-                            {
-                                interp.cc.lambda_code_cache.clear();
-                                interp.cc.lambda_code_cache_bytes = 0;
+                    match c {
+                        Some(code) => {
+                            if cacheable {
+                                let cost = code.estimated_heap_size() + term.len() * 2 + 64;
+                                if interp.cc.lambda_code_cache.len() >= 1024
+                                    || interp.cc.lambda_code_cache_bytes + cost
+                                        > crate::interp::LAMBDA_CACHE_BYTE_BUDGET
+                                {
+                                    interp.cc.lambda_code_cache.clear();
+                                    interp.cc.lambda_code_cache_bytes = 0;
+                                }
+                                interp.const_pool_insert(&code);
+                                let addr = interp.code_pages.install_bytecode(Rc::clone(&code));
+                                interp.cc.lambda_code_cache.insert(term.to_string(), addr);
+                                interp.cc.lambda_code_cache_bytes += cost;
+                                Some(addr)
+                            } else {
+                                Some(interp.code_pages.install_bytecode(code))
                             }
-                            interp.const_pool_insert(code);
-                            interp
-                                .cc
-                                .lambda_code_cache
-                                .insert(term.to_string(), Rc::clone(code));
-                            interp.cc.lambda_code_cache_bytes += cost;
                         }
+                        None => None,
                     }
-                    c
                 }
             };
 

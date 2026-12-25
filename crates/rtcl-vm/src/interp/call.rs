@@ -209,12 +209,23 @@ impl Interp {
             // 落树。`None` = 无编译体 / fallback / trace·关断在席 /
             // 重编译拒绝（理论不达）——全部落树 = 旧行为。重编译 memo
             // 见 [`Interp::stale_recompiles`]（每世代一次，非每调用）。
-            let effective: Option<Rc<rtcl_parser::ByteCode>> = match &def.compiled {
+            let def_compiled_rc = def.compiled.and_then(|a| self.code_pages.bytecode_rc(a));
+            let effective: Option<Rc<rtcl_parser::ByteCode>> = match def_compiled_rc.as_ref() {
                 Some(code) if super::vm_exec::bytecode_applicable(self) => {
                     if code.epoch == self.tier1_epoch {
                         Some(Rc::clone(code))
                     } else {
-                        super::vm_exec::recompile_stale_body(self, code, &def.params, &def.body)
+                        let fresh = super::vm_exec::recompile_stale_body(
+                            self,
+                            code,
+                            &def.params,
+                            &def.body,
+                        );
+                        if let (Some(addr), Some(fresh_code)) = (def.compiled, fresh.as_ref()) {
+                            self.code_pages
+                                .replace_bytecode(addr, Rc::clone(fresh_code));
+                        }
+                        fresh
                     }
                 }
                 _ => None,
@@ -240,7 +251,7 @@ impl Interp {
                 frame.slot_table = None;
                 // frame.compiled 只服务 compiled-locals 语义面（info
                 // locals 名单/排序），与执行引擎无关。
-                frame.compiled = def.compiled.as_ref().cloned();
+                frame.compiled = def_compiled_rc;
                 false
             };
 
@@ -1322,7 +1333,7 @@ impl Interp {
     pub fn jit_proc_name_of(&self, code: &Rc<rtcl_ir::bytecode::ByteCode>) -> Option<String> {
         self.cmd.proc_iter().find_map(|(k, def)| {
             def.compiled
-                .as_ref()
+                .and_then(|a| self.code_pages.bytecode(a))
                 .filter(|cc| Rc::ptr_eq(cc, code))
                 .map(|_| k.to_string())
         })
@@ -1355,8 +1366,8 @@ impl Interp {
                     return None;
                 }
                 def.compiled
-                    .as_ref()
-                    .map(|cc| (name.to_string(), Rc::clone(cc)))
+                    .and_then(|a| self.code_pages.bytecode_rc(a))
+                    .map(|cc| (name.to_string(), cc))
             })
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1389,23 +1400,26 @@ impl Interp {
         // 槽键直取编译体；未命中按限定名落 procs 表（裸名 / 当前命名空间
         // 限定 / 全局限定三形——namespace eval / generation bump 可不经分
         // 派清空当前命名空间缓存，定义后未调用先编译的 proc 不能因此不可见）。
-        fn compiled_of(def: &Rc<ProcDef>) -> Option<Rc<rtcl_ir::bytecode::ByteCode>> {
+        fn compiled_of(
+            def: &Rc<ProcDef>,
+            pages: &super::CodePages,
+        ) -> Option<Rc<rtcl_ir::bytecode::ByteCode>> {
             if def.statics.is_empty() {
-                def.compiled.clone()
+                def.compiled.and_then(|a| pages.bytecode_rc(a))
             } else {
                 None
             }
         }
         if let Some(super::ResolvedCmd::Proc(key_id)) = self.cmd_cache_get(name) {
             let def = self.cmd.proc_get(self.syms.borrow().get(key_id))?;
-            return compiled_of(def);
+            return compiled_of(def, &self.code_pages);
         }
         let qualified =
             crate::interp::commands::namespace::qualify(self.current_ns_name_str(), name);
         let global = format!("::{}", name.trim_start_matches("::"));
         for cand in [name.to_string(), qualified, global] {
             if let Some(def) = self.cmd.proc_get(cand.as_str()) {
-                return compiled_of(def);
+                return compiled_of(def, &self.code_pages);
             }
         }
         None

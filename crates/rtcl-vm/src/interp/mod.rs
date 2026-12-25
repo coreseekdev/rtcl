@@ -44,6 +44,7 @@ pub mod commands;
 pub use rtcl_unicode as unicode;
 pub mod builtin_bytecode_modules;
 pub mod cmd_meta;
+pub mod code_pages;
 pub mod error_code;
 pub mod error_state;
 pub mod eval_site;
@@ -110,6 +111,7 @@ pub use vm_exec::{
 
 use crate::command::{CommandCategory, CommandFunc, CommandMeta};
 use crate::value::Value;
+pub use code_pages::{CodeAddr, CodeKind, CodePage, CodePages};
 use rtcl_parser::ByteCode;
 
 use crate::interp::varmap::{FxHashedMap as HashMap, FxHashedSet};
@@ -134,7 +136,7 @@ pub struct ProcDef {
     /// per-construction lifetime would otherwise recompile per call).
     /// `None` = the body does not parse (the tree-walk reproduces the
     /// parse error per call, exactly like an uncached parse).
-    pub compiled: Option<Rc<ByteCode>>,
+    pub compiled: Option<CodeAddr>,
     /// X15/info-frame provenance: the file the body word was written in
     /// (`Some` only when the body word was a braced literal in an anchored
     /// script — a body built at runtime reports `type proc`, oracle UV
@@ -1002,6 +1004,7 @@ pub struct Interp {
     /// lambda_code_cache/const_pool/expr_check_cache 十三字段一体迁入
     /// [`components::CompileCache`]，字段文档随迁——耦合族清单第 1 条）。
     pub cc: components::CompileCache,
+    pub code_pages: CodePages,
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
     /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
     /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
@@ -1562,6 +1565,7 @@ impl Interp {
             cmd_cache_len: 0,
             base_site_hints: core::array::from_fn(|_| Cell::new(NO_SITE_HINT)),
             cc: components::CompileCache::default(),
+            code_pages: CodePages::default(),
             canonical_builtins: core::cell::OnceCell::new(),
             in_locals_unit: false,
             limits: components::LimitState::new(default_max_call_depth()),
@@ -3235,9 +3239,12 @@ impl Interp {
     /// the 2048-entry pool clear.
     // perf-lint:expect(PERF009, reason = "matches cached CallSite entries by Rc::ptr_eq(def)")
     pub fn purge_proc_artifacts(&mut self, def: &Rc<ProcDef>) {
-        if let Some(code) = &def.compiled {
-            self.cc.const_pool.remove(&(Rc::as_ptr(code) as usize));
-            crate::interp::vm_exec::run_bytecode_retire_hook(Rc::as_ptr(code));
+        if let Some(addr) = def.compiled {
+            if let Some(code) = self.code_pages.bytecode_rc(addr) {
+                self.cc.const_pool.remove(&(Rc::as_ptr(&code) as usize));
+                crate::interp::vm_exec::run_bytecode_retire_hook(Rc::as_ptr(&code));
+            }
+            self.code_pages.retire(addr);
         }
         for entry in self.cc.const_pool.values() {
             let mut sites = entry.sites.take();

@@ -667,10 +667,10 @@ fn compile_method_proc(interp: &mut Interp, pd: &mut ProcDef, body: &str) {
         rtcl_vm::UnitKind::ProcBody,
         &*interp,
     );
-    if let Some(code) = &compiled {
-        interp.const_pool_insert(code);
-    }
-    pd.compiled = compiled;
+    pd.compiled = compiled.map(|code| {
+        interp.const_pool_insert(&code);
+        interp.code_pages.install_bytecode(code)
+    });
 }
 #[inline]
 fn append_private_specs(
@@ -680,10 +680,11 @@ fn append_private_specs(
     private: Option<&Rc<[(String, usize)]>>,
     pd: &ProcDef,
 ) {
+    let compiled = pd
+        .compiled
+        .and_then(|addr| interp.code_pages.bytecode(addr));
     let slot_of = |name: &str| {
-        pd.compiled
-            .as_ref()
-            .and_then(|c| c.locals().iter().position(|l| l == name).map(|i| i as u32))
+        compiled.and_then(|c| c.locals().iter().position(|l| l == name).map(|i| i as u32))
     };
     for (pname, epoch) in private.into_iter().flat_map(|p| p.iter()) {
         if names.contains(&pname.as_str())
@@ -708,10 +709,11 @@ fn method_var_specs(
     pd: &ProcDef,
 ) -> Vec<MethodVarSpec> {
     let names: Vec<&str> = def.params.iter().map(|(p, _)| p.as_str()).collect();
+    let compiled = pd
+        .compiled
+        .and_then(|addr| interp.code_pages.bytecode(addr));
     let slot_of = |name: &str| {
-        pd.compiled
-            .as_ref()
-            .and_then(|c| c.locals().iter().position(|l| l == name).map(|i| i as u32))
+        compiled.and_then(|c| c.locals().iter().position(|l| l == name).map(|i| i as u32))
     };
     let mut specs: Vec<MethodVarSpec> = vars
         .map(|v| &v[..])

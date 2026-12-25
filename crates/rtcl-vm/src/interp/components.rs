@@ -257,7 +257,7 @@ pub struct CompileCache {
     /// obj).  Bounded like the parse cache (wasm32 is a target).
     // perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
-    pub lambda_code_cache: HashMap<String, Rc<rtcl_parser::ByteCode>>,
+    pub lambda_code_cache: HashMap<String, super::CodeAddr>,
     /// 运行期 lambda 的整份 `Rc<ProcDef>` 记忆（term 文本 → 定义）：参数表/
     /// 体编译/ProcDef 装配一次化；与 lambda_code_cache 同预算、同清除点。
     pub lambda_def_cache: HashMap<String, Rc<super::ProcDef>>,

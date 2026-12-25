@@ -1280,7 +1280,11 @@ mod tests {
                 .1;
             let memo = md.proc_memo.take();
             assert!(!memo.is_empty(), "{cls} method body not compiled");
-            let code = memo[0].def.compiled.as_ref().expect("compiled proc body");
+            let addr = memo[0].def.compiled.expect("compiled proc body");
+            let code = interp
+                .code_pages
+                .bytecode(addr)
+                .expect("compiled proc body in code pages");
             assert_eq!(code.kind, rtcl_vm::UnitKind::ProcBody, "{cls}");
             md.proc_memo.set(memo);
         }

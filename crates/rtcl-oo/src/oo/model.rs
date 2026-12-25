@@ -46,7 +46,6 @@ pub(super) const PROC_MEMO_MAX: usize = 4;
 pub(super) type HeadCache = (Value, u32, Value, Value);
 
 /// A method definition (own methods, forwards, constructors, destructors).
-#[derive(Debug, Clone)]
 pub(crate) struct MethodDef {
     pub params: Rc<[(String, Option<String>)]>,
     pub body: u32,
@@ -56,7 +55,36 @@ pub(crate) struct MethodDef {
     pub src: Option<(std::rc::Rc<str>, usize)>,
     // perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
     pub proc_memo: Rc<RefCell<ProcMemo>>,
-    pub head_cache: RefCell<Option<HeadCache>>,
+    pub head_cache: std::cell::Cell<Option<HeadCache>>,
+}
+
+impl std::fmt::Debug for MethodDef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MethodDef")
+            .field("body", &self.body)
+            .field("kind", &self.kind)
+            .field("exported", &self.exported)
+            .field("private", &self.private)
+            .finish()
+    }
+}
+
+impl Clone for MethodDef {
+    fn clone(&self) -> Self {
+        let head = self.head_cache.take();
+        let cloned_head = head.clone();
+        self.head_cache.set(head);
+        Self {
+            params: Rc::clone(&self.params),
+            body: self.body,
+            exported: self.exported,
+            private: self.private,
+            kind: self.kind.clone(),
+            src: self.src.clone(),
+            proc_memo: Rc::clone(&self.proc_memo),
+            head_cache: std::cell::Cell::new(cloned_head),
+        }
+    }
 }
 
 impl MethodDef {
@@ -77,7 +105,7 @@ impl MethodDef {
             kind,
             src,
             proc_memo: Rc::new(RefCell::new(std::collections::VecDeque::new())),
-            head_cache: RefCell::new(None),
+            head_cache: std::cell::Cell::new(None),
         }
     }
     #[inline]
@@ -546,7 +574,6 @@ pub(crate) struct OoCallCache {
 pub(super) const CHAINS_CACHE_MAX: usize = 4096;
 pub(super) const KEYS_CACHE_MAX: usize = 2048;
 
-#[derive(Debug, Default)]
 pub(crate) struct OoCaches {
     pub chains: FxMapK<ChainCacheKey, (u64, Rc<[ChainEntry]>)>,
     pub obj_chain_count: usize,
@@ -554,8 +581,32 @@ pub(crate) struct OoCaches {
     pub obj_slot: Option<OoCallCache>,
     pub my_slots: [Option<OoCallCache>; 2],
     pub my_slot_next: u8,
-    pub keys: RefCell<FxMapK<(u32, u32), (u64, u32)>>,
+    pub keys: std::cell::Cell<FxMapK<(u32, u32), (u64, u32)>>,
     pub has_oo_ns_key: core::cell::Cell<bool>,
+}
+
+impl std::fmt::Debug for OoCaches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OoCaches")
+            .field("chains", &self.chains.len())
+            .field("obj_chain_count", &self.obj_chain_count)
+            .finish()
+    }
+}
+
+impl Default for OoCaches {
+    fn default() -> Self {
+        Self {
+            chains: FxMapK::default(),
+            obj_chain_count: 0,
+            empty_chain: Rc::default(),
+            obj_slot: None,
+            my_slots: [None, None],
+            my_slot_next: 0,
+            keys: std::cell::Cell::new(FxMapK::default()),
+            has_oo_ns_key: core::cell::Cell::new(false),
+        }
+    }
 }
 
 impl OoCaches {
@@ -596,7 +647,7 @@ impl OoCaches {
                     .saturating_sub(before - self.chains.len());
             }
         }
-        self.keys.borrow_mut().clear();
+        self.keys.set(FxMapK::default());
         self.has_oo_ns_key.set(false);
     }
 
@@ -607,7 +658,9 @@ impl OoCaches {
     #[inline]
     pub(crate) fn evict_oo_ns_keys(&self, oo_ns_id: u32) {
         if self.has_oo_ns_key.get() {
-            self.keys.borrow_mut().retain(|(ns, _), _| *ns != oo_ns_id);
+            let mut keys = self.keys.take();
+            keys.retain(|(ns, _), _| *ns != oo_ns_id);
+            self.keys.set(keys);
             self.has_oo_ns_key.set(false);
         }
     }

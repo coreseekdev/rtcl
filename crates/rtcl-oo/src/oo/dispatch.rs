@@ -364,7 +364,7 @@ fn prepare_head_args(
     method: &str,
     args: &mut Vec<Value>,
 ) {
-    let mut hc = entry.def.head_cache.borrow_mut();
+    let mut hc = entry.def.head_cache.take();
     match hc.as_mut() {
         Some((t, m, h0, h1)) if t.same_allocation(typed_val) && *m == method_id => {
             args.extend([h0.clone(), h1.clone()])
@@ -373,9 +373,10 @@ fn prepare_head_args(
             let h0 = Value::from_str(typed);
             let h1 = Value::from_str(method);
             args.extend([h0.clone(), h1.clone()]);
-            *hc = Some((typed_val.clone(), method_id, h0, h1));
+            hc = Some((typed_val.clone(), method_id, h0, h1));
         }
     }
+    entry.def.head_cache.set(hc);
 }
 #[inline]
 fn push_active(

@@ -130,18 +130,20 @@ fn builtin_eval(
     let eval_method = oo_mut!(interp).intern_name("eval");
     let eval_chain = Rc::clone(&oo!(interp).caches.empty_chain);
     let eval_depth = interp.frames.len();
-    oo_mut!(interp).active.push(ActiveMethod {
-        obj: eval_obj,
-        method: eval_method,
-        chain: eval_chain,
-        index: 0,
-        frame_depth: eval_depth,
-        virtual_frame: true,
-        chain_invalid: false,
-        private_view: false,
-        ctx: None,
-        unknown_chain: false,
-    });
+    if let Some(active) = active_stack_mut(interp) {
+        active.push(ActiveMethod {
+            obj: eval_obj,
+            method: eval_method,
+            chain: eval_chain,
+            index: 0,
+            frame_depth: eval_depth,
+            virtual_frame: true,
+            chain_invalid: false,
+            private_view: false,
+            ctx: None,
+            unknown_chain: false,
+        });
+    }
     set_fallback_live(interp, true);
     sync_next_frame_active(interp);
     sync_frame_label(interp);
@@ -154,7 +156,9 @@ fn builtin_eval(
         level0_text,
         call_text,
     );
-    oo_mut!(interp).active.pop();
+    if let Some(active) = active_stack_mut(interp) {
+        active.pop();
+    }
     sync_fallback_commands(interp);
     sync_next_frame_active(interp);
     sync_frame_label(interp);
@@ -389,18 +393,21 @@ fn push_active(
     ctx: Option<Owner>,
     unknown_chain: bool,
 ) {
-    oo_mut!(interp).active.push(ActiveMethod {
-        obj,
-        method,
-        chain: Rc::clone(chain),
-        index,
-        frame_depth: interp.frames.len(),
-        virtual_frame: false,
-        chain_invalid: false,
-        private_view,
-        ctx,
-        unknown_chain,
-    });
+    let frame_depth = interp.frames.len();
+    if let Some(active) = active_stack_mut(interp) {
+        active.push(ActiveMethod {
+            obj,
+            method,
+            chain: Rc::clone(chain),
+            index,
+            frame_depth,
+            virtual_frame: false,
+            chain_invalid: false,
+            private_view,
+            ctx,
+            unknown_chain,
+        });
+    }
     set_fallback_live(interp, true);
     sync_next_frame_active(interp);
     sync_frame_label(interp);
@@ -881,7 +888,7 @@ fn note_phantom_if_absent(interp: &mut Interp, key: &str) {
 }
 #[inline]
 fn active_private_suffix(interp: &mut Interp, name: &str) -> Option<String> {
-    for a in oo!(interp).active.iter().rev() {
+    for a in active_stack(interp).iter().rev() {
         let Some(e) = a.chain.get(a.index) else {
             continue;
         };
@@ -1036,8 +1043,7 @@ fn owner_ctx_id(interp: &Interp, owner: Option<Owner>, key: &str) -> u32 {
 }
 #[inline]
 fn current_method_owner(interp: &Interp) -> Option<Owner> {
-    let st = oo!(interp);
-    let act = st.active.last()?;
+    let act = active_stack(interp).last()?;
     if act.frame_depth + 1 != interp.frames.len() {
         return None;
     }
@@ -1062,7 +1068,7 @@ pub(super) fn my_cache_hit(
 #[inline]
 pub(super) fn my_call_ctx(interp: &Interp, key: &str) -> Option<Owner> {
     let st = oo!(interp);
-    let act = st.active.last()?;
+    let act = active_stack(interp).last()?;
     if act.frame_depth + 1 != interp.frames.len() {
         return None;
     }
@@ -1570,8 +1576,7 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(
     if args.len() < 2 {
         oo_bail!(wrong "classvariable"; 2; args.len(); "name ...");
     }
-    let owner = oo!(interp)
-        .active
+    let owner = active_stack(interp)
         .last()
         .and_then(|a| a.chain.get(a.index).map(|e| e.owner));
     let ns = match owner {
@@ -1610,7 +1615,7 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(
 #[inline]
 pub(crate) fn active_obj_ns(interp: &Interp) -> Option<String> {
     let st = oo!(interp);
-    let a = st.active.last()?;
+    let a = active_stack(interp).last()?;
     let o = st.obj_get(st.name_of(a.obj))?;
     Some(st.name_of(o.ns).to_string())
 }
@@ -1634,7 +1639,7 @@ pub(crate) extern "Rust" fn cmd_oo_callback(interp: &mut Interp, args: &[Value])
 #[inline]
 pub(crate) extern "Rust" fn cmd_oo_link(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let ctx_err = || Error::Msg("link may only be called from inside a method".to_string());
-    let act = oo!(interp).active.last().cloned().ok_or_else(ctx_err)?;
+    let act = active_stack(interp).last().cloned().ok_or_else(ctx_err)?;
     let ns = active_obj_ns(interp).ok_or_else(ctx_err)?;
     let my_cmd = format!("{ns}::my");
     let my_exists = linked_owner(interp, TBL_MY_COMMANDS, &my_cmd).is_some()

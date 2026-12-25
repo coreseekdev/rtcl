@@ -535,13 +535,15 @@ pub(super) fn owner_variables(interp: &Interp, owner: &Owner, key: &str) -> Opti
 
 pub(super) fn top_active(interp: &mut Interp) -> Option<ActiveMethod> {
     loop {
-        let a = oo!(interp).active.last().cloned()?;
+        let a = active_stack(interp).last().cloned()?;
         if interp.frames.len() > a.frame_depth
             || (a.virtual_frame && interp.frames.len() >= a.frame_depth)
         {
             return Some(a);
         }
-        oo_mut!(interp).active.pop();
+        if let Some(active) = active_stack_mut(interp) {
+            active.pop();
+        }
         sync_fallback_commands(interp);
         sync_next_frame_active(interp);
         sync_frame_label(interp);
@@ -551,8 +553,7 @@ pub(super) fn top_active(interp: &mut Interp) -> Option<ActiveMethod> {
 #[inline]
 pub(crate) fn method_context_live(interp: &Interp) -> bool {
     let len = interp.frames.len();
-    oo!(interp)
-        .active
+    active_stack(interp)
         .iter()
         .rev()
         .any(|a| len > a.frame_depth || (a.virtual_frame && len >= a.frame_depth))
@@ -560,12 +561,13 @@ pub(crate) fn method_context_live(interp: &Interp) -> bool {
 
 pub(super) fn cleanup_active(interp: &mut Interp) {
     let len = interp.frames.len();
-    while oo!(interp)
-        .active
+    while active_stack(interp)
         .last()
         .is_some_and(|a| a.frame_depth > len || (a.frame_depth == len && !a.virtual_frame))
     {
-        oo_mut!(interp).active.pop();
+        if let Some(active) = active_stack_mut(interp) {
+            active.pop();
+        }
     }
     sync_fallback_commands(interp);
     sync_next_frame_active(interp);

@@ -1,4 +1,5 @@
 use rtcl_parser::ByteCode;
+use std::any::Any;
 use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -54,11 +55,22 @@ pub struct PageHeader {
     pub retired: bool,
 }
 
-#[derive(Debug)]
 pub enum PageData {
     ByteCode(Rc<ByteCode>),
     Wasm(Rc<[u8]>),
     Bytes(Vec<u8>),
+    Typed(Box<dyn Any>),
+}
+
+impl std::fmt::Debug for PageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PageData::ByteCode(code) => f.debug_tuple("ByteCode").field(code).finish(),
+            PageData::Wasm(bytes) => f.debug_tuple("Wasm").field(bytes).finish(),
+            PageData::Bytes(bytes) => f.debug_tuple("Bytes").field(bytes).finish(),
+            PageData::Typed(_) => f.write_str("Typed(..)"),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -103,6 +115,7 @@ impl Page {
     pub fn bytes(&self) -> Option<&[u8]> {
         match &self.data {
             PageData::Bytes(bytes) => Some(bytes),
+            PageData::Typed(value) => value.downcast_ref::<Vec<u8>>().map(Vec::as_slice),
             _ => None,
         }
     }
@@ -111,6 +124,23 @@ impl Page {
     pub fn bytes_mut(&mut self) -> Option<&mut Vec<u8>> {
         match &mut self.data {
             PageData::Bytes(bytes) => Some(bytes),
+            PageData::Typed(value) => value.downcast_mut::<Vec<u8>>(),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn typed<T: 'static>(&self) -> Option<&T> {
+        match &self.data {
+            PageData::Typed(value) => value.downcast_ref::<T>(),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn typed_mut<T: 'static>(&mut self) -> Option<&mut T> {
+        match &mut self.data {
+            PageData::Typed(value) => value.downcast_mut::<T>(),
             _ => None,
         }
     }
@@ -149,6 +179,10 @@ impl PageTable {
     }
 
     pub fn alloc_bytes_page(&mut self, kind: PageKind) -> u32 {
+        self.alloc_typed_page(kind, Vec::<u8>::new())
+    }
+
+    pub fn alloc_typed_page<T: 'static>(&mut self, kind: PageKind, value: T) -> u32 {
         let page_no = self.pages.len() as u32 + 1;
         self.pages.push(Page {
             header: PageHeader {
@@ -156,9 +190,31 @@ impl PageTable {
                 epoch: 1,
                 retired: false,
             },
-            data: PageData::Bytes(Vec::new()),
+            data: PageData::Typed(Box::new(value)),
         });
         page_no
+    }
+
+    #[inline]
+    pub fn typed<T: 'static>(&self, page_no: u32) -> Option<&T> {
+        self.page_by_no(page_no)?.typed::<T>()
+    }
+
+    #[inline]
+    pub fn typed_mut<T: 'static>(&mut self, page_no: u32) -> Option<&mut T> {
+        self.page_mut_by_no(page_no)?.typed_mut::<T>()
+    }
+
+    pub fn retire_page(&mut self, page_no: u32) -> bool {
+        let Some(page) = self.page_mut_by_no(page_no) else {
+            return false;
+        };
+        if page.header.retired {
+            return false;
+        }
+        page.header.retired = true;
+        page.header.epoch = page.header.epoch.wrapping_add(1);
+        true
     }
 
     pub fn append_bytes(&mut self, page_no: u32, data: &[u8]) -> Option<(u32, u32)> {
@@ -302,6 +358,7 @@ impl PageTable {
                 PageData::ByteCode(_) => 0,
                 PageData::Wasm(bytes) => bytes.len(),
                 PageData::Bytes(bytes) => bytes.len(),
+                PageData::Typed(_) => 0,
             })
             .sum()
     }
@@ -366,5 +423,13 @@ mod tests {
         assert!(pages.append_bytes(data_page, &[]).is_some());
         assert!(pages.append_bytes(wasm.page_no, b"x").is_none());
         assert!(pages.append_bytes(0, b"x").is_none());
+        let typed_page = pages.alloc_typed_page(PageKind::Data, vec![10u32, 20]);
+        assert_eq!(pages.typed::<Vec<u32>>(typed_page), Some(&vec![10u32, 20]));
+        pages.typed_mut::<Vec<u32>>(typed_page).unwrap().push(30);
+        assert_eq!(pages.typed::<Vec<u32>>(typed_page).unwrap().len(), 3);
+        assert!(pages.typed::<Vec<u8>>(typed_page).is_none());
+        assert!(pages.retire_page(typed_page));
+        assert!(!pages.retire_page(typed_page));
+        assert!(pages.typed::<Vec<u32>>(typed_page).is_some());
     }
 }

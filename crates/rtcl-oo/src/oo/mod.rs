@@ -2054,7 +2054,7 @@ fn set_define_cmd_prefix(interp: &mut Interp, prefix: Option<String>) -> Option<
 }
 
 fn sync_frame_label(interp: &mut Interp) {
-    let top = oo!(interp).active.last().cloned();
+    let top = active_stack(interp).last().cloned();
     let depth = top.as_ref().map(|a| a.frame_depth);
     let old = scalar_usize(interp, "frame_label_depth");
     if let Some(old) = old {
@@ -2101,18 +2101,17 @@ fn frame_active_meta(
     interp: &Interp,
     index: usize,
 ) -> (usize, Option<(String, &'static str, String)>) {
-    let st = oo!(&interp);
-    let active = &st.active[index];
+    let active = &active_stack(interp)[index];
     (active.frame_depth, frame_keys_for(interp, active))
 }
 
 fn sync_frame_metadata(interp: &mut Interp, force_full: bool) {
-    let new_len = oo!(interp).active.len();
+    let new_len = active_stack(interp).len();
     let mut depths = scalar_usize_list(interp, "frame_meta_depths");
     let old_len = depths.len();
     let prefix_ok = !force_full && {
-        let st = oo!(&interp);
-        (0..new_len.min(old_len)).all(|i| depths[i] == st.active[i].frame_depth)
+        let active = active_stack(interp);
+        (0..new_len.min(old_len)).all(|i| depths[i] == active[i].frame_depth)
     };
     if !prefix_ok {
         for depth in depths.drain(..) {
@@ -2139,9 +2138,9 @@ fn sync_frame_metadata(interp: &mut Interp, force_full: bool) {
             seen.push(depth);
             let mut found = None;
             {
-                let st = oo!(&interp);
-                for i in (0..st.active.len()).rev() {
-                    if st.active[i].frame_depth == depth {
+                let active = active_stack(interp);
+                for i in (0..active.len()).rev() {
+                    if active[i].frame_depth == depth {
                         found = Some(i);
                         break;
                     }
@@ -2193,7 +2192,7 @@ fn sync_active_tables(interp: &mut Interp, force_meta: bool) {
 }
 
 fn sync_next_frame_active(interp: &mut Interp) {
-    let depth = oo!(interp).active.last().map(|a| a.frame_depth);
+    let depth = active_stack(interp).last().map(|a| a.frame_depth);
     let old = scalar_usize(interp, "next_active_depth");
     if old == depth {
         return;
@@ -2544,7 +2543,9 @@ fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_list(&out))
         }
         "coro_take" => {
-            let state = std::mem::take(&mut oo_mut!(interp).active);
+            let state = active_stack_mut(interp)
+                .map(std::mem::take)
+                .unwrap_or_default();
             sync_active_tables(interp, false);
             let token = coro_store(interp, &state);
             Ok(Value::from_list(&[
@@ -2555,7 +2556,9 @@ fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "coro_restore" => {
             let token = args.get(2).map(Value::as_str).unwrap_or("");
             if let Some(state) = coro_take_state(interp, token) {
-                oo_mut!(interp).active = state;
+                if let Some(active) = active_stack_mut(interp) {
+                    *active = state;
+                }
                 sync_active_tables(interp, true);
             }
             Ok(Value::empty())
@@ -2646,7 +2649,12 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     }
     let counter = interp
         .shared_data_or_init::<std::cell::Cell<usize>>("oo.ns_counter", || std::cell::Cell::new(0));
-    interp.set_module_state("oo", std::cell::RefCell::new(OoState::new()));
+    let active_page = interp
+        .code_pages
+        .alloc_typed_page(rtcl_vm::interp::PageKind::Data, Vec::<ActiveMethod>::new());
+    let mut state = OoState::new();
+    state.active_page = active_page;
+    interp.set_module_state("oo", std::cell::RefCell::new(state));
     for table in [
         TBL_SLOT_WORDS,
         TBL_MY_COMMANDS,
@@ -2884,6 +2892,14 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         interp.pkg.packages_ifneeded.remove(name);
     }
     interp.pkg.package_aliases.remove("oo");
+    let active_page = oo!(interp).active_page;
+    if let Some(active) = interp
+        .code_pages
+        .typed_mut::<Vec<ActiveMethod>>(active_page)
+    {
+        active.clear();
+    }
+    interp.code_pages.retire_page(active_page);
     let _ = interp.take_module_state::<std::cell::RefCell<OoState>>("oo");
 
     interp.invalidate(InvalidationReason::TableMutated);

@@ -93,9 +93,11 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     }
     let key_id = oo!(interp).lookup_name(key);
     if let Some(key_id) = key_id {
-        for a in oo_mut!(interp).active.iter_mut() {
-            if a.obj == key_id {
-                a.chain_invalid = true;
+        if let Some(active) = active_stack_mut(interp) {
+            for a in active.iter_mut() {
+                if a.obj == key_id {
+                    a.chain_invalid = true;
+                }
             }
         }
     }

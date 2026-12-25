@@ -218,10 +218,17 @@ use std::rc::Rc;
 pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     min_arity!(args, "coroutine", 3, "name cmd ?arg ...?");
     let raw_name = args[1].as_str();
-    let name = super::namespace::qualify(
-        &interp.syms.borrow().get(interp.current_namespace),
-        raw_name,
-    );
+    let name = {
+        let Ok(syms) = interp.syms.try_borrow() else {
+            return Err(crate::error::Error::runtime(
+                "interpreter symbol table busy",
+                crate::error::ErrorCode::Generic,
+            ));
+        };
+        let qualified = super::namespace::qualify(syms.get(interp.current_namespace), raw_name);
+        drop(syms);
+        qualified
+    };
     // tclsh allows re-creating a live coroutine of the same name: the
     // new one replaces the old (its resume command is overwritten too).
     interp.coro.coroutines.insert(
@@ -721,13 +728,21 @@ pub fn cmd_coro_resume(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn resolve_record(interp: &Interp, word: &str) -> Option<String> {
+    let cur_ns = interp
+        .syms
+        .try_borrow()
+        .ok()
+        .map(|syms| syms.get(interp.current_namespace).to_string());
     let candidates = std::iter::once(word.to_string())
         .chain(std::iter::once(format!(
             "::{}",
             word.trim_start_matches("::")
         )))
         .chain((!word.contains("::")).then(|| {
-            super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), word)
+            cur_ns
+                .as_deref()
+                .map(|ns| super::namespace::qualify(ns, word))
+                .unwrap_or_else(|| word.to_string())
         }));
     candidates
         .into_iter()

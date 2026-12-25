@@ -732,8 +732,15 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
     // Resolve unqualified alias names inside the caller's current namespace
     // (e.g. `::tcltest::cleanupTests` calling `ReportToParent` which was
     // aliased as `::tcltest::ReportToParent` in `package.test`).
-    let qualified =
-        super::namespace::qualify(child.syms.borrow().get(child.current_namespace), name);
+    let qualified = {
+        let Ok(syms) = child.syms.try_borrow() else {
+            return Err(crate::error::Error::runtime(
+                "interpreter symbol table busy",
+                crate::error::ErrorCode::Generic,
+            ));
+        };
+        super::namespace::qualify(syms.get(child.current_namespace), name)
+    };
     let (resolved_name, alias) =
         if let Some(a) = lookup(&child.sub.cross_aliases, &qualified).cloned() {
             (qualified, a)
@@ -871,8 +878,11 @@ pub fn alias_target_head_is_proc(interp: &Interp, head: &str) -> bool {
     if head.is_empty() {
         return false;
     }
-    let qualified =
-        super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), head);
+    let Ok(syms) = interp.syms.try_borrow() else {
+        return false;
+    };
+    let qualified = super::namespace::qualify(syms.get(interp.current_namespace), head);
+    drop(syms);
     let dotted = format!("::{}", head);
     let keys = [head, dotted.as_str(), qualified.as_str()];
     keys.iter().any(|k| interp.cmd.proc_contains(*k))

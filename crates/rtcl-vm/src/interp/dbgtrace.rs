@@ -116,7 +116,9 @@ mod imp {
     #[cold]
     pub fn record(kind: &str, detail: &str) -> () {
         DBG.with(|d| {
-            let mut d = d.borrow_mut();
+            let Ok(mut d) = d.try_borrow_mut() else {
+                return;
+            };
             if !d.enabled {
                 return;
             }

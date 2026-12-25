@@ -851,7 +851,11 @@ impl Interp {
             // 回调在 trace 的**声明命名空间**求值（tclsh 保存其
             // framePtr/ns；路径/相对命令名随之解析）。
             let saved_ns = self.current_namespace;
-            self.current_namespace = self.syms.borrow_mut().intern(&ns_name);
+            let Ok(mut syms) = self.syms.try_borrow_mut() else {
+                continue;
+            };
+            self.current_namespace = syms.intern(&ns_name);
+            drop(syms);
             let _ = self.eval_isolated(&cmd);
             self.current_namespace = saved_ns;
         }

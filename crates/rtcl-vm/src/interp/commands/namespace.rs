@@ -218,8 +218,8 @@ pub fn resolve_var_link(
     if interp.cc.var_link_cache.len() >= VAR_LINK_CACHE_MAX {
         interp.cc.var_link_cache.clear();
     }
-    let qid = interp.syms.borrow_mut().intern(qualified.as_str());
-    let npid = interp.syms.borrow_mut().intern(ns_part.as_str());
+    let qid = interp.sym_intern(qualified.as_str());
+    let npid = interp.sym_intern(ns_part.as_str());
     const VAR_LINK_NS_MAX: usize = 256;
     let inner = interp.cc.var_link_cache.entry(ns.to_string()).or_default();
     if inner.len() >= VAR_LINK_NS_MAX {
@@ -254,9 +254,9 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // allocated three strings per declaration (profiled: ~25% of an
         // OO method-call bench).  The live checks below (parent exists,
         // variable-set insert, upvar link) stay per-call.
-        let ns_s = interp.syms.borrow().get(ns).to_string();
+        let ns_s = interp.sym_str(ns);
         let (qualified, ns_part) = resolve_var_link(interp, &ns_s, raw_name);
-        let ns_part_s = interp.syms.borrow().get(ns_part).to_string();
+        let ns_part_s = interp.sym_str(ns_part);
         let ns_part_is_root = ns_part == interp.ns_root;
         if !ns_part_is_root {
             interp.ensure_ns_materialized(&ns_part_s);
@@ -279,7 +279,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // `namespace eval n {variable v}; info exists n::v` → 0).
         let init_value = if i + 1 < args.len() {
             let val = args[i + 1].clone();
-            let q_owned = interp.syms.borrow().get(qualified).to_string();
+            let q_owned = interp.sym_str(qualified);
             let q_key = interp.follow_flat_key(q_owned);
             interp.global_insert(q_key, val.clone());
             if interp.debug.n_trace_hosts != 0 {
@@ -293,13 +293,10 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
 
         // Register the name in the OWNING namespace's variable table.
-        if let Some(info) = interp
-            .ns
-            .namespaces
-            .get_mut(interp.syms.borrow().get(ns_part))
-        {
-            info.variables
-                .insert(interp.syms.borrow().get(qualified).to_string());
+        let ns_key = interp.sym_str(ns_part);
+        let var_key = interp.sym_str(qualified);
+        if let Some(info) = interp.ns.namespaces.get_mut(ns_key.as_str()) {
+            info.variables.insert(var_key);
         }
 
         // If we're inside a proc, create an upvar link from the local
@@ -331,7 +328,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // slots on their compiled fast path.
             let vlink = crate::interp::UpvarLink::Global(qualified);
             interp.degrade_frame_link(frame_idx, &local_name, &vlink);
-            let local_sym = interp.syms.borrow_mut().intern(local_name.as_str());
+            let local_sym = interp.sym_intern(local_name.as_str());
             interp.frames[frame_idx].upvars.insert(local_sym, vlink);
             interp.shadow_prelink_var(frame_idx, &local_name);
             // C1：proc 级声明 = **创建 ns 变量本体**（oracle：NSPVAR 位
@@ -352,9 +349,8 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // hash-order replay lists it.
             // D1 步骤 1：读经 arena。
             let seeded = init_value.clone().or_else(|| {
-                interp
-                    .global_get(interp.syms.borrow().get(qualified))
-                    .cloned()
+                let key = interp.sym_str(qualified);
+                interp.global_get(key.as_str()).cloned()
             });
             if let Some(val) = seeded {
                 super::super::vars::frame_local_insert(
@@ -600,7 +596,7 @@ fn in_ns_body_scope(
     interp.ns.ns_frame_ids.push(ns_fid);
     interp.record_ns_frame_epoch(qualified, ns_fid);
     interp.ns.ns_call_text.push(call_text);
-    let ns_sym = interp.syms.borrow_mut().intern(qualified);
+    let ns_sym = interp.sym_intern(qualified);
     let prev = interp.replace_current_namespace(ns_sym);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (ns_fid, None, None));
     // 顶层 slot 单元（C2'）：ns 体运行期间悬挂 ts——ns 体变量的解析规则
@@ -1381,7 +1377,7 @@ fn ns_which(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 || (key.rfind("::").is_none() && declared_in("::"))
                 || interp.frames.last().is_some_and(|f| {
                     f.upvars.values().any(|link| {
-                        matches!(link, crate::interp::UpvarLink::Global(t) if interp.syms.borrow().get(*t) == key.as_str())
+                        matches!(link, crate::interp::UpvarLink::Global(t) if interp.sym_eq(*t, key.as_str()))
                     })
                 });
             if interp.var_arena.root().contains(&key)
@@ -1449,7 +1445,7 @@ fn ns_export(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         given.push(pat.to_string());
     }
 
-    let ns_owned = interp.syms.borrow().get(ns).to_string();
+    let ns_owned = interp.sym_str(ns);
     interp.ensure_ns_path(&ns_owned);
     let info = interp.ns.namespaces.get_mut(&ns_owned).unwrap();
     if clear {
@@ -1488,11 +1484,12 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Bare `namespace import` lists this namespace's imported commands
     // (namespace-old-9.5); with `-force` but no patterns it is a no-op
     // returning the empty string (tclsh).
+    let cur_name = interp.sym_str(cur);
     if i >= args.len() {
         if force {
             return Ok(Value::empty());
         }
-        let prefix = ns_child_prefix(interp.syms.borrow().get(cur));
+        let prefix = ns_child_prefix(&cur_name);
         let mut names: Vec<String> = interp
             .cmd
             .alias_keys()
@@ -1513,7 +1510,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.dispatch_values(&call)?;
         }
         check!(p.is_empty() => coded(interp, ec::TCL_IMPORT_EMPTY, iv("empty import pattern")));
-        let (_, src, tail) = split_qualified_pattern(interp.syms.borrow().get(cur), p);
+        let (_, src, tail) = split_qualified_pattern(&cur_name, p);
         // 无限定 pattern（oracle 钉形 2026-12-05，A2 实测三）：`namespace
         // import p` = "no namespace specified in import pattern "p""——
         // Tcl 要求 import pattern 带命名空间限定，先于一切 src 解析
@@ -1527,7 +1524,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // (imports nothing, silently) even though it resolves to `::e1`.
 
         check!(!interp.ns_exists(&src) => coded(interp, &ec::lookup_namespace(p), nf(format!("unknown namespace in import pattern \"{p}\""))));
-        if src == interp.syms.borrow().get(cur) {
+        if src == cur_name {
             let simple = split_colon_run(&src).1.to_string();
             code_ret!(interp, ec::TCL_IMPORT_SELF => iv(format!("import pattern \"{p}\" tries to import from namespace \"{simple}\" into itself")));
         }
@@ -1583,9 +1580,9 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut binds: Vec<(String, String)> = Vec::new();
         let mut removes: Vec<String> = Vec::new();
         let mut conflict: Option<String> = None;
-        let at_global = interp.syms.borrow().get(cur) == "::";
+        let at_global = cur_name == "::";
         for (short_name, full_name) in &matching {
-            let target = qualify(interp.syms.borrow().get(cur), short_name);
+            let target = qualify(&cur_name, short_name);
             // Importing a command whose alias chain already reaches the
             // target name would close a loop (tclsh TCL IMPORT LOOP).
             let target_norm = target.trim_start_matches("::");
@@ -1667,13 +1664,14 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// namespace whose origin matches each pattern.
 fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let cur = interp.current_namespace.clone();
+    let cur_name = interp.sym_str(cur);
     for pat in &args[2..] {
         let p = pat.as_str();
         // A simple pattern (no namespace separators) selects imported
         // commands by their *local* name in this namespace (tclsh
         // Tcl_ForgetImport); a qualified pattern selects by origin.
         let doomed: Vec<String> = if !p.contains("::") {
-            let prefix = ns_child_prefix(interp.syms.borrow().get(cur));
+            let prefix = ns_child_prefix(&cur_name);
             interp
                 .cmd
                 .alias_iter()
@@ -1686,7 +1684,7 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .map(|(alias, _)| alias.clone())
                 .collect()
         } else {
-            let (_, src, tail) = split_qualified_pattern(interp.syms.borrow().get(cur), p);
+            let (_, src, tail) = split_qualified_pattern(&cur_name, p);
             check!(!interp.ns_exists(&src) => nf(format!("unknown namespace in namespace forget pattern \"{p}\"")));
             let src_prefix = ns_child_prefix(&src);
             interp
@@ -1694,10 +1692,10 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .alias_iter()
                 .filter(|(alias, origin)| {
                     let alias_ns = split_colon_run(alias).0;
-                    let in_cur = if interp.syms.borrow().get(cur) == "::" {
+                    let in_cur = if cur_name == "::" {
                         alias_ns.is_empty()
                     } else {
-                        alias_ns == interp.syms.borrow().get(cur)
+                        alias_ns == cur_name
                     };
                     let matched = |k: &str| {
                         k.strip_prefix(&src_prefix)
@@ -1789,16 +1787,15 @@ fn ns_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Err(coded(interp, e.code, tcl_err(e.message)));
         }
         let script = args[2].as_str().to_string();
-        interp
-            .ns
-            .ns_unknown
-            .insert(interp.syms.borrow().get(cur).to_string(), script);
+        let cur_name = interp.sym_str(cur);
+        interp.ns.ns_unknown.insert(cur_name, script);
         return Ok(args[2].clone());
     }
-    if let Some(h) = interp.ns.ns_unknown.get(interp.syms.borrow().get(cur)) {
+    let cur_name = interp.sym_str(cur);
+    if let Some(h) = interp.ns.ns_unknown.get(cur_name.as_str()) {
         return Ok(Value::from_str(h));
     }
-    if interp.syms.borrow().get(cur) == "::" {
+    if cur_name == "::" {
         return Ok(Value::from_str("::unknown"));
     }
     Ok(Value::empty())
@@ -1818,8 +1815,8 @@ fn ns_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         crate::interp::commands::proc::check_link_local_name(interp, my)?;
         let target = var_key(&qualify(&nsq, other));
         if let Some(frame_idx) = interp.var_frame_idx() {
-            let my_sym = interp.syms.borrow_mut().intern(my);
-            let target_sym = interp.syms.borrow_mut().intern(&target);
+            let my_sym = interp.sym_intern(my);
+            let target_sym = interp.sym_intern(&target);
             let vlink = crate::interp::UpvarLink::Global(target_sym);
             // 帧局部槽让位（`variable` 命令同律 degrade_frame_link）：
             // 链接与槽单元不复用——别名名留在槽模型时，槽读旁路 upvar
@@ -1838,7 +1835,7 @@ fn ns_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let cur_ns = current_ns(interp);
             let my_key = interp.canonical_global_in(&cur_ns, my);
             interp.note_global_key(&target);
-            let target_sym = interp.syms.borrow_mut().intern(&target);
+            let target_sym = interp.sym_intern(&target);
             interp.var_arena.root_mut().set_link(&my_key, target_sym);
             interp.top_flush();
             interp.top_slots = None;
@@ -2017,7 +2014,7 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
         ));
     }
     let ns = interp.current_namespace.clone();
-    let cur = interp.syms.borrow().get(ns).to_string();
+    let cur = interp.sym_str(ns);
     let mut name = if cur == "::" {
         cur.clone()
     } else {
@@ -3219,7 +3216,7 @@ fn fire_decl_write(interp: &mut Interp, raw_name: &str) -> Result<bool> {
 
 /// Mark a freshly declared `variable` as an undefined namespace slot.
 fn note_phantom(interp: &mut Interp, qualified: perf_guard::SymId) {
-    let q_str = interp.syms.borrow().get(qualified).to_string();
+    let q_str = interp.sym_str(qualified);
     let q_key = interp.follow_flat_key(q_str);
     interp.global_note_phantom(&q_key);
 }

@@ -301,11 +301,12 @@ Frame body:
 | `c917ef53` | OO 对象命名空间默认 `namespace path`（实例 `::oo::Helpers`、类 `::oo::Helpers ::oo`，用户设置优先）；`self`/`next`/`nextto`/`classvariable` 改经命名空间路径解析，删除虚拟表 helper 条目与 `ext.virtual.fallback`/`ext.namespace.helper_command_name` 兜底及死 helper；新增路径/方法清空回归测试；rtcl-oo 31/0、judge 97/0、sweep 0、probes 无新增 |
 | `151ad663` | 删除已无模块使用的 `ext.virtual.fallback` 核心钩子（`fallback_command` 及 eval 分支）；rtcl-vm 999/0、rtcl-oo 31/0、judge 97/0、sweep 0、crash-gate 无新增；`quick-gates 151ad663` 除既有基线项外全部 rc=0 |
 | `0c5fc2df` | `info commands` 的命名空间 path 合并仅用于非限定模式（`info commands ns::*` 不再混入 path 目标命令）；`info cmdtype` 为虚拟 `myclass` 补 `privateClass` 回退；扩展 OO 路径回归测试；rtcl-vm 999/0、rtcl-oo 31/0、judge 97/0、sweep 0 |
+| `b73cbb55` | `namespace children ::oo` 的 OO 覆盖面合并虚拟对象命名空间（来自对象表，不再只依赖已物化 `ns_order`）；新增回归测试；修复 probes `oo22`/`oofix2` 分歧（NEW DIFF 4→2：仅剩 `ensstep_std_faces`/`oo22c`）；rtcl-oo 32/0、judge 97/0、sweep 0 |
 
 ### 6.3 当前测试/审计基线
 
 - `cargo test --release -p rtcl-vm --lib -j 2`：**999 passed / 0 failed**（含 frame_stack 12、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1）；
-- `cargo test --release -p rtcl-oo --lib -j 2`：**31 passed / 0 failed**；
+- `cargo test --release -p rtcl-oo --lib -j 2`：**32 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **14**（尚未清零）；
 - `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；
 - `bash judge/sweep.sh`：**total-diffs: 0**；

@@ -1518,6 +1518,9 @@ fn exec_bytecode_with(
         rtcl_parser::SrcSpan { start: 0, end: 0 },
     );
     let saved_line = std::mem::replace(&mut interp.cur_cmd_line, 0);
+    let saved_line_abs = std::mem::replace(&mut interp.cur_cmd_line_abs, 0);
+    let saved_base_pos = std::mem::replace(&mut interp.cur_cmd_base_pos, 0);
+    let saved_base_line = std::mem::replace(&mut interp.cur_cmd_base_line, 0);
     let saved_srcs = std::mem::replace(
         &mut interp.cur_cmd_word_srcs,
         super::util::WordSrcs::empty(),
@@ -1652,6 +1655,9 @@ fn exec_bytecode_with(
     interp.cur_cl_locs = saved_cl_locs;
     interp.cur_cmd_text = saved_text;
     interp.cur_cmd_line = saved_line;
+    interp.cur_cmd_line_abs = saved_line_abs;
+    interp.cur_cmd_base_pos = saved_base_pos;
+    interp.cur_cmd_base_line = saved_base_line;
     interp.cur_cmd_word_srcs = saved_srcs;
     interp.line_offset = entry_offset;
     interp.lexical_body = saved_lexical;

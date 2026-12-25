@@ -1342,6 +1342,16 @@ mod tests {
     }
 
     #[test]
+    fn extension_info_hook_preserves_caller_site_provenance() {
+        let mut interp = Interp::new();
+        crate::register(&mut interp);
+        let line = interp
+            .eval("oo::class create K\nproc p {} {\n\tset f [info frame 0]\n\treturn [dict get $f line]\n}\np")
+            .unwrap();
+        assert_eq!(line.as_str(), "2");
+    }
+
+    #[test]
     fn renaming_my_hides_my_command() {
         let mut interp = Interp::new();
         crate::register_and_load(&mut interp).unwrap();

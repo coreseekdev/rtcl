@@ -18,7 +18,7 @@
 | `var_arena` | `vararena::VarArena` | VarArena | D1 全局变量表权威存储 |
 | `cmd` | `cmd_table::CommandTable` | CommandTable | B1 统一命令表 |
 | `error_state` | `ErrorState` | ErrorState | 错误协议单源状态 |
-| `oo` | `commands::oo::OoState` | OoState | TclOO 对象系统状态 |
+| `oo` | 模块根页 `OoPages`（`Interp.pages` typed Data 页） | TclOO | `OoState` 已删除；6 个页句柄存于模块根页 |
 | `channels` | `ChannelTable` | ChannelTable | `pub` 通道表（公开 API，不迁） |
 | `zipfs` | `ZipFs` | ZipFs | `pub` ZipFS 挂载表 |
 | `clock_cfg` | `ClockConfig` | ClockConfig | `#[cfg(feature = "clock")]` |
@@ -26,7 +26,7 @@
 ### 1.2 核心热路径直挂字段（每命令/每变量执行路径，保持 0 间接）——11 字段，保持直挂
 | 字段 | 类型 | 语义域 | 备注 |
 |---|---|---|---|
-| `syms` | `RefCell<StringArena>` | 符号池 | 385 处访问，基础基础设施 |
+| `syms` | `SymStore` | 符号池 | 封装 `Rc<RefCell<StringPages>>`，外部无 guard |
 | `frames` | `Vec<Box<CallFrame>>` | 调用栈 | 271 处访问，热路径 |
 | `frame_pool` | `Vec<Box<CallFrame>>` | 调用栈池 | 与 `frames` 强耦合 |
 | `vm_pool` | `vm_exec::VmPool` | VM 执行器池 | `exec_bytecode` 进出借还 |
@@ -92,4 +92,6 @@
 
 - `Interp.syms` 类型由 `Rc<RefCell<StringPages>>` 改为 `SymStore` 封装，外部只经 `lookup`/`intern`/`get_owned`/`eq`/`starts_with`/`with_pages` 访问；`RuntimeShared.syms` 同步为 `SymStore`。
 - `CompileCache` 新增 `const_pool_pages: HashMap<CodeAddr, ConstPoolEntry>`；`Interp.pages` 统一页表提供 `PageId` 代际句柄、`Page.entries` 多入口与 `recycle_released` 槽位复用。
-- `Interp.frames`/`VmState`/协程帧仍待迁入 `frame_stack` 页模型；`CallFrame` 槽与元数据暂保留在 `Vec<Box<CallFrame>>`。
+- `Interp.frames`/`VmState`/协程帧仍待迁入 `frame_stack` 页模型；`CallFrame` 槽与元数据暂保留在 `Vec<Box<CallFrame>>`；`frame_stack` 已增 `push_call`/`param_window`/`return_frame`/`caller`/`frame_at` 原语与单测。
+- `oo.internal` 已登记为内部虚拟命令（`register_internal_virtual_command`）：错误归因透明、不缓存；`oo.my`/`oo.myclass` 仍为虚拟命令回调。
+- `CmdSites`/`shadow_fold_cache` 已迁 typed Data 页（`PageId` 句柄），`Interp.pages` 统一页表；剩余 borrow 站点 14 个（均在受控封装内部）。

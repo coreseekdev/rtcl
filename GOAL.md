@@ -303,7 +303,8 @@ Frame body:
 - `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；
 - `bash judge/sweep.sh`：**total-diffs: 0**；
 - `bash judge/crash-gate.sh`：**121 pass / 13 fail**（基线 `13d40751`：119 pass / 15 fail；失败项均与基线相同，`d15_tailcall_words` 已修复，无新增失败）；
-- 完整 acceptance/quick-gates/bench 尚未在本分支重跑；合并前必须补跑。
+- `node judge/crash-wasm.mjs`（默认 wasm-perf 构建）：**52/52 PASS**；`cargo test --workspace --no-fail-fast -j 1`：**全绿**；
+- 完整 acceptance 尚未在本分支重跑；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 
 ### 6.4 已知当前实现缺口/技术债

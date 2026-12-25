@@ -152,8 +152,12 @@ thread_local! {
 /// 任何 after 序，fire_at=0 主序下通道事件自序入批）。
 const CHAN_ID_BASE: u64 = 1u64 << 62;
 
+fn try_with_loop<R>(f: impl FnOnce(&mut ThreadEventLoop) -> R) -> Option<R> {
+    EVENT_LOOP.try_with(|el| f(&mut el.borrow_mut())).ok()
+}
+
 fn with_loop<R>(f: impl FnOnce(&mut ThreadEventLoop) -> R) -> R {
-    EVENT_LOOP.with(|el| f(&mut el.borrow_mut()))
+    try_with_loop(f).expect("event loop thread-local unavailable")
 }
 
 // ── InterpId 分配（Interp::new 调用；登记表 = interp 树本身）───────
@@ -399,8 +403,7 @@ pub fn purge_owner(owner_id: u64) {
     // An Interp may live in a thread-local and be dropped during thread exit,
     // after EVENT_LOOP's own TLS slot is already destroyed; try_with keeps the
     // destructor panic-free (there are no live events to purge then).
-    let _ = EVENT_LOOP.try_with(|el| {
-        let mut el = el.borrow_mut();
+    let _ = try_with_loop(|el| {
         el.queue.retain(|ev| ev.owner.id != owner_id);
         if let Some(b) = el.batch.as_mut() {
             b.retain(|ev| ev.owner.id != owner_id);

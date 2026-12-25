@@ -67,6 +67,21 @@ pub fn frame_local_unmark_array(f: &mut CallFrame, key: &str) {
     f.vt.unmark_array(key)
 }
 
+fn push_usize(s: &mut String, mut v: usize) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    if v == 0 {
+        s.push('0');
+        return;
+    }
+    while v > 0 {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    s.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+}
+
 impl Interp {
     #[inline]
     fn at_global_ns(&self) -> bool {
@@ -212,7 +227,37 @@ impl Interp {
         self.array_elements(name, false)
     }
     pub fn trace_stamp_of(&self, name: &str) -> String {
-        stamp_key(&self.resolve_loc_read(name), &self.syms)
+        let loc = self.resolve_loc_read(name);
+        self.loc_stamp_key(&loc)
+    }
+
+    fn loc_stamp_key(&self, loc: &VarLoc) -> String {
+        match loc {
+            VarLoc::Global(n) => {
+                let mut s = String::with_capacity(2 + n.len());
+                s.push_str("G:");
+                s.push_str(n);
+                s
+            }
+            VarLoc::Frame(i, n) => {
+                let name = self.sym_str(*n);
+                let mut s = String::with_capacity(16 + name.len());
+                s.push('F');
+                push_usize(&mut s, *i);
+                s.push(':');
+                s.push_str(&name);
+                s
+            }
+            VarLoc::FrameOwned(i, n) => {
+                let mut s = String::with_capacity(16 + n.len());
+                s.push('F');
+                push_usize(&mut s, *i);
+                s.push(':');
+                s.push_str(n);
+                s
+            }
+            VarLoc::Missing => String::new(),
+        }
     }
     fn trace_set_of(&self, base: &str) -> Option<&super::vararena::TraceSet> {
         self.trace_set_of_loc(&self.resolve_loc_read(base))
@@ -822,52 +867,6 @@ impl Interp {
 }
 
 /// Canonical identity key for a variable location (scope-aware).
-fn stamp_key(loc: &VarLoc, syms: &std::cell::RefCell<super::StringPages>) -> String {
-    fn push_usize(s: &mut String, mut v: usize) {
-        if v == 0 {
-            s.push('0');
-            return;
-        }
-        let mut buf = [0u8; 20];
-        let mut i = buf.len();
-        while v > 0 {
-            i -= 1;
-            buf[i] = b'0' + (v % 10) as u8;
-            v /= 10;
-        }
-        s.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
-    }
-    match loc {
-        VarLoc::Global(n) => {
-            let mut s = String::with_capacity(2 + n.len());
-            s.push_str("G:");
-            s.push_str(n);
-            s
-        }
-        // String content, NOT SymId index — the trace registration stamp
-        // (call.rs traced vec) uses the name string, so the check must
-        // use the same format or traces never fire.
-        VarLoc::Frame(i, n) => {
-            let arena = syms.borrow();
-            let name = arena.get(*n);
-            let mut s = String::with_capacity(16 + name.len());
-            s.push('F');
-            push_usize(&mut s, *i);
-            s.push(':');
-            s.push_str(name);
-            s
-        }
-        VarLoc::FrameOwned(i, n) => {
-            let mut s = String::with_capacity(16 + n.len());
-            s.push('F');
-            push_usize(&mut s, *i);
-            s.push(':');
-            s.push_str(n);
-            s
-        }
-        VarLoc::Missing => String::new(),
-    }
-}
 
 impl Interp {
     // ── internal helpers ────────────────────────────────────────
@@ -1812,7 +1811,7 @@ impl Interp {
         let base = self.loc_name(loc);
         // A deleted array's default dies with it (probe: unset then recreate).
         if !self.array_defaults.is_empty() {
-            self.array_defaults.remove(&stamp_key(loc, &self.syms));
+            self.array_defaults.remove(&self.loc_stamp_key(loc));
         }
         match loc {
             VarLoc::Missing => return,
@@ -3559,7 +3558,7 @@ impl Interp {
                 loc = VarLoc::Global(self.sym_str(g));
             }
         }
-        let stamp = stamp_key(&loc, &self.syms);
+        let stamp = self.loc_stamp_key(&loc);
         // phantom：新式 `trace add` 的 keep-alive 注记（缺席才记）；宿主
         // 确保**无条件补齐**——`variable` 预链声明与 phantom 注记都不保证
         // arena 物化（tcltest.tcl 的 `variable $v; trace add variable $v`
@@ -3575,7 +3574,7 @@ impl Interp {
         op: &str,
         name1: Option<&str>,
     ) -> Result<bool> {
-        let stamp = stamp_key(&self.resolve_loc_read(base), &self.syms);
+        let stamp = self.loc_stamp_key(&self.resolve_loc_read(base));
         let (whole, elems) = self.firing_pairs(self.trace_set_of(base), elem, op);
         // X7（元素别名换道面）：trace_name1 在席 = 调用词覆盖
         // （`upvar foo(c) x1` 的 fire name1 = x1——oracle upvar-5.4/5.5
@@ -3625,7 +3624,7 @@ impl Interp {
         whole: Vec<String>,
         elems: Vec<String>,
     ) {
-        let stamp = stamp_key(loc, &self.syms);
+        let stamp = self.loc_stamp_key(loc);
         // tclsh 的编译单元把字面 `x(1)` 拆成 base/elem 传给 trace
         // （name1=裸名）；只有最外层直接 eval（脚本顶层）才保留写下的
         // 全名。eval_depth 就是这条分界。
@@ -3956,22 +3955,22 @@ impl Interp {
         let norm_prefix = var_prefix.trim_start_matches(':');
         // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         let mut to_seed: Vec<(usize, String, String)> = Vec::new();
+        let syms = self.syms.borrow();
         for (fi, f) in self.frames.iter().enumerate() {
             for (name, link) in f.upvars.iter() {
                 if let UpvarLink::Global(g) = link {
-                    if self
-                        .syms
-                        .borrow()
+                    if syms
                         .get(*g)
                         .trim_start_matches(':')
                         .starts_with(norm_prefix)
-                        && !frame_local_contains(f, self.syms.borrow().get(*name))
+                        && !frame_local_contains(f, syms.get(*name))
                     {
-                        to_seed.push((fi, self.sym_str(*name), self.sym_str(*g)));
+                        to_seed.push((fi, syms.get(*name).to_string(), syms.get(*g).to_string()));
                     }
                 }
             }
         }
+        drop(syms);
         for (fi, name, target) in to_seed {
             // The same lookup a read through the link performs — the
             // seeded copy is exactly what the later fallback returns.
@@ -4614,16 +4613,16 @@ impl Interp {
             return None;
         }
         self.array_defaults
-            .get(&stamp_key(&self.resolve_loc_read(base), &self.syms))
+            .get(&self.loc_stamp_key(&self.resolve_loc_read(base)))
     }
     pub fn set_array_default(&mut self, base: &str, value: Value) {
         self.array_defaults
-            .insert(stamp_key(&self.resolve_loc(base), &self.syms), value);
+            .insert(self.loc_stamp_key(&self.resolve_loc(base)), value);
     }
     pub fn unset_array_default(&mut self, base: &str) {
         if !self.array_defaults.is_empty() {
             self.array_defaults
-                .remove(&stamp_key(&self.resolve_loc(base), &self.syms));
+                .remove(&self.loc_stamp_key(&self.resolve_loc(base)));
         }
     }
     /// A user link (`variable`/`global`/`upvar`) of `name` takes the
@@ -5196,7 +5195,7 @@ impl Interp {
         base: &str,
     ) -> (String, Option<Box<super::vararena::TraceSet>>) {
         let loc = self.resolve_loc_read(base);
-        let stamp = stamp_key(&loc, &self.syms);
+        let stamp = self.loc_stamp_key(&loc);
         let taken = self.loc_var_mut(&loc).and_then(|v| v.traces.take());
         if taken.is_some() {
             debug_assert!(self.debug.n_trace_hosts > 0, "trace 宿主计数下溢");
@@ -5346,7 +5345,7 @@ impl Interp {
         op: &str,
         name1: &str,
     ) -> Result<bool> {
-        let stamp = stamp_key(host_loc, &self.syms);
+        let stamp = self.loc_stamp_key(host_loc);
         let (whole, elems) = self.firing_pairs(self.trace_set_of_loc(host_loc), Some(elem), op);
         let base = self.loc_name(host_loc);
         self.fire_scripts(

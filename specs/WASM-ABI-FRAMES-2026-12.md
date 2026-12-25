@@ -93,9 +93,11 @@
 `CallFrame`/`VmState`/协程/OO active 收敛的共同帧骨架（当前尚无调用方，
 仅基础设施与单测）：
 
-- `FrameDesc { params, locals, max_stack, flags }`：`params <= locals`，
-  帧字区 = `locals + max_stack`；参数槽位于局部槽前部，操作数区从
-  `fp + locals` 起，初始 `sp = fp + locals`。
+- `FrameDesc { params, locals, max_stack, flags, handler_pc, debug_id }`：
+  `params <= locals`，帧字区 = `locals + max_stack`；参数槽位于局部槽
+  前部，操作数区从 `fp + locals` 起，初始 `sp = fp + locals`；
+  `handler_pc = u32::MAX` 表示无异常处理器，`debug_id` 指向调试表条目
+  （`with_handler`/`with_debug` 构造）。
 - `FrameHeader { fp, sp, caller_fp, pc: CodeAddr, ns, flags }`：
   `caller_fp = u32::MAX` 表示根帧；`fp` 为本帧字区首地址（相对栈页），
   `sp` 为操作数栈顶下一空位；`pc` 使用统一代码页地址 `CodeAddr`。
@@ -104,7 +106,9 @@
   （参数窗访问）、`return_frame`（弹帧并把返回值推入调用者操作数窗，
   容量先检后弹保证溢出原子性）、`caller`/`frame_at`/`desc_at`（帧链查询）、
   `locals_at`/`local_at`/`local_at_mut`/`operands_at`（按帧深度读取/改写
-  局部槽与操作数窗，越界返回 None）、
+  局部槽与操作数窗，越界返回 None）、`FrameRegisters { result, error }`
+  逐帧结果/错误寄存器（`result`/`set_result`/`take_result`/`error`/
+  `set_error`/`take_error`，随压/弹帧与快照恢复，尾调用重置）、
   `tailcall_frame`（复用当前帧槽，保留 `fp/caller_fp`，重置帧体）、
   `unwind_to`（异常展开至指定深度并回收字区）、局部槽与操作数越界检查
   （`FrameStackError::{InvalidDesc, Overflow, Underflow, Empty, Bounds}`）、

@@ -3,12 +3,16 @@ use crate::value::Value;
 
 pub const INVALID_FRAME: u32 = u32::MAX;
 
+pub const NO_HANDLER: u32 = u32::MAX;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameDesc {
     pub params: u16,
     pub locals: u16,
     pub max_stack: u16,
     pub flags: u16,
+    pub handler_pc: u32,
+    pub debug_id: u32,
 }
 
 impl FrameDesc {
@@ -19,7 +23,21 @@ impl FrameDesc {
             locals,
             max_stack,
             flags: 0,
+            handler_pc: NO_HANDLER,
+            debug_id: 0,
         }
+    }
+
+    #[inline]
+    pub const fn with_handler(mut self, handler_pc: u32) -> Self {
+        self.handler_pc = handler_pc;
+        self
+    }
+
+    #[inline]
+    pub const fn with_debug(mut self, debug_id: u32) -> Self {
+        self.debug_id = debug_id;
+        self
     }
 
     #[inline]
@@ -52,11 +70,24 @@ pub enum FrameStackError {
     Bounds,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FrameRegisters {
+    pub result: Option<Value>,
+    pub error: Option<FrameError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameError {
+    pub code: i32,
+    pub message: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct FrameStack {
     words: Vec<Value>,
     frames: Vec<FrameHeader>,
     descs: Vec<FrameDesc>,
+    regs: Vec<FrameRegisters>,
     max_words: usize,
 }
 
@@ -80,6 +111,7 @@ impl FrameStack {
             words: Vec::new(),
             frames: Vec::new(),
             descs: Vec::new(),
+            regs: Vec::new(),
             max_words,
         }
     }
@@ -158,6 +190,7 @@ impl FrameStack {
         self.words.resize(end, Value::unset());
         self.frames.push(header);
         self.descs.push(desc);
+        self.regs.push(FrameRegisters::default());
         Ok(header)
     }
 
@@ -183,6 +216,7 @@ impl FrameStack {
     pub fn pop_frame(&mut self) -> Result<FrameHeader, FrameStackError> {
         let header = self.frames.pop().ok_or(FrameStackError::Empty)?;
         self.descs.pop();
+        self.regs.pop();
         self.words.truncate(header.fp as usize);
         Ok(header)
     }
@@ -238,6 +272,47 @@ impl FrameStack {
             return None;
         }
         self.words.get(base..end)
+    }
+
+    #[inline]
+    pub fn result(&self) -> Option<&Value> {
+        self.regs.last()?.result.as_ref()
+    }
+
+    #[inline]
+    pub fn set_result(&mut self, value: Value) -> Result<(), FrameStackError> {
+        let regs = self.regs.last_mut().ok_or(FrameStackError::Empty)?;
+        regs.result = Some(value);
+        Ok(())
+    }
+
+    #[inline]
+    pub fn take_result(&mut self) -> Option<Value> {
+        self.regs.last_mut()?.result.take()
+    }
+
+    #[inline]
+    pub fn error(&self) -> Option<&FrameError> {
+        self.regs.last()?.error.as_ref()
+    }
+
+    #[inline]
+    pub fn set_error(
+        &mut self,
+        code: i32,
+        message: impl Into<String>,
+    ) -> Result<(), FrameStackError> {
+        let regs = self.regs.last_mut().ok_or(FrameStackError::Empty)?;
+        regs.error = Some(FrameError {
+            code,
+            message: message.into(),
+        });
+        Ok(())
+    }
+
+    #[inline]
+    pub fn take_error(&mut self) -> Option<FrameError> {
+        self.regs.last_mut()?.error.take()
     }
 
     pub fn param_window(&self) -> Option<&[Value]> {
@@ -391,6 +466,9 @@ impl FrameStack {
         if let Some(top) = self.descs.last_mut() {
             *top = desc;
         }
+        if let Some(regs) = self.regs.last_mut() {
+            *regs = FrameRegisters::default();
+        }
         Ok(header)
     }
 
@@ -420,6 +498,8 @@ impl FrameStack {
         self.frames.extend_from_slice(&snapshot.frames);
         self.descs.clear();
         self.descs.extend_from_slice(&snapshot.descs);
+        self.regs.clear();
+        self.regs.extend_from_slice(&snapshot.regs);
         Ok(())
     }
 }
@@ -658,6 +738,33 @@ mod tests {
         assert_eq!(stack.local_at(0, 1).unwrap().as_str(), "filled");
         assert!(stack.local_at_mut(1, 1).is_none());
         assert!(stack.desc_at(2).is_none());
+    }
+
+    #[test]
+    fn frame_registers_and_desc_metadata_follow_frame_lifetime() {
+        let mut stack = FrameStack::new();
+        let desc = FrameDesc::new(1, 2, 1).with_handler(7).with_debug(3);
+        stack
+            .push_call(desc, CodeAddr::new(1, 0), 0, 0, &[Value::from_int(1)])
+            .unwrap();
+        assert_eq!(stack.desc_at(0).unwrap().handler_pc, 7);
+        assert_eq!(stack.desc_at(0).unwrap().debug_id, 3);
+        assert!(stack.result().is_none());
+        stack.set_result(Value::from_int(9)).unwrap();
+        assert_eq!(stack.result().and_then(Value::as_int), Some(9));
+        stack.set_error(1, "boom").unwrap();
+        assert_eq!(stack.error().unwrap().message, "boom");
+        let snap = stack.snapshot();
+        stack.pop_frame().unwrap();
+        stack.restore(&snap).unwrap();
+        assert_eq!(stack.take_result().and_then(|v| v.as_int()), Some(9));
+        assert_eq!(stack.take_error().unwrap().code, 1);
+        assert!(stack.take_result().is_none());
+        stack
+            .push_frame(FrameDesc::new(0, 1, 0), CodeAddr::new(2, 0), 0, 0)
+            .unwrap();
+        assert!(stack.result().is_none());
+        assert!(stack.error().is_none());
     }
 
     #[test]

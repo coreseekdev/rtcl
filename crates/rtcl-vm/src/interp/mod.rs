@@ -52,6 +52,7 @@ pub mod registry;
 pub mod return_opts;
 pub mod stdlib_aot;
 pub mod stdlib_data;
+pub mod string_pages;
 pub mod trace_invoke;
 pub mod usage;
 pub mod vars;
@@ -113,6 +114,7 @@ use crate::command::{CommandCategory, CommandFunc, CommandMeta};
 use crate::value::Value;
 pub use code_pages::{CodeAddr, CodeKind, CodePage, CodePages};
 use rtcl_parser::ByteCode;
+pub use string_pages::{ResourceKind, StringPage, StringPages};
 
 use crate::interp::varmap::{FxHashedMap as HashMap, FxHashedSet};
 use std::cell::Cell;

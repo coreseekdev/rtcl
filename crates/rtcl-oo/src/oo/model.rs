@@ -669,7 +669,7 @@ impl OoCaches {
 /// All OO state, hanging off [`Interp`].
 #[derive(Debug, Default)]
 pub(crate) struct OoState {
-    pub interner: perf_guard::StringArena,
+    pub interner: rtcl_vm::interp::StringPages,
     pub objects: FxMapK<u32, OoObject>,
     pub active: Vec<ActiveMethod>,
     pub caches: OoCaches,
@@ -677,7 +677,7 @@ pub(crate) struct OoState {
 
 impl OoState {
     pub(crate) fn new() -> Self {
-        let mut interner = perf_guard::StringArena::new();
+        let mut interner = rtcl_vm::interp::StringPages::new();
         let _ = interner.intern("::");
         let _ = interner.intern("");
         OoState {

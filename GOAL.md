@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `700a5a49`）
+## 6. 当前基线（2026-12-25，HEAD `b0fb76b6`）
 
 ### 6.1 分支与工作树状态
 
@@ -251,6 +251,7 @@ Frame body:
 | `f7e35107` | OO name interner 迁入 typed String 页（`OoState.interner_page`）；`oo_name_of/oo_lookup_name/oo_intern_name` 页访问 helper |
 | `44eec919` | OO caches 迁入 typed Data 页并移除 `RefCell<OoState>`/`borrow_state_mut`/`oo_mut!`；`OoState` 仅存 5 个页句柄，作为普通 module state 存放 |
 | `700a5a49` | `OoCaches.keys`/`has_oo_ns_key` 去 `Cell`，对象名解析链路改 `&mut Interp`；缓存页即权威存储 |
+| `b0fb76b6` | `OoState` 类型与 `oo!` 宏/`borrow_state` 删除；OO 5 页句柄改存 `OoPages` typed Data 根页，`RuntimeModuleState.module_root_pages` 增模块根页表（`set/module/remove_module_root_page`）；install 分配根页、uninstall retire 并移除；OO 测试断言改根页 |
 
 ### 6.3 当前测试/审计基线
 
@@ -258,13 +259,13 @@ Frame body:
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **240**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
-- `OoState` 已无 `RefCell` 包装/运行时共享可变字段，仅保留 5 个页句柄：`interner_page`、`objects_page`、`active_page`、`proc_memo_page`、`caches_page`；所有 OO 数据都在 `Interp.code_pages` typed 页中，`oo!`/`oo_mut!` 中 `oo_mut!` 已删除。
+- `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 5 页句柄存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 
 ### 6.4 已知当前实现缺口/技术债
 
 1. `PageTable` 已有统一页头/页类型/epoch/typed data 页，但 `code_pages` 字段名仍保留；页回收只做 retire 标记，尚无安全回收/复用；`CodeAddr` 的跨页 offset 仍只支持 0（Wasm 入口/多入口未接）。
 2. `const_pool`/`CmdSites`/`shadow_fold_cache`/compile caches 仍以 `Rc` 指针地址或 `Cell` 存储，尚未接入页表；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
-3. `OoState` 已仅剩 5 个页句柄且无 `RefCell`；余项为：页句柄仍存于 module state（尚未入模块页根表）、`OoState::alloc_obj_id/cur_obj_id` 等帮助方法仍经 `oo!` 读取句柄、`OoState` 类型尚未彻底删除；缓存键仍为 `MethodDefId`/HashMap 句柄。
+3. `OoState` 类型已删除，OO 句柄经模块根页；余项：缓存键仍为 `MethodDefId`/HashMap 句柄，模块根页清理仅对 OO 接入，OO 内部服务/虚拟命令仍依赖 Rust 回调。
 4. `StringPages` 仍内嵌独立 `PageTable`（OO interner 与 `Interp.syms` 各一组页，页面嵌套在 typed 页中），尚未共享同一 VM 顶层页表；`host_string`/Value 字符串/外部资源尚未资源页化。
 5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`MethodDefId` 仍为进程级 `AtomicU64` 过渡身份。
 6. `commands/namespace.rs`（29）、`vars.rs`（69）、`call.rs`（17）、`channel.rs`（17）、`host_string.rs`（17，多含测试）等 borrow 热点未降；`RuntimeShared` 仍有共享 `RefCell` 状态。

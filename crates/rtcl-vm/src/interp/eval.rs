@@ -91,7 +91,7 @@ impl Interp {
     }
 
     fn compile_eval_unit_cl(
-        interp: &Interp,
+        interp: &mut Interp,
         source: &Rc<str>,
         commands: &[Command],
         cl_locs: Option<Rc<[u32]>>,
@@ -300,10 +300,10 @@ impl Interp {
                 Some(code) => return unit_ctx.eval_impl_recompile(script, code),
                 None if unit_ctx.boot_snapshot_eligible() => {
                     super::boot_snapshot::unit_lookup(script, unit_ctx.tier1_epoch)
-                        .or_else(|| super::stdlib_aot::lookup(script, &unit_ctx))
+                        .or_else(|| super::stdlib_aot::lookup(script, &mut *unit_ctx))
                 }
                 None if unit_ctx.eval_depth != 1 || !unit_ctx.frames.is_empty() => {
-                    super::stdlib_aot::lookup_general(script, &unit_ctx)
+                    super::stdlib_aot::lookup_general(script, &mut *unit_ctx)
                 }
                 None => None,
             };
@@ -1983,7 +1983,7 @@ impl Interp {
     /// 遮蔽 bump 后整个 eval 字节码快路径被消费门永久拒绝（每单元落
     /// 树）；盖章后新单元与重编译产物即刻过门。
     fn compile_eval_unit(
-        interp: &Interp,
+        interp: &mut Interp,
         source: &Rc<str>,
         commands: &[Command],
     ) -> rtcl_parser::ByteCode {

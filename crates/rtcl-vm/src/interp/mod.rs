@@ -1827,7 +1827,7 @@ impl Interp {
         //    ——不读 tcl-stdlib 原始容器、不 hash 源码。覆盖库
         //    （RTCL_TCL_LIBRARY）或形状不符时回退读源码路径。
         const ZTCL_LIBRARY: &str = "//zipfs:/app/tcl_library";
-        let aot_boot = |name: &str, interp: &Interp| {
+        let aot_boot = |name: &str, interp: &mut Interp| {
             if deterministic_key {
                 crate::interp::stdlib_aot::lookup_boot_named(name, interp)
             } else {
@@ -3190,6 +3190,14 @@ impl Interp {
         self.cc.parse_cache.clear();
         self.cc.bytecode_cache.clear();
         self.clear_const_pools();
+        if let Some(page) = self.cc.shadow_fold_page {
+            if let Some(cache) = self
+                .pages
+                .typed_mut_by_id::<Vec<(u64, Option<String>, Vec<String>)>>(page)
+            {
+                cache.clear();
+            }
+        }
         self.cc.parse_cache_bytes = 0;
         self.cc.bytecode_cache_bytes = 0;
         self.cc.const_pool_bytes = 0;

@@ -5197,9 +5197,9 @@ impl Interp {
     /// 体恒以定义命名空间运行（call_proc 设 def_ns），定义时点的
     /// cur 语义即运行语义；编译后新出现的遮蔽由 epoch bump 退役。
     /// 定义点非热路径。
-    pub fn shadowed_tier1_folds(&self) -> Vec<String> {
-        let cur = Some(self.current_ns_name_str());
-        self.shadowed_tier1_folds_in(cur)
+    pub fn shadowed_tier1_folds(&mut self) -> Vec<String> {
+        let cur = self.current_ns_name_str().to_string();
+        self.shadowed_tier1_folds_in(Some(cur.as_str()))
     }
 
     /// [`Self::shadowed_tier1_folds`] 的保守口径（任意命名空间的叶名
@@ -5208,7 +5208,7 @@ impl Interp {
     /// （proc.rs ns_override 臂）——定义时点无法钉住运行语境，按
     /// any-ns 收窄折叠。保守正确（少折叠 = 多分派，语义不缺）。
     #[allow(dead_code)]
-    pub fn shadowed_tier1_folds_any_ns(&self) -> Vec<String> {
+    pub fn shadowed_tier1_folds_any_ns(&mut self) -> Vec<String> {
         self.shadowed_tier1_folds_in(None)
     }
 
@@ -5235,15 +5235,31 @@ impl Interp {
             && !super::boot_snapshot::jit_precompile_hook_registered()
     }
 
-    fn shadowed_tier1_folds_in(&self, cur: Option<&str>) -> Vec<String> {
+    fn shadow_fold_cache_page(&mut self) -> super::page_table::PageId {
+        if let Some(page) = self.cc.shadow_fold_page {
+            return page;
+        }
+        let page = self.pages.alloc_typed_page_id(
+            super::PageKind::Data,
+            Vec::<(u64, Option<String>, Vec<String>)>::new(),
+        );
+        self.cc.shadow_fold_page = Some(page);
+        page
+    }
+
+    fn shadowed_tier1_folds_in(&mut self, cur: Option<&str>) -> Vec<String> {
         const SHADOW_FOLD_CACHE_MAX: usize = 64;
         let epoch = self.tier1_epoch;
-        let cache = self.cc.shadow_fold_cache.take();
-        let hit = cache
-            .iter()
-            .find(|(e, k, _)| *e == epoch && k.as_deref() == cur)
-            .map(|(_, _, v)| v.clone());
-        self.cc.shadow_fold_cache.set(cache);
+        let page = self.shadow_fold_cache_page();
+        let hit = self
+            .pages
+            .typed_by_id::<Vec<(u64, Option<String>, Vec<String>)>>(page)
+            .and_then(|cache| {
+                cache
+                    .iter()
+                    .find(|(e, k, _)| *e == epoch && k.as_deref() == cur)
+                    .map(|(_, _, v)| v.clone())
+            });
         if let Some(vals) = hit {
             return vals;
         }
@@ -5319,12 +5335,16 @@ impl Interp {
                 out.push((*leaf).to_string());
             }
         }
-        let mut cache = self.cc.shadow_fold_cache.take();
-        if cache.len() >= SHADOW_FOLD_CACHE_MAX {
-            cache.remove(0);
+        let page = self.shadow_fold_cache_page();
+        if let Some(cache) = self
+            .pages
+            .typed_mut_by_id::<Vec<(u64, Option<String>, Vec<String>)>>(page)
+        {
+            if cache.len() >= SHADOW_FOLD_CACHE_MAX {
+                cache.remove(0);
+            }
+            cache.push((epoch, cur.map(|s| s.to_string()), out.clone()));
         }
-        cache.push((epoch, cur.map(|s| s.to_string()), out.clone()));
-        self.cc.shadow_fold_cache.set(cache);
         out
     }
 

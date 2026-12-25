@@ -107,16 +107,16 @@ fn decode_cached(
 }
 
 /// 运行时编译形状与 AOT 产物的假设一致？（boot 默认形状）
-fn shape_matches(interp: &Interp) -> bool {
+fn shape_matches(interp: &mut Interp) -> bool {
     shape_common(interp) && interp.eval_depth == 1
 }
 
 /// 启动前（eval 包装外）形状：eval_depth 尚未 +1。
-fn shape_matches_boot(interp: &Interp) -> bool {
+fn shape_matches_boot(interp: &mut Interp) -> bool {
     shape_common(interp) && interp.eval_depth <= 1
 }
 
-fn shape_common(interp: &Interp) -> bool {
+fn shape_common(interp: &mut Interp) -> bool {
     if interp.raw_strings
         || !interp.frames.is_empty()
         || interp.num_levels != 0
@@ -131,7 +131,7 @@ fn shape_common(interp: &Interp) -> bool {
 
 /// 预置窗口内按源文本查 AOT 单元；只在形状完全匹配时返回（epoch 由
 /// 调用方的 boot_snapshot_eligible + 校验覆盖）。
-pub(crate) fn lookup(script: &str, interp: &Interp) -> Option<Rc<ByteCode>> {
+pub(crate) fn lookup(script: &str, interp: &mut Interp) -> Option<Rc<ByteCode>> {
     let (idx, entry) = find_entry(script, 0)?;
     if !shape_matches(interp) {
         return None;
@@ -146,7 +146,7 @@ pub(crate) fn lookup(script: &str, interp: &Interp) -> Option<Rc<ByteCode>> {
 }
 
 /// 启动脚本按名直取（自含源码容器；免读 tcl-stdlib 原文/哈希扫描）。
-pub(crate) fn lookup_boot_named(name: &str, interp: &Interp) -> Option<Rc<ByteCode>> {
+pub(crate) fn lookup_boot_named(name: &str, interp: &mut Interp) -> Option<Rc<ByteCode>> {
     if !interp.boot_snapshot_eligible() || !shape_matches_boot(interp) {
         return None;
     }
@@ -169,7 +169,7 @@ pub(crate) fn lookup_boot_named(name: &str, interp: &Interp) -> Option<Rc<ByteCo
 
 /// General stdlib unit (compiled in the normal non-toplevel shape): used by
 /// `source`/`eval` of vendored stdlib files after boot.
-fn shape_matches_general(interp: &Interp) -> bool {
+fn shape_matches_general(interp: &mut Interp) -> bool {
     if interp.raw_strings
         || super::vm_exec::diagnostic_mode()
         || !interp.debug.exec_traces.is_empty()
@@ -182,7 +182,7 @@ fn shape_matches_general(interp: &Interp) -> bool {
     folds.len() == AOT_MATHOP_FOLDS.len() && folds.iter().zip(AOT_MATHOP_FOLDS).all(|(a, b)| a == b)
 }
 
-pub(crate) fn lookup_general(script: &str, interp: &Interp) -> Option<Rc<ByteCode>> {
+pub(crate) fn lookup_general(script: &str, interp: &mut Interp) -> Option<Rc<ByteCode>> {
     let (idx, entry) = find_entry(script, 1)?;
     if !shape_matches_general(interp) {
         return None;

@@ -278,12 +278,11 @@ pub struct CompileCache {
     /// of the text; loop conditions re-check every iteration.
     // perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning arbitrary script-text keys into a non-evicting arena is an anti-pattern")
     pub expr_check_cache: varmap::FxHashedMap<String, Result<(), String>>,
-    /// M3 shadow-fold probe memo: `(tier1_epoch, current namespace)` →
-    /// leaf names currently shadowed.  Every shadowing-table mutation
+    /// M3 shadow-fold probe memo page: `(tier1_epoch, current namespace)`
+    /// → leaf names currently shadowed.  Every shadowing-table mutation
     /// bumps `tier1_epoch` (single-source invalidation contract), so an
-    /// epoch-keyed entry is pure; bounded small FIFO.  Compiling a proc
-    /// used to rescan the whole command table on every definition.
-    pub shadow_fold_cache: std::cell::Cell<Vec<(u64, Option<String>, Vec<String>)>>,
+    /// epoch-keyed entry is pure; bounded small FIFO in a typed data page.
+    pub shadow_fold_page: Option<super::page_table::PageId>,
     /// Optional one-shot capture slot for the next top-level evaluated script
     /// unit (`Some(None)` armed → `Some(Some(code))` captured by
     /// `exec_unit_restore`).  Used by the REPL/CLI RTBS bytecode stream; cold
@@ -309,7 +308,7 @@ impl Default for CompileCache {
             const_pool: HashMap::default(),
             const_pool_pages: HashMap::default(),
             expr_check_cache: varmap::FxHashedMap::default(),
-            shadow_fold_cache: std::cell::Cell::new(Vec::new()),
+            shadow_fold_page: None,
             record_unit: None,
         }
     }

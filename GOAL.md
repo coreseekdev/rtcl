@@ -292,13 +292,17 @@ Frame body:
 | `92f516d5` | `ChanCell::with_unit*` 委托 `unit_ref/mut`、`FakePool::with_state` 委托 `with_state_mut`、tk-nsh 通用 `with_map_mut` 收口 WYSIWYG/窗口拖动/INPUT_REFS；audit 28→23 |
 
 | `c8010257` | tk-nsh `with_refcell_mut`/`with_thread_mut` 统一槽/线程表 borrow；capi `with_local*` 统一 thread-local 表 borrow（loader/channel/commands 接入）；audit 23→14 |
+| `b1e88f13` | 内部虚拟命令透明化：`RuntimeModuleState` 虚拟命令条目增 internal 标志（`register_internal_virtual_command`/`virtual_command_is_internal`），`oo.internal` 注册为内部桥接；`local_virtual_command`/`qualified_virtual_command` 返回 `(CommandFunc, bool)` 且内部命令不写入 cmd cache；`invoke_builtin_traced` 对内部命令跳过 `fill_wrong_args` 改写并置 `err_skip_log` 抑制 trampoline errorInfo 帧；修复 `FakePool::with_state` 测试编译错误；judge 97/0（修复 gen_namespace/gen_oo/gen_ooNext2）；rtcl-vm 993/0、rtcl-oo 28/0、sweep 0 分歧、crash-gate 13 失败（基线 13d40751 为 15，d15 已修，无新增） |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**992 passed / 0 failed**（含 frame_stack 7、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**993 passed / 0 failed**（含 frame_stack 7、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **14**（尚未清零）；
-- 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
+- `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；
+- `bash judge/sweep.sh`：**total-diffs: 0**；
+- `bash judge/crash-gate.sh`：**121 pass / 13 fail**（基线 `13d40751`：119 pass / 15 fail；失败项均与基线相同，`d15_tailcall_words` 已修复，无新增失败）；
+- 完整 acceptance/quick-gates/bench 尚未在本分支重跑；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 
 ### 6.4 已知当前实现缺口/技术债

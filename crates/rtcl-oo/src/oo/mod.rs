@@ -647,7 +647,7 @@ fn method_body_name(interp: &Interp, def: MethodDef) -> String {
     oo_name_of(interp, def.body).to_string()
 }
 #[inline]
-pub(crate) fn bytecode_lookup_object(interp: &Interp, typed: &str) -> Option<String> {
+pub(crate) fn bytecode_lookup_object(interp: &mut Interp, typed: &str) -> Option<String> {
     resolve::resolve_object_key(interp, typed).map(|s| s.to_string())
 }
 #[inline]

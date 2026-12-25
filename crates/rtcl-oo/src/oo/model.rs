@@ -586,8 +586,8 @@ pub(crate) struct OoCaches {
     pub obj_slot: Option<OoCallCache>,
     pub my_slots: [Option<OoCallCache>; 2],
     pub my_slot_next: u8,
-    pub keys: std::cell::Cell<FxMapK<(u32, u32), (u64, u32)>>,
-    pub has_oo_ns_key: core::cell::Cell<bool>,
+    pub keys: FxMapK<(u32, u32), (u64, u32)>,
+    pub has_oo_ns_key: bool,
 }
 
 impl std::fmt::Debug for OoCaches {
@@ -608,8 +608,8 @@ impl Default for OoCaches {
             obj_slot: None,
             my_slots: [None, None],
             my_slot_next: 0,
-            keys: std::cell::Cell::new(FxMapK::default()),
-            has_oo_ns_key: core::cell::Cell::new(false),
+            keys: FxMapK::default(),
+            has_oo_ns_key: false,
         }
     }
 }
@@ -652,8 +652,8 @@ impl OoCaches {
                     .saturating_sub(before - self.chains.len());
             }
         }
-        self.keys.set(FxMapK::default());
-        self.has_oo_ns_key.set(false);
+        self.keys.clear();
+        self.has_oo_ns_key = false;
     }
 
     pub(crate) fn clear_all(&mut self) {
@@ -661,12 +661,10 @@ impl OoCaches {
     }
 
     #[inline]
-    pub(crate) fn evict_oo_ns_keys(&self, oo_ns_id: u32) {
-        if self.has_oo_ns_key.get() {
-            let mut keys = self.keys.take();
-            keys.retain(|(ns, _), _| *ns != oo_ns_id);
-            self.keys.set(keys);
-            self.has_oo_ns_key.set(false);
+    pub(crate) fn evict_oo_ns_keys(&mut self, oo_ns_id: u32) {
+        if self.has_oo_ns_key {
+            self.keys.retain(|(ns, _), _| *ns != oo_ns_id);
+            self.has_oo_ns_key = false;
         }
     }
 }

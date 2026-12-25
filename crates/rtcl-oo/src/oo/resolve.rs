@@ -28,7 +28,7 @@ pub(super) fn lookup_ns_sym(interp: &Interp) -> perf_guard::SymId {
     interp.cmd_lookup_in.unwrap_or(interp.current_namespace)
 }
 #[inline]
-pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32> {
+pub(super) fn resolve_object_key_id(interp: &mut Interp, typed: &str) -> Option<u32> {
     // 快径避免每对象方法调用分配 namespace String：<=64B 名复制到栈缓冲，
     // 与 lookup_ns 同源（cmd_lookup_in 优先，否则 current_namespace）。
     let sym = lookup_ns_sym(interp);
@@ -59,7 +59,7 @@ pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32>
 }
 
 #[inline]
-pub(super) fn resolve_object_key(interp: &Interp, typed: &str) -> Option<String> {
+pub(super) fn resolve_object_key(interp: &mut Interp, typed: &str) -> Option<String> {
     resolve_object_key_id(interp, typed).map(|id| oo_name_of(interp, id).to_string())
 }
 
@@ -67,7 +67,7 @@ fn object_id(interp: &Interp, key: &str) -> Option<u32> {
     oo_lookup_name(interp, key).filter(|id| oo_obj_contains_id(interp, *id))
 }
 
-pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -> Option<u32> {
+pub(super) fn resolve_object_key_id_in(interp: &mut Interp, ns: &str, typed: &str) -> Option<u32> {
     if typed.starts_with("::") && !typed.contains(":::") {
         if let Some(id) = object_id(interp, typed) {
             return Some(id);
@@ -92,9 +92,7 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
     }
     let (ns_id, typed_id) = (oo_lookup_name(interp, ns), oo_lookup_name(interp, typed));
     if let (Some(ns_id), Some(typed_id)) = (ns_id, typed_id) {
-        let keys = oo_caches(interp).keys.take();
-        let cached = keys.get(&(ns_id, typed_id)).copied();
-        oo_caches(interp).keys.set(keys);
+        let cached = oo_caches(interp).keys.get(&(ns_id, typed_id)).copied();
         if let Some((stamp, kid)) = cached {
             if stamp == scalar_u64(interp, "mutation_ctr") {
                 return Some(kid);
@@ -106,17 +104,15 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
         .find_map(|c| object_id(interp, &c));
     if let (Some(res), Some(ns_id), Some(typed_id)) = (resolved, ns_id, typed_id) {
         let mctr = scalar_u64(interp, "mutation_ctr");
-        let st = oo!(interp);
-        let mut memo = oo_caches(interp).keys.take();
-        if memo.len() >= KEYS_CACHE_MAX && !memo.contains_key(&(ns_id, typed_id)) {
-            memo.clear();
-            oo_caches(interp).has_oo_ns_key.set(false);
+        let caches = oo_caches_mut(interp);
+        if caches.keys.len() >= KEYS_CACHE_MAX && !caches.keys.contains_key(&(ns_id, typed_id)) {
+            caches.keys.clear();
+            caches.has_oo_ns_key = false;
         }
         if ns == "::oo" {
-            oo_caches(interp).has_oo_ns_key.set(true);
+            caches.has_oo_ns_key = true;
         }
-        memo.insert((ns_id, typed_id), (mctr, res));
-        oo_caches(interp).keys.set(memo);
+        caches.keys.insert((ns_id, typed_id), (mctr, res));
     }
     resolved
 }

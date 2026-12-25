@@ -344,7 +344,10 @@ pub(super) extern "Rust" fn cmd_oo_define_word(
 }
 
 #[inline]
-pub(super) fn resolve_object_key_in_outer_context(interp: &Interp, typed: &str) -> Option<String> {
+pub(super) fn resolve_object_key_in_outer_context(
+    interp: &mut Interp,
+    typed: &str,
+) -> Option<String> {
     let outer = scalar_u32(interp, "define_caller_ns")
         .map(|id| oo_name_of(interp, id).to_string())
         .unwrap_or_else(|| current_ns_str(interp));
@@ -352,7 +355,7 @@ pub(super) fn resolve_object_key_in_outer_context(interp: &Interp, typed: &str) 
 }
 
 #[inline]
-pub(super) fn resolve_class_in_outer_context(interp: &Interp, typed: &str) -> Option<String> {
+pub(super) fn resolve_class_in_outer_context(interp: &mut Interp, typed: &str) -> Option<String> {
     resolve_object_key_in_outer_context(interp, typed).filter(|k| oo_is_class(interp, k))
 }
 

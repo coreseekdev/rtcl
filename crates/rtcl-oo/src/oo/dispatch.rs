@@ -50,7 +50,7 @@ fn slot_one_arg(typed: &str, method: &str, usage: &str, call_args: &[Value]) -> 
     }
 }
 #[inline]
-fn slot_resolve_class(interp: &Interp, arg: &Value) -> Value {
+fn slot_resolve_class(interp: &mut Interp, arg: &Value) -> Value {
     match resolve_class_in_outer_context(interp, arg.as_str()) {
         Some(canonical) => Value::from_str(&canonical),
         None => arg.clone(),

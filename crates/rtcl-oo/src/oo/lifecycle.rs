@@ -599,7 +599,7 @@ pub(super) fn oo_new(
         };
         oo_obj_insert_by_id(interp, ns_id, obj);
         if let Some(oo_ns_id) = oo_lookup_name(interp, "::oo") {
-            oo_caches(interp).evict_oo_ns_keys(oo_ns_id);
+            oo_caches_mut(interp).evict_oo_ns_keys(oo_ns_id);
         }
         attach_object(interp, ns, ns, need_cmd_gen_bump);
         if let Some(chain) = ctor_chain(interp, class_key) {

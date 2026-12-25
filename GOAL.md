@@ -1,7 +1,7 @@
 # rtcl GOAL：OO 去状态化、统一页表与调用栈架构
 
 > 文档版本：2026-12-25  
-> 当前开发分支：`refactor/delete-oo-state`（HEAD `02b2c711`，已推送）  
+> 当前开发分支：`refactor/delete-oo-state`（HEAD `889ffb5e`，已推送）  
 > 主线基线：`feat/wasm-world`（`13d40751`）  
 > 对照项目：Tcl 9.1.0（oracle `.refer/tcl910/inst/bin/tclsh9.1`）  
 > 主构建目标：`wasm32-unknown-unknown`，同时保持 native 测试/门禁可用  
@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `02b2c711`）
+## 6. 当前基线（2026-12-25，HEAD `889ffb5e`）
 
 ### 6.1 分支与工作树状态
 
@@ -245,6 +245,8 @@ Frame body:
 | `7dcea737` | `Interp.syms`/`RuntimeShared.syms` 由 `Rc<RefCell<StringArena>>` 改为 `Rc<RefCell<StringPages>>`，VM 符号字符串进入资源页 |
 | `95087e56` | `PageTable` 增加 typed data 页（`PageData::Typed`）；OO active 方法栈由 `OoState.active: Vec<ActiveMethod>` 改为 `Interp.code_pages` typed 数据页 + `OoState.active_page` 句柄；模块卸载清空/retire 页 |
 | `02b2c711` | `OoState.proc_memos` 由 OoState 内 Hash 表改为 `Interp.code_pages` typed 数据页 + `OoState.proc_memo_page` 句柄；方法覆盖/删除/对象销毁清理；相关测试 |
+| `56c9d200` | 更新 GOAL 基线账 |
+| `889ffb5e` | `MethodCacheData`（proc memos + head caches）共驻 typed 数据页；`ChainEntry.head_cache: Cell` 删除；`prepare_head_args` 经页缓存读写；方法覆盖/删除/对象销毁清理两份缓存 |
 
 ### 6.3 当前测试/审计基线
 
@@ -252,13 +254,13 @@ Frame body:
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **243**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
-- `OoState` 现有字段：`interner: StringPages`、`objects: FxMapK<u32, OoObject>`、`caches: OoCaches`、`active_page: u32`、`proc_memo_page: u32`；主要可变状态仍在该 `RefCell<OoState>` 外借壳内，但 active 与 method proc memo 数据已迁到 VM 页表。
+- `OoState` 现有字段：`interner: StringPages`、`objects: FxMapK<u32, OoObject>`、`caches: OoCaches`、`active_page: u32`、`proc_memo_page: u32`；主要可变状态仍在该 `RefCell<OoState>` 外借壳内，但 active、method proc memo 与 chain head cache 数据已迁到 VM 页表。
 
 ### 6.4 已知当前实现缺口/技术债
 
 1. `PageTable` 已有统一页头/页类型/epoch/typed data 页，但 `code_pages` 字段名仍保留；页回收只做 retire 标记，尚无安全回收/复用；`CodeAddr` 的跨页 offset 仍只支持 0（Wasm 入口/多入口未接）。
 2. `const_pool`/`CmdSites`/`shadow_fold_cache`/compile caches 仍以 `Rc` 指针地址或 `Cell` 存储，尚未接入页表；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
-3. `OoState.objects`、`OoState.caches`、`OoState.interner` 尚未迁页/移除；`OoState` 仍通过 `RefCell` + `oo!`/`oo_mut!` 访问（约 304 处宏调用）；`ChainEntry.head_cache` 仍为 `Cell`（尚未进缓存页）。
+3. `OoState.objects`、`OoState.caches`、`OoState.interner` 尚未迁页/移除；`OoState` 仍通过 `RefCell` + `oo!`/`oo_mut!` 访问（约 304 处宏调用）；chain head cache 已进 `MethodCacheData` 页，但缓存键仍为 `MethodDefId`/HashMap 句柄。
 4. `StringPages` 仍是每个 owner 独立页表（OO interner 与 `Interp.syms` 各一组页），尚未共享同一 VM 页表；`host_string`/Value 字符串/外部资源尚未资源页化。
 5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`MethodDefId` 仍为进程级 `AtomicU64` 过渡身份。
 6. `commands/namespace.rs`（29）、`vars.rs`（69）、`call.rs`（17）、`channel.rs`（17）、`host_string.rs`（17，多含测试）等 borrow 热点未降；`RuntimeShared` 仍有共享 `RefCell` 状态。

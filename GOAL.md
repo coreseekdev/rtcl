@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `10056192`）
+## 6. 当前基线（2026-12-25，HEAD `babb4ec1`）
 
 ### 6.1 分支与工作树状态
 
@@ -255,12 +255,14 @@ Frame body:
 | `b3ad5da8` | GOAL 基线同步记录 OoState 删除/模块根页 |
 | `1d5c7aea` | `MethodDefId` 由进程级 `AtomicU64` 改为 OO 模块页内 `Cell<u64>` 序列（`OoPages.method_ids_page`）；方法构造接入页分配，卸载重置并 retire 页 |
 | `10056192` | 新增 `rtcl-vm::interp::frame_stack` 帧栈页原型：`FrameDesc`/`FrameHeader`（fp/sp/caller_fp/pc/ns/flags）/`FrameStack`（压帧/弹帧、局部槽、操作数栈边界、快照恢复、页表 Stack typed 页）+ 5 单测；尚未接入 `Interp.frames`/协程 |
+| `abb8097c` | GOAL 基线同步记录 method id 页与帧栈原型 |
+| `babb4ec1` | `region_stats()` 无 borrow 快速统计读取，`region.rs` 单测去 2 个 `RefCell::borrow()` 站点；audit 240→238 |
 
 ### 6.3 当前测试/审计基线
 
 - `cargo test --release -p rtcl-vm --lib -j 2`：**983 passed / 0 failed**；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
-- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **240**（尚未清零）；
+- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **238**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 
@@ -344,7 +346,7 @@ Frame body:
 **目标**：消除运行期裸 `RefCell` borrow 与静默 fallback。
 
 任务：
-- [ ] 盘点 243 个剩余审计站点，按热点/模块分批：`vars.rs`、`commands/namespace.rs`、`oo/dispatch.rs`、`interp/mod.rs`、`call.rs`、`channel.rs`、`host_string.rs`、`zipfs.rs` 等；
+- [ ] 盘点剩余审计站点（当前 238），按热点/模块分批：`vars.rs`、`commands/namespace.rs`、`oo/dispatch.rs`、`interp/mod.rs`、`call.rs`、`channel.rs`、`host_string.rs`、`zipfs.rs` 等；
 - [ ] 优先把共享可变状态迁到页/帧/Cell/显式状态机；不能用 `try_borrow().ok()?` 机械替换；
 - [ ] `RuntimeShared`、`Interp.syms`、channel/zipfs/host_string、JIT thread-local 状态逐步页表化/句柄化；
 - [ ] 保持/增加 panic 审计与边界测试（含 reentrant 调用、错误展开、协程恢复、模块卸载、对象销毁）。

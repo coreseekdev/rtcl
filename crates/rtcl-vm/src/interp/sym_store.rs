@@ -56,3 +56,24 @@ impl SymStore {
         f(&mut self.inner.borrow_mut())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clones_share_the_same_symbol_table() {
+        let a = SymStore::new();
+        let b = a.clone();
+        let root = a.intern("::");
+        assert_eq!(b.lookup("::"), Some(root));
+        assert_eq!(b.get_owned(root), "::");
+        assert!(b.eq(root, "::"));
+        assert!(b.starts_with(root, ":"));
+        assert!(!b.eq(root, "::x"));
+        let other = b.intern("::x");
+        assert_ne!(other, root);
+        assert_eq!(a.lookup("::x"), Some(other));
+        assert_eq!(a.get_owned(other), "::x");
+    }
+}

@@ -1152,6 +1152,21 @@ impl Interp {
         namespace: &str,
     ) -> Option<Result<Value>> {
         let unit = self.runtime_modules.bytecode_unit(name)?;
+        Some(self.exec_bytecode_unit_with_args(&unit, args, namespace, false))
+    }
+
+    /// Execute a module-owned ByteCode unit with the input register file
+    /// (`::rtcl_module_args`, `::rtcl_module_ns`, `::rtcl_module_command`,
+    /// `::rtcl_module_frame_depth`) and restore the previous register window
+    /// on success and error. `seed` also places the args on the operand stack
+    /// for ExtCall-style units.
+    pub fn exec_bytecode_unit_with_args(
+        &mut self,
+        unit: &Rc<rtcl_parser::ByteCode>,
+        args: &[Value],
+        namespace: &str,
+        seed: bool,
+    ) -> Result<Value> {
         const ARGS_REG: &'static str = "::rtcl_module_args";
         const NS_REG: &'static str = "::rtcl_module_ns";
         const CMD_REG: &'static str = "::rtcl_module_command";
@@ -1172,12 +1187,16 @@ impl Interp {
         for (reg, value) in values {
             if let Err(e) = self.set_var(reg, value) {
                 self.restore_module_registers(&previous);
-                return Some(Err(e));
+                return Err(e);
             }
         }
-        let out = crate::interp::vm_exec::exec_bytecode(self, &unit);
+        let out = if seed && !args.is_empty() {
+            crate::interp::vm_exec::exec_bytecode_seeded(self, unit, args)
+        } else {
+            crate::interp::vm_exec::exec_bytecode(self, unit)
+        };
         self.restore_module_registers(&previous);
-        Some(out)
+        out
     }
 
     /// Register a module-owned read-only lookup table (owner = loading module).

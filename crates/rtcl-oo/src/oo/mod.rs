@@ -2467,6 +2467,10 @@ fn register_internal_service_units(interp: &mut Interp) -> std::result::Result<(
 fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let op = args.get(1).map(Value::as_str).unwrap_or("");
     match op {
+        "object_dispatch" => {
+            let original = args.get(2..).unwrap_or(&[]);
+            interp.dispatch_values(original)
+        }
         "info_entry" => {
             let out = match h_info_entry(interp, args.get(2..).unwrap_or(&[])) {
                 Some(Ok(v)) => vec![Value::from_int(1), v],
@@ -2600,8 +2604,12 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     ] {
         interp.register_module_table(table, std::collections::BTreeMap::new());
     }
+    const OBJECT_DISPATCH_SOURCE: &str = "::oo::internal object_dispatch {*}$::rtcl_module_args";
+    let mut dispatch_unit = rtcl_parser::Compiler::compile_script(OBJECT_DISPATCH_SOURCE)
+        .map_err(|e| format!("oo: {e}"))?;
+    dispatch_unit.source = std::rc::Rc::from(OBJECT_DISPATCH_SOURCE);
     let ext_id = interp
-        .alloc_ext_dispatch(ExtRegistryEntry::Dispatch)
+        .alloc_ext_dispatch(ExtRegistryEntry::Bytecode(std::rc::Rc::new(dispatch_unit)))
         .map_err(|e| format!("oo: {e}"))?;
     scalar_set(interp, "obj_ext_id", &ext_id.to_string());
     for prefix in ["::oo::", "oo::", "::tcl::oo::", "tcl::oo::"] {

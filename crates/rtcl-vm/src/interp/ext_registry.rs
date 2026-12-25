@@ -2,8 +2,8 @@
 //! specs/OO-BYTECODE-PEEL-2026-12.md）。
 //!
 //! 核心只认识 `OpCode::ExtCall { ext_id, argc }` 与一张按 ext_id 索引的
-//! 数据表；表项是模块拥有的 `ByteCodeUnit`（同一 VM 执行）或重走核心命令
-//! 分派的通用 `Dispatch`。核心不出现任何 OO 专用类型或具名回调槽；模块
+//! 数据表；表项是模块拥有的 `ByteCodeUnit`（同一 VM 执行，输入寄存器
+//! 由调用边界提供）。核心不出现任何 OO 专用类型或具名回调槽；模块
 //! 卸载时按 owner 撤销自己的表项。
 
 use std::rc::Rc;
@@ -15,13 +15,11 @@ use crate::value::Value;
 
 use super::Interp;
 
-/// 扩展命令表项：字节码单元或重走核心命令分派。
+/// 扩展命令表项：以同一 ByteCode VM 执行的单元（seed = 调用实参）。
 #[derive(Clone)]
 pub enum ExtRegistryEntry {
-    /// 以同一 ByteCode VM 执行的单元（seed = 调用实参）。
+    /// 以同一 ByteCode VM 执行的单元（输入寄存器 + seed 调用实参）。
     Bytecode(Rc<ByteCode>),
-    /// 重新走核心命令分派（对象命令的通用入口；核心无模块知识）。
-    Dispatch,
 }
 
 impl Interp {
@@ -53,16 +51,11 @@ impl Interp {
                 crate::error::ErrorCode::NotFound,
             ));
         };
-        match entry {
-            ExtRegistryEntry::Dispatch => self.dispatch_values(args),
-            ExtRegistryEntry::Bytecode(code) => {
-                if args.is_empty() {
-                    super::vm_exec::exec_bytecode(self, &code)
-                } else {
-                    super::vm_exec::exec_bytecode_seeded(self, &code, args)
-                }
-            }
-        }
+        let entry = match entry {
+            ExtRegistryEntry::Bytecode(code) => code,
+        };
+        let namespace = self.current_ns_name();
+        self.exec_bytecode_unit_with_args(&entry, args, &namespace, true)
     }
 }
 
@@ -107,6 +100,25 @@ mod tests {
         assert!(interp.call_ext_dispatch(99, &[]).is_err());
         assert!(interp.unregister_ext_dispatch(7).is_some());
         assert!(interp.call_ext_dispatch(7, &[]).is_err());
+    }
+
+    #[test]
+    fn ext_call_bytecode_receives_input_registers() {
+        let mut interp = Interp::new();
+        let source = "list $::rtcl_module_command [lindex $::rtcl_module_args 1] $::rtcl_module_ns";
+        let mut unit = rtcl_parser::Compiler::compile_script(source).unwrap();
+        unit.source = Rc::from(source);
+        interp.register_ext_dispatch(12, ExtRegistryEntry::Bytecode(Rc::new(unit)));
+        let out = interp
+            .call_ext_dispatch(12, &[Value::from_str("ocmd"), Value::from_str("oarg")])
+            .expect("bytecode ext entry");
+        let words = out.as_list().expect("list result");
+        assert_eq!(words[0].as_str(), "ocmd");
+        assert_eq!(words[1].as_str(), "oarg");
+        assert_eq!(words[2].as_str(), "::");
+        assert!(interp.get_var("::rtcl_module_args").is_err());
+        assert!(interp.get_var("::rtcl_module_command").is_err());
+        assert!(interp.get_var("::rtcl_module_ns").is_err());
     }
 
     #[test]

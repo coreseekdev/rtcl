@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `ea321ef0`）
+## 6. 当前基线（2026-12-25，HEAD `96bac2dd`）
 
 ### 6.1 分支与工作树状态
 
@@ -284,6 +284,7 @@ Frame body:
 | `ab152bb0` | `specs/BYTECODE-SPEC-2026-12.md` §7 与 `specs/P2-INTERP-COMPONENTS.md` §4 记录统一页表/PageId/const_pool 页键/SymStore/帧栈状态与未完成项 |
 | `dad77d6e` | `CmdSites` 由 `Rc<Cell<Vec<(u32,CmdSite)>>>` 改为 typed Data 页（`PageId` 句柄），`lookup_cmd_site`/`backfill_cmd_site` 经 `typed_by_id`/`typed_mut_by_id` 读写；const pool 清除/驱逐/重编译时回收 site 页；补页化断言；rtcl-vm 992/0、rtcl-oo 28/0 |
 | `ea321ef0` | `shadow_fold_cache` 由 `Cell<Vec<...>>` 迁入 `Interp.pages` typed Data 页（`CompileCache.shadow_fold_page: Option<PageId>`）；`shadowed_tier1_folds*` 改 `&mut self`，eval/stdlib_aot 调用链同步；`clear_compile_caches` 清空页缓存；rtcl-vm 992/0、rtcl-oo 28/0 |
+| `96bac2dd` | OO interner 改 `OoInterner`：名字字节存入顶层 `Interp.pages` 的 `PageKind::String` 页（`page_bytes_by_id`/`append_bytes_by_id`），spans/buckets/string_pages 存 typed Data 页；uninstall 回收字符串页；`StringPages` 仅剩 `Interp.syms` 使用；rtcl-vm 992/0、rtcl-oo 28/0 |
 
 ### 6.3 当前测试/审计基线
 

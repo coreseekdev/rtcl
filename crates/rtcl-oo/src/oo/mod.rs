@@ -1550,6 +1550,35 @@ mod tests {
     }
 
     #[test]
+    fn namespace_children_lists_virtual_object_namespaces() {
+        let mut interp = Interp::new();
+        crate::register_and_load(&mut interp).unwrap();
+        let class_ns = interp
+            .eval("oo::class create E\ninfo object namespace E")
+            .unwrap()
+            .as_str()
+            .to_string();
+        let inst_ns = interp
+            .eval("set e [E new]\ninfo object namespace $e")
+            .unwrap()
+            .as_str()
+            .to_string();
+        let children = interp
+            .eval("namespace children ::oo")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert!(
+            children.split_whitespace().any(|c| c == class_ns),
+            "{children}"
+        );
+        assert!(
+            children.split_whitespace().any(|c| c == inst_ns),
+            "{children}"
+        );
+    }
+
+    #[test]
     fn core_without_oo_module_has_no_oo_surface() {
         let mut interp = Interp::new();
         assert!(interp.loaded_runtime_modules().is_empty());
@@ -2036,6 +2065,16 @@ fn oo_children_list(interp: &Interp) -> String {
         .map(|key| key.strip_prefix(PREFIX).unwrap_or(key))
         .collect();
     tails.reverse();
+    if let Some(map) = oo_object_map(interp) {
+        for obj in map.values() {
+            let name = oo_name_of(interp, obj.ns);
+            if let Some(tail) = name.strip_prefix(PREFIX) {
+                if !tail.contains("::") && seen.insert(name) {
+                    tails.push(tail);
+                }
+            }
+        }
+    }
     let words: Vec<Value> = rtcl_vm::interp::tclhash::tcl_order(tails)
         .into_iter()
         .map(Value::from_str)

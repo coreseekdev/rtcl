@@ -294,10 +294,11 @@ Frame body:
 | `c8010257` | tk-nsh `with_refcell_mut`/`with_thread_mut` 统一槽/线程表 borrow；capi `with_local*` 统一 thread-local 表 borrow（loader/channel/commands 接入）；audit 23→14 |
 | `b1e88f13` | 内部虚拟命令透明化：`RuntimeModuleState` 虚拟命令条目增 internal 标志（`register_internal_virtual_command`/`virtual_command_is_internal`），`oo.internal` 注册为内部桥接；`local_virtual_command`/`qualified_virtual_command` 返回 `(CommandFunc, bool)` 且内部命令不写入 cmd cache；`invoke_builtin_traced` 对内部命令跳过 `fill_wrong_args` 改写并置 `err_skip_log` 抑制 trampoline errorInfo 帧；修复 `FakePool::with_state` 测试编译错误；judge 97/0（修复 gen_namespace/gen_oo/gen_ooNext2）；rtcl-vm 993/0、rtcl-oo 28/0、sweep 0 分歧、crash-gate 13 失败（基线 13d40751 为 15，d15 已修，无新增） |
 | `6c65f0ac` | `FrameStack` 增调用/返回窗口原语：`push_call`（参数绑定）、`param_window`/`set_param`、`return_frame`（先检调用者操作数容量再弹帧，溢出原子）、`caller`/`frame_at` + 3 单测；`specs/WASM-ABI-FRAMES-2026-12.md` §4 同步；rtcl-vm 996/0 |
+| `193f9515` | `FrameStack` 增按深度访问视图：`desc_at`、`locals_at`、`local_at`/`local_at_mut`、`operands_at` + 单测；rtcl-vm 997/0 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**996 passed / 0 failed**（含 frame_stack 10、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**997 passed / 0 failed**（含 frame_stack 11、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **14**（尚未清零）；
 - `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；

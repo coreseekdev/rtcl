@@ -772,7 +772,7 @@ pub fn fire_event_script(
     let saved_ns_frame_ids = std::mem::take(&mut interp.ns.ns_frame_ids);
     let saved_ns_level0 = std::mem::take(&mut interp.ns.ns_level0);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
-    let root_sym = interp.syms.borrow_mut().intern("::");
+    let root_sym = interp.sym_intern("::");
     let saved_ns = interp.replace_current_namespace(root_sym);
     let mut errored = false;
     let saved_log = interp.error_state.save_log_state(true, false);

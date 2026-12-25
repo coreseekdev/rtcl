@@ -137,20 +137,18 @@ impl VmContext for Interp {
             .strip_prefix("::")
             .filter(|rest| !rest.is_empty() && !crate::interp::util::has_double_colon(rest))
             .unwrap_or(cmd_name);
-        let ns = self.syms.borrow();
-        let ns_name = ns.get(self.current_namespace);
+        let ns_owned = self.sym_str(self.current_namespace);
+        let ns_name = ns_owned.as_str();
         let proc_def = if ns_name != "::"
             && !cmd_name.starts_with("::")
             && !crate::interp::util::has_double_colon(cmd_name)
         {
             let qualified = super::commands::namespace::qualify(ns_name, cmd_name);
-            drop(ns);
             self.cmd
                 .proc_get(&qualified)
                 .cloned()
                 .or_else(|| self.cmd.proc_get(cmd_name).cloned())
         } else {
-            drop(ns);
             self.cmd
                 .proc_get(cmd_name)
                 .or_else(|| self.cmd.proc_get(cmd_probe))

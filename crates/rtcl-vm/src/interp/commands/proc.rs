@@ -17,10 +17,10 @@ use crate::interp::error_code as ec;
 use crate::interp::varmap::FxHashedMap as HashMap;
 
 fn sym_text(interp: &Interp, id: perf_guard::SymId) -> String {
-    interp.syms.borrow().get(id).to_string()
+    interp.sym_str(id)
 }
 fn intern_sym(interp: &mut Interp, s: &str) -> perf_guard::SymId {
-    interp.syms.borrow_mut().intern(s)
+    interp.sym_intern(s)
 }
 fn coded_msg(interp: &mut Interp, code: &str, msg: impl Into<String>) -> Error {
     set_error_code(interp, code);

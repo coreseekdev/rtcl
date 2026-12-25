@@ -2960,7 +2960,7 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             && interp.debug.n_trace_hosts == 0
             && interp.var_arena.root().link_of(array_name).is_none()
         {
-            let array_sym = interp.syms.borrow().lookup(array_name);
+            let array_sym = interp.sym_lookup(array_name);
             let slot = if let Some(frame) = interp.var_frame_mut() {
                 // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快径两跳；
                 // 改格 ⟺ Some——rep 前置拒绝都在改格前；镜像重放 debug

@@ -570,7 +570,7 @@ fn destroy_coro_frames(interp: &mut Interp, frames: Vec<Box<crate::interp::CallF
                     // local 判据（call_proc 出口 stamp 律的**离栈形**）：
                     // 链接名（global/upvar）的 trace 宿主不是本帧条目
                     // ——by-name 补发；其余 = 本帧注册 → 快照补发。
-                    let kid = interp.syms.borrow_mut().intern(k.as_ref());
+                    let kid = interp.sym_intern(k.as_ref());
                     let is_local = !f.link_keys.iter().any(|l| *l == Some(kid));
                     let stamp = format!("F{}:{}", pos, k);
                     if let Some(t) = f.vt.get_mut(k.as_ref()).and_then(|v| v.traces.take()) {

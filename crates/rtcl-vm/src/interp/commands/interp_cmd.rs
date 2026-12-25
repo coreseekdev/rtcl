@@ -1582,7 +1582,7 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value], ns_ctx: Option<String>) ->
             interp.ns_root
         } else {
             interp.ensure_ns_path(ns);
-            interp.syms.borrow_mut().intern(ns.as_str())
+            interp.sym_intern(ns.as_str())
         };
         interp.replace_current_namespace(ns_sym)
     });

@@ -1592,10 +1592,7 @@ impl Interp {
                 if anc_s == "::" {
                     break;
                 }
-                anc = self
-                    .syms
-                    .borrow_mut()
-                    .intern(&crate::interp::commands::namespace::parent_of(&anc_s));
+                anc = self.sym_intern(&crate::interp::commands::namespace::parent_of(&anc_s));
             }
             // ::auto_index lazy first-create (default .tclsh unknown runs
             // auto_load; the array is created on entry even when lookup fails).

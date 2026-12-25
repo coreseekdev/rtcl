@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `05d2d763`）
+## 6. 当前基线（2026-12-25，HEAD `bbf442f4`）
 
 ### 6.1 分支与工作树状态
 
@@ -274,10 +274,11 @@ Frame body:
 | `5225ac64` | `eventloop.rs` `try_with_loop` 统一 TLS borrow；`vars.rs` 增 `loc_stamp_key`、`materialize_frame_links` 单次 borrow；audit 62→59 |
 | `2b522a78` | `zipfs.rs` 增 `ZipStateCell` 包装（`unit_ref`/`unit_mut`），消除 2 处外部 borrow 站点；audit 59→57 |
 | `05d2d763` | `specs/OO-BYTECODE-PEEL-2026-12.md` 增 §0.2：记录 OoState 删除、根页/数据页布局与剩余虚拟命令/模块装载/帧模型欠账 |
+| `bbf442f4` | 新增 `PageId { page_no, epoch }` 代际句柄与 `page_by_id`/`page_mut_by_id`/`typed_by_id`/`typed_mut_by_id`/`is_current`/`alloc_typed_page_id`；`module_root_pages` 改用 `PageId`（OO 根页按代际解析/retire），补 stale generation 单测 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**986 passed / 0 failed**（含 frame_stack 7、page_table 4）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**987 passed / 0 failed**（含 frame_stack 7、page_table 5）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **57**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。

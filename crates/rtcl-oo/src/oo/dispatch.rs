@@ -128,7 +128,7 @@ fn builtin_eval(
     };
     let eval_obj = oo_intern_name(interp, key);
     let eval_method = oo_intern_name(interp, "eval");
-    let eval_chain = Rc::clone(&oo!(interp).caches.empty_chain);
+    let eval_chain = Rc::clone(&oo_caches(interp).empty_chain);
     let eval_depth = interp.frames.len();
     if let Some(active) = active_stack_mut(interp) {
         active.push(ActiveMethod {
@@ -1060,7 +1060,7 @@ pub(super) fn my_cache_hit(
     ctx_id: u32,
 ) -> Option<usize> {
     for i in 0..2 {
-        if let Some(c) = (&oo!(interp).caches.my_slots[i]).as_ref() {
+        if let Some(c) = (&oo_caches(interp).my_slots[i]).as_ref() {
             if c.ctx == ctx_id && cache_entry_live(interp, c, typed_val, method_val) {
                 return Some(i);
             }
@@ -1121,7 +1121,7 @@ fn dispatch_chain(
 ) -> Rc<[ChainEntry]> {
     let public_internal = !include_private && chain0.first().is_some_and(|e| e.internal);
     if public_internal {
-        return Rc::clone(&oo!(interp).caches.empty_chain);
+        return Rc::clone(&oo_caches(interp).empty_chain);
     }
     if was_fh || matches!(method, "create" | "new" | "destructor" | "constructor") {
         return chain0;
@@ -1202,11 +1202,11 @@ pub(super) fn invoke_method(
         interp, typed_val, method_val, key_id, method_id, ctx_id, &chain,
     );
     if include_private {
-        let idx = (oo!(interp).caches.my_slot_next & 1) as usize;
-        oo_mut!(interp).caches.my_slot_next = (idx as u8 + 1) & 1;
-        oo_mut!(interp).caches.my_slots[idx] = Some(entry);
+        let idx = (oo_caches(interp).my_slot_next & 1) as usize;
+        oo_caches_mut(interp).my_slot_next = (idx as u8 + 1) & 1;
+        oo_caches_mut(interp).my_slots[idx] = Some(entry);
     } else {
-        oo_mut!(interp).caches.obj_slot = Some(entry);
+        oo_caches_mut(interp).obj_slot = Some(entry);
     }
     exec_chain_cached(
         interp,
@@ -1315,16 +1315,13 @@ pub(super) fn chain_for(
             kind,
             ctx: ctxu,
         };
-        if let Some(chain) = oo!(interp)
-            .caches
-            .get_chain(ck, scalar_u64(interp, "mutation_ctr"))
-        {
+        if let Some(chain) = oo_caches(interp).get_chain(ck, scalar_u64(interp, "mutation_ctr")) {
             return (chain, method_id);
         }
     }
     let built = build_chain(interp, key, method, include_private, ctx);
     let chain = if built.is_empty() {
-        Rc::clone(&oo!(interp).caches.empty_chain)
+        Rc::clone(&oo_caches(interp).empty_chain)
     } else {
         Rc::from(built)
     };
@@ -1337,9 +1334,7 @@ pub(super) fn chain_for(
         ctx: ctxu,
     };
     let mctr = scalar_u64(interp, "mutation_ctr");
-    oo_mut!(interp)
-        .caches
-        .put_chain(ck, mctr, Rc::clone(&chain));
+    oo_caches_mut(interp).put_chain(ck, mctr, Rc::clone(&chain));
     (chain, method_id)
 }
 pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -1358,7 +1353,7 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
         };
         let cached_hit = {
             let st = oo!(interp);
-            st.caches.obj_slot.as_ref().and_then(|c| {
+            oo_caches(interp).obj_slot.as_ref().and_then(|c| {
                 if c.ctx == fast_ctx_id && cache_entry_live(interp, c, &args[0], &args[1]) {
                     Some((c.key, c.method_id, Rc::clone(&c.chain)))
                 } else {
@@ -1717,7 +1712,7 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
                 };
                 my_cache_hit(interp, &args[0], &args[1], ctx_id).map(|i| {
                     let st = oo!(interp);
-                    let c = st.caches.my_slots[i].as_ref().unwrap();
+                    let c = oo_caches(interp).my_slots[i].as_ref().unwrap();
                     (c.key, c.method_id, Rc::clone(&c.chain), c.ctx)
                 })
             }
@@ -1783,7 +1778,7 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
         if let Some(i) = my_cache_hit(interp, &args[0], &args[1], ctx_id) {
             let (key_id, method_id, chain) = {
                 let st = oo!(interp);
-                let c = st.caches.my_slots[i].as_ref().unwrap();
+                let c = oo_caches(interp).my_slots[i].as_ref().unwrap();
                 (c.key, c.method_id, Rc::clone(&c.chain))
             };
             let ctx = my_call_ctx(interp, oo_name_of(interp, key_id));

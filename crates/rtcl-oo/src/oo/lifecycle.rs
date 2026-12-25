@@ -59,7 +59,7 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     interp.invalidate(InvalidationReason::Tier1LeafRenamed { key });
     interp.invalidate(InvalidationReason::TableMutated);
     let kid = oo_lookup_name(interp, key);
-    oo_mut!(interp).caches.on_detach(kid, was_class);
+    oo_caches_mut(interp).on_detach(kid, was_class);
     interp.cmd.object_remove(key);
     interp.note_delete_command(key);
     ns_owner_remove(interp, ns);
@@ -599,7 +599,7 @@ pub(super) fn oo_new(
         };
         oo_obj_insert_by_id(interp, ns_id, obj);
         if let Some(oo_ns_id) = oo_lookup_name(interp, "::oo") {
-            oo!(interp).caches.evict_oo_ns_keys(oo_ns_id);
+            oo_caches(interp).evict_oo_ns_keys(oo_ns_id);
         }
         attach_object(interp, ns, ns, need_cmd_gen_bump);
         if let Some(chain) = ctor_chain(interp, class_key) {
@@ -688,7 +688,7 @@ fn ctor_cache_key(target: u32) -> ChainCacheKey {
 pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[ChainEntry]>> {
     if let Some(cid) = oo_lookup_name(interp, class_key) {
         let mctr = scalar_u64(interp, "mutation_ctr");
-        if let Some(chain) = oo!(interp).caches.get_chain(ctor_cache_key(cid), mctr) {
+        if let Some(chain) = oo_caches(interp).get_chain(ctor_cache_key(cid), mctr) {
             return if chain.is_empty() { None } else { Some(chain) };
         }
     }
@@ -718,15 +718,13 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
         }
     }
     let chain = if out.is_empty() {
-        Rc::clone(&oo!(interp).caches.empty_chain)
+        Rc::clone(&oo_caches(interp).empty_chain)
     } else {
         Rc::from(out)
     };
     let cid = oo_intern_name(interp, class_key);
     let mctr = scalar_u64(interp, "mutation_ctr");
-    oo_mut!(interp)
-        .caches
-        .put_chain(ctor_cache_key(cid), mctr, Rc::clone(&chain));
+    oo_caches_mut(interp).put_chain(ctor_cache_key(cid), mctr, Rc::clone(&chain));
     if chain.is_empty() {
         None
     } else {
@@ -992,7 +990,7 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     let oo_new = canonical_name(new_key);
     define_stack_rename(interp, &oo_old, &oo_new);
     bump_mutation_stamp(interp);
-    oo_mut!(interp).caches.clear_all();
+    oo_caches_mut(interp).clear_all();
     let removed_obj = oo_obj_remove(interp, oo_old.as_str());
     if let Some(object) = &removed_obj {
         drop_object_proc_memos(interp, object);

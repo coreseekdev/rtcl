@@ -678,7 +678,23 @@ pub(crate) struct OoState {
     pub objects_page: u32,
     pub active_page: u32,
     pub proc_memo_page: u32,
-    pub caches: OoCaches,
+    pub caches_page: u32,
+}
+
+pub(crate) fn oo_caches(interp: &Interp) -> &OoCaches {
+    let page_no = oo!(interp).caches_page;
+    interp
+        .code_pages
+        .typed::<OoCaches>(page_no)
+        .expect("OO cache page is allocated")
+}
+
+pub(crate) fn oo_caches_mut(interp: &mut Interp) -> &mut OoCaches {
+    let page_no = oo!(interp).caches_page;
+    interp
+        .code_pages
+        .typed_mut::<OoCaches>(page_no)
+        .expect("OO cache page is allocated")
 }
 
 pub(crate) fn oo_name_of<'a>(interp: &'a Interp, id: u32) -> &'a str {

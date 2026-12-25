@@ -607,22 +607,12 @@ macro_rules! does_not_refer {
     }};
 }
 
-/// 安全共享借用 OO 状态（只读方法；RefCell 借用临时结束）。
+/// 共享 OO 状态句柄（页句柄只读；所有可变数据在 VM 页表内）。
 #[inline]
-pub(crate) fn borrow_state(interp: &Interp) -> std::cell::Ref<'_, OoState> {
+pub(crate) fn borrow_state(interp: &Interp) -> &OoState {
     interp
-        .module_state::<std::cell::RefCell<OoState>>("oo")
+        .module_state::<OoState>("oo")
         .expect("TclOO runtime module is not loaded")
-        .borrow()
-}
-
-/// 安全独占借用 OO 状态（变更方法；不得跨 re-entrant interp 调用持有）。
-#[inline]
-pub(crate) fn borrow_state_mut(interp: &Interp) -> std::cell::RefMut<'_, OoState> {
-    interp
-        .module_state::<std::cell::RefCell<OoState>>("oo")
-        .expect("TclOO runtime module is not loaded")
-        .borrow_mut()
 }
 
 mod defwords;
@@ -1266,10 +1256,7 @@ mod tests {
             )
             .expect("base/next method chain");
         let ids: Vec<(&str, MethodDefId)> = {
-            let st = interp
-                .module_state::<std::cell::RefCell<OoState>>("oo")
-                .expect("oo state");
-            let st = st.borrow();
+            let st = interp.module_state::<OoState>("oo").expect("oo state");
             ["::Base", "::Sub"]
                 .iter()
                 .map(|cls| {
@@ -1396,9 +1383,7 @@ mod tests {
         assert!(interp
             .module_table_value("ext.virtual.qualified", "::oo::internal", "")
             .is_none());
-        assert!(interp
-            .module_state::<std::cell::RefCell<OoState>>("oo")
-            .is_none());
+        assert!(interp.module_state::<OoState>("oo").is_none());
     }
 
     #[test]
@@ -1438,9 +1423,7 @@ mod tests {
         assert!(!interp.runtime_module_loaded("oo"));
         assert!(interp.pkg.packages.get("TclOO").is_none());
         assert!(interp.pkg.packages.get("oo").is_none());
-        assert!(interp
-            .module_state::<std::cell::RefCell<OoState>>("oo")
-            .is_none());
+        assert!(interp.module_state::<OoState>("oo").is_none());
         assert!(interp.cmd.object_keys().next().is_none());
         assert!(interp.cmd.entries.keys().all(|k| !is_oo_cmd_key(k)));
         assert_eq!(interp.eval("info commands ::oo::*").unwrap().as_str(), "");
@@ -1570,9 +1553,7 @@ mod tests {
         assert!(child
             .module_table_value("ext.namespace.virtual", &obj_ns, "")
             .is_some());
-        assert!(child
-            .module_state::<std::cell::RefCell<OoState>>("oo")
-            .is_some());
+        assert!(child.module_state::<OoState>("oo").is_some());
         assert_eq!(child.eval("info commands ::P").unwrap().as_str(), "");
         let c_id = child
             .eval("oo::class create C { method m {} { return c } }; info object creationid [C new]")
@@ -2652,10 +2633,7 @@ fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// Install TclOO state, commands, namespaces and extension hooks.
 pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
-    if interp
-        .module_state::<std::cell::RefCell<OoState>>("oo")
-        .is_some()
-    {
+    if interp.module_state::<OoState>("oo").is_some() {
         return Ok(());
     }
     let counter = interp
@@ -2677,12 +2655,16 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     let interner_page = interp
         .code_pages
         .alloc_typed_page(rtcl_vm::interp::PageKind::String, interner);
+    let caches_page = interp
+        .code_pages
+        .alloc_typed_page(rtcl_vm::interp::PageKind::Data, OoCaches::default());
     let mut state = OoState::new();
     state.interner_page = interner_page;
+    state.caches_page = caches_page;
     state.active_page = active_page;
     state.proc_memo_page = proc_memo_page;
     state.objects_page = objects_page;
-    interp.set_module_state("oo", std::cell::RefCell::new(state));
+    interp.set_module_state("oo", state);
     for table in [
         TBL_SLOT_WORDS,
         TBL_MY_COMMANDS,
@@ -2920,13 +2902,14 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         interp.pkg.packages_ifneeded.remove(name);
     }
     interp.pkg.package_aliases.remove("oo");
-    let (active_page, proc_memo_page, objects_page, interner_page) = {
+    let (active_page, proc_memo_page, objects_page, interner_page, caches_page) = {
         let st = oo!(interp);
         (
             st.active_page,
             st.proc_memo_page,
             st.objects_page,
             st.interner_page,
+            st.caches_page,
         )
     };
     if let Some(active) = interp
@@ -2951,7 +2934,11 @@ pub(crate) fn uninstall(interp: &mut Interp) {
     }
     interp.code_pages.retire_page(objects_page);
     interp.code_pages.retire_page(interner_page);
-    let _ = interp.take_module_state::<std::cell::RefCell<OoState>>("oo");
+    if let Some(caches) = interp.code_pages.typed_mut::<OoCaches>(caches_page) {
+        caches.clear_all();
+    }
+    interp.code_pages.retire_page(caches_page);
+    let _ = interp.take_module_state::<OoState>("oo");
 
     interp.invalidate(InvalidationReason::TableMutated);
     interp.invalidate(InvalidationReason::Sweep);

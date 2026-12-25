@@ -13,12 +13,6 @@ macro_rules! oo {
     };
 }
 
-macro_rules! oo_mut {
-    ($interp:expr) => {
-        $crate::oo::borrow_state_mut($interp)
-    };
-}
-
 pub mod oo;
 
 use rtcl_vm::interp::runtime_modules::RuntimeModuleDef;

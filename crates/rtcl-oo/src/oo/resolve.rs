@@ -92,9 +92,9 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
     }
     let (ns_id, typed_id) = (oo_lookup_name(interp, ns), oo_lookup_name(interp, typed));
     if let (Some(ns_id), Some(typed_id)) = (ns_id, typed_id) {
-        let keys = oo!(interp).caches.keys.take();
+        let keys = oo_caches(interp).keys.take();
         let cached = keys.get(&(ns_id, typed_id)).copied();
-        oo!(interp).caches.keys.set(keys);
+        oo_caches(interp).keys.set(keys);
         if let Some((stamp, kid)) = cached {
             if stamp == scalar_u64(interp, "mutation_ctr") {
                 return Some(kid);
@@ -107,16 +107,16 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
     if let (Some(res), Some(ns_id), Some(typed_id)) = (resolved, ns_id, typed_id) {
         let mctr = scalar_u64(interp, "mutation_ctr");
         let st = oo!(interp);
-        let mut memo = st.caches.keys.take();
+        let mut memo = oo_caches(interp).keys.take();
         if memo.len() >= KEYS_CACHE_MAX && !memo.contains_key(&(ns_id, typed_id)) {
             memo.clear();
-            st.caches.has_oo_ns_key.set(false);
+            oo_caches(interp).has_oo_ns_key.set(false);
         }
         if ns == "::oo" {
-            st.caches.has_oo_ns_key.set(true);
+            oo_caches(interp).has_oo_ns_key.set(true);
         }
         memo.insert((ns_id, typed_id), (mctr, res));
-        st.caches.keys.set(memo);
+        oo_caches(interp).keys.set(memo);
     }
     resolved
 }

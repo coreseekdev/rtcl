@@ -604,26 +604,24 @@ impl Interp {
     /// 的场景下，每次编译缝的遮蔽扫描对全表做 n 遍——task/ooperf 剖析
     /// 75% 周期聚在此，O(存活对象数) 分派退化的第二元。
     pub fn canonical_builtin_fn(&self, name: &str) -> Option<CommandFunc> {
-        if let Some(map) = self.canonical_builtins.borrow().as_ref() {
-            return map.get(name).copied();
-        }
-        // 未中底表：构建一次（表集进程内静态，永不失效）。fill 顺序 =
-        // 原 `or_else` 链顺序，`entry().or_insert` 即首表优先。
-        fn fill(map: &mut CanonMap, table: &[CmdEntry]) {
-            for e in table {
-                map.entry(e.name).or_insert(e.func);
+        let built = self.canonical_builtins.get_or_init(|| {
+            // 未中底表：构建一次（表集进程内静态，永不失效）。fill 顺序 =
+            // 原 `or_else` 链顺序，`entry().or_insert` 即首表优先。
+            fn fill(map: &mut CanonMap, table: &[CmdEntry]) {
+                for e in table {
+                    map.entry(e.name).or_insert(e.func);
+                }
             }
-        }
-        let mut map = CanonMap::default();
-        for &table in core_cmd_tables!() {
-            fill(&mut map, table);
-        }
-        for table in ensemble_cmd_tables() {
-            fill(&mut map, table);
-        }
-        fill(&mut map, mathfunc_table());
-        let built = super::Rc::new(map);
-        *self.canonical_builtins.borrow_mut() = Some(super::Rc::clone(&built));
+            let mut map = CanonMap::default();
+            for &table in core_cmd_tables!() {
+                fill(&mut map, table);
+            }
+            for table in ensemble_cmd_tables() {
+                fill(&mut map, table);
+            }
+            fill(&mut map, mathfunc_table());
+            super::Rc::new(map)
+        });
         built.get(name).copied()
     }
 

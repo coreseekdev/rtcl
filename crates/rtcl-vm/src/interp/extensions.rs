@@ -148,10 +148,10 @@ pub fn qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<Comm
     let norms: Vec<String> = if cmd_name.starts_with("::") {
         vec![cmd_name.to_string()]
     } else {
-        let q = super::commands::namespace::qualify(
-            &interp.syms.borrow().get(interp.current_namespace),
-            cmd_name,
-        );
+        let q = {
+            let syms = interp.syms.try_borrow().ok()?;
+            super::commands::namespace::qualify(syms.get(interp.current_namespace), cmd_name)
+        };
         vec![q, format!("::{cmd_name}")]
     };
     for norm in &norms {

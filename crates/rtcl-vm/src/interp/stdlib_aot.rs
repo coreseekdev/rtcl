@@ -62,7 +62,9 @@ fn decode_cached(
     script: Option<&str>,
 ) -> Option<Rc<ByteCode>> {
     DECODED.with(|cell| {
-        let mut cache = cell.borrow_mut();
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return None;
+        };
         if cache.len() <= idx {
             cache.resize_with(idx + 1, || None);
         }

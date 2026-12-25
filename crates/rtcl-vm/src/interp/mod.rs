@@ -1005,7 +1005,7 @@ pub struct Interp {
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
     /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
     /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
-    pub canonical_builtins: core::cell::RefCell<Option<Rc<registry::CanonMap>>>,
+    pub canonical_builtins: core::cell::OnceCell<Rc<registry::CanonMap>>,
     /// 递归深度、原生栈量规与步数预算面（P2 批次 D 组件——勘定报告
     /// specs/P2-INTERP-COMPONENTS.md §1.3；call_depth/max_call_depth/
     /// nest_depth/gauge_base/gauge_tls_addr/gauge_budget/no_limit_dbg/
@@ -1555,7 +1555,7 @@ impl Interp {
             cmd_cache_len: 0,
             base_site_hints: core::array::from_fn(|_| Cell::new(NO_SITE_HINT)),
             cc: components::CompileCache::default(),
-            canonical_builtins: core::cell::RefCell::new(None),
+            canonical_builtins: core::cell::OnceCell::new(),
             in_locals_unit: false,
             limits: components::LimitState::new(default_max_call_depth()),
             result: Value::empty(),

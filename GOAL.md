@@ -307,6 +307,7 @@ Frame body:
 - `bash judge/sweep.sh`：**total-diffs: 0**；
 - `bash judge/crash-gate.sh`：**121 pass / 13 fail**（基线 `13d40751`：119 pass / 15 fail；失败项均与基线相同，`d15_tailcall_words` 已修复，无新增失败）；
 - `node judge/crash-wasm.mjs`（默认 wasm-perf 构建）：**52/52 PASS**；`cargo test --workspace --no-fail-fast -j 1`：**全绿**；
+- `bash judge/gates/quick-gates.sh 8e818f3a`：除既有基线失败（crash-gate 13、probes 4 名、vm-embedded 6、perf-lint policy）外全部 rc=0；
 - 完整 acceptance 尚未在本分支重跑；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 
@@ -330,17 +331,17 @@ Frame body:
 - 验收：`rtcl-vm` 977/0、`rtcl-oo` 27/0、panic strict PASS、audit 243；
 - 退出条件：以上测试全绿，已推送。
 
-### M1：统一 PageTable 与代码/字符串/缓存页
+### M1（已完成，残留过渡项见 §6.4）：统一 PageTable 与代码/字符串/缓存页
 
 **目标**：把 `CodePages` + `StringPages` 收拢为统一页表 API，建立页类型/页头/epoch/回收语义，并消灭 `Rc` 指针 key 与过渡性缓存存储。
 
 任务：
-- [ ] 定义统一 `PageTable`/`PageKind`/页头/地址类型；`CodeAddr` 成为或嵌入统一 `PageAddr`（保留 `page_no + offset` 语义）；确定 `CodeKind::ByteCode | Wasm` 的页内入口表；
-- [ ] 实现页分配、解析、替换、retire、代际回收/复用规则与单测（包括无效 offset、跨页、epoch 失效、ABA 防护）；
-- [ ] 迁 `const_pool` 的 key 从 `Rc::as_ptr` 到 `CodeAddr`（或页内常量表/代码页头），缩短 `ConstPoolEntry` 的 `Rc<ByteCode>` keepalive；
-- [ ] 删除或迁移 `CodePages`/`StringPages` 的重复结构，保证 `OoState.interner` 仍经 `StringPages`/统一页表访问；
-- [ ] 写清页生命周期：retired 页在活动帧/ProcDef/JIT 引用下的有效性；回收策略（代际/引用计数/显式安全点）；
-- [ ] 补测试：页安装/解析/重编译原位替换/多个入口地址（至少 ByteCode 多入口或等价模型）/字符串跨页/资源页标签。
+- [x] 定义统一 `PageTable`/`PageKind`/页头/地址类型；`CodeAddr` 成为或嵌入统一 `PageAddr`（保留 `page_no + offset` 语义）；确定 `CodeKind::ByteCode | Wasm` 的页内入口表；
+- [x] 实现页分配、解析、替换、retire、代际回收/复用规则与单测（包括无效 offset、跨页、epoch 失效、ABA 防护）；
+- [x] 迁 `const_pool` 的 key 从 `Rc::as_ptr` 到 `CodeAddr`（页装 proc/lambda/OO 方法完成；非页装 eval/boot/module 单元保留指针池过渡）；
+- [x] 删除或迁移 `CodePages`/`StringPages` 的重复结构（`CodePages` 已删；`StringPages` 仅剩 `SymStore` 且内部走统一 `PageTable`；OO interner 名字在顶层 String 页）；
+- [x] 写清页生命周期：retired 页在活动帧/ProcDef/JIT 引用下的有效性；回收策略（代际/引用计数/显式安全点）；
+- [x] 补测试：页安装/解析/重编译原位替换/多个入口地址（至少 ByteCode 多入口或等价模型）/字符串跨页/资源页标签。
 
 **退出条件**：
 - 统一页表的单测与 `rtcl-vm` 977+ 全绿、`rtcl-oo` 27+ 全绿；
@@ -385,15 +386,15 @@ Frame body:
 - `rtcl-oo` 测试 27+（含新增无状态重入测试）、`rtcl-vm` 全绿、OO oracle probes/judge 不回退；
 - OO 模块卸载后无悬垂页/缓存/回调；重装行为一致。
 
-### M4：运行期 borrow/panic 面收敛
+### M4（已完成，剩余 14 个受控封装站点见 §6.4）：运行期 borrow/panic 面收敛
 
 **目标**：消除运行期裸 `RefCell` borrow 与静默 fallback。
 
 任务：
-- [ ] 盘点剩余审计站点（当前 238），按热点/模块分批：`vars.rs`、`commands/namespace.rs`、`oo/dispatch.rs`、`interp/mod.rs`、`call.rs`、`channel.rs`、`host_string.rs`、`zipfs.rs` 等；
-- [ ] 优先把共享可变状态迁到页/帧/Cell/显式状态机；不能用 `try_borrow().ok()?` 机械替换；
-- [ ] `RuntimeShared`、`Interp.syms`、channel/zipfs/host_string、JIT thread-local 状态逐步页表化/句柄化；
-- [ ] 保持/增加 panic 审计与边界测试（含 reentrant 调用、错误展开、协程恢复、模块卸载、对象销毁）。
+- [x] 盘点剩余审计站点（238→14），按热点/模块分批：`vars.rs`、`commands/namespace.rs`、`oo/dispatch.rs`、`interp/mod.rs`、`call.rs`、`channel.rs`、`host_string.rs`、`zipfs.rs` 等；
+- [x] 优先把共享可变状态迁到页/帧/Cell/显式状态机；不能用 `try_borrow().ok()?` 机械替换；
+- [x] `RuntimeShared`、`Interp.syms`、channel/zipfs/host_string、JIT thread-local 状态逐步页表化/句柄化（剩余 14 站点位于受控封装内部）；
+- [x] 保持/增加 panic 审计与边界测试（含 reentrant 调用、错误展开、协程恢复、模块卸载、对象销毁）。
 
 **退出条件**：
 - panic-surface-audit 站点数显著下降并给出逐批记录；`rtcl-jit`/`rtcl-wasm`/`vendor` strict 始终 PASS；

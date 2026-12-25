@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `71975dac`）
+## 6. 当前基线（2026-12-25，HEAD `88b505ce`）
 
 ### 6.1 分支与工作树状态
 
@@ -259,12 +259,18 @@ Frame body:
 | `babb4ec1` | `region_stats()` 无 borrow 快速统计读取，`region.rs` 单测去 2 个 `RefCell::borrow()` 站点；audit 240→238 |
 | `c557cc0c` | `frame_stack` 增加尾调用复用帧槽（`tailcall_frame`）与异常展开（`unwind_to`）原语 + 2 单测 |
 | `71975dac` | `PageTable` 增加 `PageData::Released`、`release_retired`/`reclaim_retired`/`is_released`，显式安全点释放 retired 页 payload（保留页号不复用）+ 单测 |
+| `4e776407` | GOAL 基线同步 |
+| `2f6c1d09` | `Interp.code_pages` 字段统一改名为 `Interp.pages`（9 文件机械迁移，测试全绿） |
+| `a8534c3b` | `Interp` 增 `sym_lookup`/`sym_eq`/`sym_starts_with` helper，`call.rs`/`eval.rs`/`mod.rs` 内部符号 borrow 改经 helper；audit 238→210 |
+| `f64d8c94` | `commands/namespace.rs` 29 处符号 borrow 改经 helper；audit 210→181 |
+| `293e093c` | `vars.rs` 符号 borrow 改经 helper（增 `sym_intern_shared` / `sym_str` 等）；audit 181→137 |
+| `88b505ce` | `rtcl-oo` 的 `dispatch.rs`/`resolve.rs`/`mod.rs`/`defwords.rs` 符号 borrow 改经 helper；audit 137→116 |
 
 ### 6.3 当前测试/审计基线
 
 - `cargo test --release -p rtcl-vm --lib -j 2`：**986 passed / 0 failed**（含 frame_stack 7、page_table 4）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
-- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **238**（尚未清零）；
+- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **116**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 
@@ -275,7 +281,7 @@ Frame body:
 3. `OoState` 类型已删除，OO 句柄经模块根页；余项：缓存键仍为 `MethodDefId`/HashMap 句柄，模块根页清理仅对 OO 接入，OO 内部服务/虚拟命令仍依赖 Rust 回调。
 4. `StringPages` 仍内嵌独立 `PageTable`（OO interner 与 `Interp.syms` 各一组页，页面嵌套在 typed 页中），尚未共享同一 VM 顶层页表；`host_string`/Value 字符串/外部资源尚未资源页化。
 5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具压/弹帧、尾调用、展开、快照原语与单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。
-6. `commands/namespace.rs`（29）、`vars.rs`（69）、`call.rs`（17）、`channel.rs`（17）、`host_string.rs`（17，多含测试）等 borrow 热点未降；`RuntimeShared` 仍有共享 `RefCell` 状态。
+6. 符号表 borrow 热点已收敛（call/eval/mod/namespace/vars/OO → 116 总站点）；剩余热点为 `channel.rs` 17、`host_string.rs` 17（测试）、`zipfs.rs` 4、`RuntimeShared.syms` 与 `StringPages` 共享 RefCell 等。
 7. 完整验收门禁尚未在本分支重跑；OO 内部服务/虚拟命令（`oo.internal`、`oo.my`/`oo.myclass`、`ext.oo.*` 模块单元）与剩余动态服务入口尚未全部清零。
 
 ---

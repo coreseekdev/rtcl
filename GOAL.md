@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `9ae313bc`）
+## 6. 当前基线（2026-12-25，HEAD `2b522a78`）
 
 ### 6.1 分支与工作树状态
 
@@ -271,12 +271,14 @@ Frame body:
 | `specs/WASM-ABI-FRAMES-2026-12.md` | 增补 §4 统一帧栈页原型与 x64/RISC-V/wasm 帧布局对照 |
 | `98629a58` | `channel.rs` 引入 `ChanCell` 包装：多数通道状态修改改为 `with_unit`/`with_unit_mut` 闭包，外部 guard 返回收口到 `unit_ref`/`unit_mut`；channel borrow 17→4，audit 90→77 |
 | `9ae313bc` | `host_string.rs` 测试 `FakePool` 三组 RefCell 向量合并为 `FakeState`，经 `with_state`/`with_state_mut` 访问；测试 borrow 17→2，audit 77→62 |
+| `5225ac64` | `eventloop.rs` `try_with_loop` 统一 TLS borrow；`vars.rs` 增 `loc_stamp_key`、`materialize_frame_links` 单次 borrow；audit 62→59 |
+| `2b522a78` | `zipfs.rs` 增 `ZipStateCell` 包装（`unit_ref`/`unit_mut`），消除 2 处外部 borrow 站点；audit 59→57 |
 
 ### 6.3 当前测试/审计基线
 
 - `cargo test --release -p rtcl-vm --lib -j 2`：**986 passed / 0 failed**（含 frame_stack 7、page_table 4）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
-- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **62**（尚未清零）；
+- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **57**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 

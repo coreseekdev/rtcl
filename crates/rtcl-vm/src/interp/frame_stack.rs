@@ -161,11 +161,89 @@ impl FrameStack {
         Ok(header)
     }
 
+    pub fn push_call(
+        &mut self,
+        desc: FrameDesc,
+        pc: CodeAddr,
+        ns: u32,
+        flags: u16,
+        params: &[Value],
+    ) -> Result<FrameHeader, FrameStackError> {
+        if params.len() > desc.params as usize {
+            return Err(FrameStackError::Bounds);
+        }
+        let header = self.push_frame(desc, pc, ns, flags)?;
+        let fp = header.fp as usize;
+        for (i, value) in params.iter().enumerate() {
+            self.words[fp + i] = value.clone();
+        }
+        Ok(header)
+    }
+
     pub fn pop_frame(&mut self) -> Result<FrameHeader, FrameStackError> {
         let header = self.frames.pop().ok_or(FrameStackError::Empty)?;
         self.descs.pop();
         self.words.truncate(header.fp as usize);
         Ok(header)
+    }
+
+    #[inline]
+    pub fn caller(&self) -> Option<&FrameHeader> {
+        let n = self.frames.len();
+        (n >= 2).then(|| &self.frames[n - 2])
+    }
+
+    #[inline]
+    pub fn frame_at(&self, depth: usize) -> Option<&FrameHeader> {
+        self.frames.get(depth)
+    }
+
+    pub fn param_window(&self) -> Option<&[Value]> {
+        let desc = self.descs.last()?;
+        let frame = self.frames.last()?;
+        let start = frame.fp as usize;
+        let end = start + desc.params as usize;
+        self.words.get(start..end)
+    }
+
+    pub fn set_param(&mut self, index: usize, value: Value) -> Result<(), FrameStackError> {
+        let desc = self.descs.last().copied().ok_or(FrameStackError::Empty)?;
+        if index >= desc.params as usize {
+            return Err(FrameStackError::Bounds);
+        }
+        let frame = self.frames.last().copied().ok_or(FrameStackError::Empty)?;
+        let slot = self
+            .words
+            .get_mut(frame.fp as usize + index)
+            .ok_or(FrameStackError::Bounds)?;
+        *slot = value;
+        Ok(())
+    }
+
+    /// Pop the current frame and hand its return value to the caller's
+    /// operand window.  Capacity is checked before the frame is removed, so
+    /// an overflow leaves the stack unchanged.
+    pub fn return_frame(&mut self, value: Value) -> Result<(), FrameStackError> {
+        if self.frames.len() < 2 {
+            return Err(FrameStackError::Empty);
+        }
+        let caller_idx = self.frames.len() - 2;
+        let caller = self.frames[caller_idx];
+        let caller_desc = self.descs[caller_idx];
+        let base = caller.fp as usize + caller_desc.locals as usize;
+        let limit = base + caller_desc.max_stack as usize;
+        if caller.sp as usize >= limit {
+            return Err(FrameStackError::Overflow);
+        }
+        let header = self.pop_frame()?;
+        debug_assert_eq!(header.fp as usize, self.words.len());
+        let slot = self
+            .words
+            .get_mut(caller.sp as usize)
+            .ok_or(FrameStackError::Bounds)?;
+        *slot = value;
+        self.frames[caller_idx].sp += 1;
+        Ok(())
     }
 
     #[inline]
@@ -460,6 +538,90 @@ mod tests {
         assert_eq!(stack.current().unwrap().pc, CodeAddr::new(1, 0));
         assert!(stack.unwind_to(0).unwrap().len() == 1);
         assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn push_call_binds_params_into_local_window() {
+        let mut stack = FrameStack::new();
+        let header = stack
+            .push_call(
+                FrameDesc::new(2, 3, 1),
+                CodeAddr::new(1, 0),
+                0,
+                0,
+                &[Value::from_int(10), Value::from_int(20)],
+            )
+            .unwrap();
+        assert_eq!(header.fp, 0);
+        assert_eq!(header.sp, 3);
+        assert_eq!(stack.param_window().unwrap().len(), 2);
+        assert_eq!(stack.param_window().unwrap()[0].as_int(), Some(10));
+        assert_eq!(stack.local(1).and_then(Value::as_int), Some(20));
+        assert_eq!(stack.local(2).unwrap().is_unset(), true);
+        stack.set_param(1, Value::from_int(21)).unwrap();
+        assert_eq!(stack.local(1).and_then(Value::as_int), Some(21));
+        assert_eq!(
+            stack.set_param(2, Value::from_int(0)),
+            Err(FrameStackError::Bounds)
+        );
+        assert_eq!(
+            stack.push_call(
+                FrameDesc::new(1, 1, 0),
+                CodeAddr::new(2, 0),
+                0,
+                0,
+                &[Value::from_int(1), Value::from_int(2)],
+            ),
+            Err(FrameStackError::Bounds)
+        );
+    }
+
+    #[test]
+    fn return_frame_delivers_value_to_caller_operand_window() {
+        let mut stack = FrameStack::new();
+        stack
+            .push_call(
+                FrameDesc::new(1, 1, 2),
+                CodeAddr::new(1, 0),
+                0,
+                0,
+                &[Value::from_str("arg")],
+            )
+            .unwrap();
+        let inner = stack
+            .push_call(
+                FrameDesc::new(1, 2, 1),
+                CodeAddr::new(2, 0),
+                0,
+                0,
+                &[Value::from_str("x")],
+            )
+            .unwrap();
+        assert_eq!(stack.caller().unwrap().fp, 0);
+        assert_eq!(stack.frame_at(1).unwrap().fp, inner.fp);
+        stack.return_frame(Value::from_int(7)).unwrap();
+        assert_eq!(stack.depth(), 1);
+        assert_eq!(stack.pop_operand().unwrap().as_int(), Some(7));
+        assert_eq!(
+            stack.return_frame(Value::empty()),
+            Err(FrameStackError::Empty)
+        );
+    }
+
+    #[test]
+    fn return_frame_overflow_keeps_callee_frame() {
+        let mut stack = FrameStack::new();
+        stack
+            .push_frame(FrameDesc::new(0, 1, 0), CodeAddr::new(1, 0), 0, 0)
+            .unwrap();
+        stack
+            .push_frame(FrameDesc::new(0, 1, 0), CodeAddr::new(2, 0), 0, 0)
+            .unwrap();
+        assert_eq!(
+            stack.return_frame(Value::from_int(1)),
+            Err(FrameStackError::Overflow)
+        );
+        assert_eq!(stack.depth(), 2);
     }
 
     #[test]

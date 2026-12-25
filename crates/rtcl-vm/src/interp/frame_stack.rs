@@ -198,6 +198,48 @@ impl FrameStack {
         self.frames.get(depth)
     }
 
+    #[inline]
+    pub fn desc_at(&self, depth: usize) -> Option<FrameDesc> {
+        self.descs.get(depth).copied()
+    }
+
+    pub fn locals_at(&self, depth: usize) -> Option<&[Value]> {
+        let desc = self.descs.get(depth)?;
+        let frame = self.frames.get(depth)?;
+        let start = frame.fp as usize;
+        let end = start.checked_add(desc.locals as usize)?;
+        self.words.get(start..end)
+    }
+
+    pub fn local_at(&self, depth: usize, index: usize) -> Option<&Value> {
+        let desc = self.descs.get(depth)?;
+        if index >= desc.locals as usize {
+            return None;
+        }
+        let frame = self.frames.get(depth)?;
+        self.words.get(frame.fp as usize + index)
+    }
+
+    pub fn local_at_mut(&mut self, depth: usize, index: usize) -> Option<&mut Value> {
+        let desc = self.descs.get(depth)?;
+        if index >= desc.locals as usize {
+            return None;
+        }
+        let frame = self.frames.get(depth)?;
+        self.words.get_mut(frame.fp as usize + index)
+    }
+
+    pub fn operands_at(&self, depth: usize) -> Option<&[Value]> {
+        let desc = self.descs.get(depth)?;
+        let frame = self.frames.get(depth)?;
+        let base = (frame.fp as usize).checked_add(desc.locals as usize)?;
+        let end = frame.sp as usize;
+        if end < base || end > base.checked_add(desc.max_stack as usize)? {
+            return None;
+        }
+        self.words.get(base..end)
+    }
+
     pub fn param_window(&self) -> Option<&[Value]> {
         let desc = self.descs.last()?;
         let frame = self.frames.last()?;
@@ -574,6 +616,48 @@ mod tests {
             ),
             Err(FrameStackError::Bounds)
         );
+    }
+
+    #[test]
+    fn depth_indexed_locals_and_operands_views() {
+        let mut stack = FrameStack::new();
+        stack
+            .push_call(
+                FrameDesc::new(1, 2, 2),
+                CodeAddr::new(1, 0),
+                0,
+                0,
+                &[Value::from_str("outer")],
+            )
+            .unwrap();
+        stack.push_operand(Value::from_int(1)).unwrap();
+        stack.push_operand(Value::from_int(2)).unwrap();
+        stack
+            .push_call(
+                FrameDesc::new(1, 1, 1),
+                CodeAddr::new(2, 0),
+                0,
+                0,
+                &[Value::from_str("inner")],
+            )
+            .unwrap();
+        assert_eq!(stack.desc_at(0).unwrap().locals, 2);
+        assert_eq!(stack.locals_at(0).unwrap()[0].as_str(), "outer");
+        assert_eq!(stack.local_at(0, 1).unwrap().is_unset(), true);
+        assert_eq!(stack.local_at(1, 0).unwrap().as_str(), "inner");
+        assert!(stack.local_at(1, 1).is_none());
+        let ops: Vec<i64> = stack
+            .operands_at(0)
+            .unwrap()
+            .iter()
+            .map(|v| v.as_int().unwrap())
+            .collect();
+        assert_eq!(ops, vec![1, 2]);
+        assert!(stack.operands_at(1).unwrap().is_empty());
+        *stack.local_at_mut(0, 1).unwrap() = Value::from_str("filled");
+        assert_eq!(stack.local_at(0, 1).unwrap().as_str(), "filled");
+        assert!(stack.local_at_mut(1, 1).is_none());
+        assert!(stack.desc_at(2).is_none());
     }
 
     #[test]

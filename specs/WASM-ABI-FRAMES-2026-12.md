@@ -102,7 +102,9 @@
 - `FrameStack` 操作原语：`push_frame` / `pop_frame`（帧链+局部槽）、
   `push_call`（绑定参数窗口到局部槽前部）、`param_window`/`set_param`
   （参数窗访问）、`return_frame`（弹帧并把返回值推入调用者操作数窗，
-  容量先检后弹保证溢出原子性）、`caller`/`frame_at`（帧链查询）、
+  容量先检后弹保证溢出原子性）、`caller`/`frame_at`/`desc_at`（帧链查询）、
+  `locals_at`/`local_at`/`local_at_mut`/`operands_at`（按帧深度读取/改写
+  局部槽与操作数窗，越界返回 None）、
   `tailcall_frame`（复用当前帧槽，保留 `fp/caller_fp`，重置帧体）、
   `unwind_to`（异常展开至指定深度并回收字区）、局部槽与操作数越界检查
   （`FrameStackError::{InvalidDesc, Overflow, Underflow, Empty, Bounds}`）、

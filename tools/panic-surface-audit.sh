@@ -17,9 +17,13 @@ scan_strict() {
     fi
 }
 
-# Hardened wasm/JIT runtime surface: must stay free of raw borrow/lock panics.
+# Hardened wasm/JIT runtime surface and vendored third-party crates:
+# must stay free of raw borrow/lock panics.
 scan_strict "rtcl-jit" crates/rtcl-jit/src
 scan_strict "rtcl-wasm" crates/rtcl-wasm/src
+if [ -d vendor ]; then
+    scan_strict "vendor" vendor
+fi
 
 # Report (non-fatal for now) remaining production RefCell borrow sites.
 remaining=$(grep -rnE '\.(borrow|borrow_mut)\(\)' crates --include='*.rs' \
@@ -33,4 +37,4 @@ fi
 if [ "$fail" -ne 0 ]; then
     exit 1
 fi
-echo "panic-surface-audit: PASS (strict: rtcl-jit, rtcl-wasm)"
+echo "panic-surface-audit: PASS (strict: rtcl-jit, rtcl-wasm, vendor)"

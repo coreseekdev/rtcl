@@ -1071,6 +1071,7 @@ impl Interp {
         self.remove_tracked_module_commands(bare);
         self.runtime_modules.cleanup_module(bare);
         self.module_states.remove(bare);
+        self.invalidate(crate::interp::InvalidationReason::Sweep);
         Ok(true)
     }
 
@@ -1390,6 +1391,28 @@ mod tests {
         let unit_name = descriptor.name.clone();
         interp.register_module_bytecode_unit(&unit_name, Rc::new(unit));
         interp.register_module_bytecode_service(descriptor, &unit_name);
+    }
+
+    #[test]
+    fn runtime_module_unload_bumps_world_epoch() {
+        let mut interp = Interp::new();
+        let before = interp.tier1_epoch();
+        interp.register_runtime_module(RuntimeModuleDef {
+            name: "epoch".into(),
+            packages: Vec::new(),
+            autoload: Vec::new(),
+            requires: Vec::new(),
+            install: |interp| {
+                interp.register_command_emitter_prefix("epoch", "::epoch::", 1, |_, _| true);
+                Ok(())
+            },
+            uninstall: Some(|interp| {
+                interp.unregister_command_emitter("::epoch::x");
+            }),
+        });
+        assert!(interp.load_runtime_module("epoch").unwrap());
+        assert!(interp.unload_runtime_module("epoch").unwrap());
+        assert_eq!(interp.tier1_epoch(), before + 1);
     }
 
     #[test]

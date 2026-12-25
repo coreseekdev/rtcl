@@ -300,6 +300,7 @@ Frame body:
 | `e6c24b6a` | `FrameDesc` 增 `handler_pc`/`debug_id`（`with_handler`/`with_debug`）；`FrameStack` 增逐帧 `FrameRegisters { result, error }`（`result`/`set_result`/`take_result`/`error`/`set_error`/`take_error`，压/弹帧与快照同步、尾调用重置）+ 单测；rtcl-vm 999/0 |
 | `c917ef53` | OO 对象命名空间默认 `namespace path`（实例 `::oo::Helpers`、类 `::oo::Helpers ::oo`，用户设置优先）；`self`/`next`/`nextto`/`classvariable` 改经命名空间路径解析，删除虚拟表 helper 条目与 `ext.virtual.fallback`/`ext.namespace.helper_command_name` 兜底及死 helper；新增路径/方法清空回归测试；rtcl-oo 31/0、judge 97/0、sweep 0、probes 无新增 |
 | `151ad663` | 删除已无模块使用的 `ext.virtual.fallback` 核心钩子（`fallback_command` 及 eval 分支）；rtcl-vm 999/0、rtcl-oo 31/0、judge 97/0、sweep 0、crash-gate 无新增；`quick-gates 151ad663` 除既有基线项外全部 rc=0 |
+| `0c5fc2df` | `info commands` 的命名空间 path 合并仅用于非限定模式（`info commands ns::*` 不再混入 path 目标命令）；`info cmdtype` 为虚拟 `myclass` 补 `privateClass` 回退；扩展 OO 路径回归测试；rtcl-vm 999/0、rtcl-oo 31/0、judge 97/0、sweep 0 |
 
 ### 6.3 当前测试/审计基线
 

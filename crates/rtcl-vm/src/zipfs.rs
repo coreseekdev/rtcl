@@ -473,18 +473,45 @@ pub struct ZipFsState {
     next_id: u64,
 }
 
-#[derive(Clone)]
+struct ZipStateCell {
+    inner: RefCell<ZipFsState>,
+}
+
+impl ZipStateCell {
+    fn new(state: ZipFsState) -> Self {
+        Self {
+            inner: RefCell::new(state),
+        }
+    }
+
+    fn unit_ref(&self) -> std::cell::Ref<'_, ZipFsState> {
+        self.inner.borrow()
+    }
+
+    fn unit_mut(&self) -> std::cell::RefMut<'_, ZipFsState> {
+        self.inner.borrow_mut()
+    }
+}
+
 pub struct ZipFs {
     /// 单线程解释器/通道共享状态：`Rc<RefCell<..>>` 无 OS 锁。快照隔离
     /// 由 `ZipEntries` base(Rc)+delta 承担：clone 只复制小 mounts/delta
     /// 并共享只读目录 base。
-    inner: Rc<RefCell<ZipFsState>>,
+    inner: Rc<ZipStateCell>,
 }
 
 impl Default for ZipFs {
     fn default() -> Self {
         Self {
-            inner: Rc::new(RefCell::new(ZipFsState::default())),
+            inner: Rc::new(ZipStateCell::new(ZipFsState::default())),
+        }
+    }
+}
+
+impl Clone for ZipFs {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Rc::clone(&self.inner),
         }
     }
 }
@@ -505,7 +532,7 @@ pub struct ZipStat {
 
 impl ZipFs {
     fn lock(&self) -> RefMut<'_, ZipFsState> {
-        let mut g = self.inner.borrow_mut();
+        let mut g = self.inner.unit_mut();
         if !g.pending.is_empty() {
             g.ensure_catalog();
         }
@@ -515,9 +542,9 @@ impl ZipFs {
     pub fn snapshot(&self) -> ZipFs {
         // 不触发 pending catalog 物化；clone 后的 ZipEntries 仍共享
         // 只读 base，只复制小 delta/mounts，父/子后续写各自落自己的状态。
-        let g = self.inner.borrow();
+        let g = self.inner.unit_ref();
         ZipFs {
-            inner: Rc::new(RefCell::new(g.clone())),
+            inner: Rc::new(ZipStateCell::new(g.clone())),
         }
     }
 
@@ -1573,7 +1600,7 @@ fn decode_entry(s: &ZipFsState, e: &ZipEntryData) -> Result<Vec<u8>, String> {
 }
 
 pub struct ZipChannel {
-    state: Rc<RefCell<ZipFsState>>,
+    state: Rc<ZipStateCell>,
     entry_name: String,
     mount_id: u64,
     data: Vec<u8>,
@@ -1603,7 +1630,7 @@ impl ZipChannel {
             return;
         }
         self.done = true;
-        let mut g = self.state.borrow_mut();
+        let mut g = self.state.unit_mut();
         let s = &mut *g;
         if let Some(e) = s.entries.get_mut(&self.entry_name) {
             let mut data = std::mem::take(&mut self.data);
@@ -1612,7 +1639,7 @@ impl ZipChannel {
         }
     }
     fn release(&mut self) {
-        let mut g = self.state.borrow_mut();
+        let mut g = self.state.unit_mut();
         let s = &mut *g;
         if let Some(m) = s.mounts.iter_mut().find(|m| m.id == self.mount_id) {
             if m.num_open > 0 {

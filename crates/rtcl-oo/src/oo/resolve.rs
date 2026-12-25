@@ -60,13 +60,11 @@ pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32>
 
 #[inline]
 pub(super) fn resolve_object_key(interp: &Interp, typed: &str) -> Option<String> {
-    resolve_object_key_id(interp, typed).map(|id| oo!(interp).name_of(id).to_string())
+    resolve_object_key_id(interp, typed).map(|id| oo_name_of(interp, id).to_string())
 }
 
 fn object_id(interp: &Interp, key: &str) -> Option<u32> {
-    oo!(interp)
-        .lookup_name(key)
-        .filter(|id| oo_obj_contains_id(interp, *id))
+    oo_lookup_name(interp, key).filter(|id| oo_obj_contains_id(interp, *id))
 }
 
 pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -> Option<u32> {
@@ -92,7 +90,7 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
             }
         }
     }
-    let (ns_id, typed_id) = (oo!(interp).lookup_name(ns), oo!(interp).lookup_name(typed));
+    let (ns_id, typed_id) = (oo_lookup_name(interp, ns), oo_lookup_name(interp, typed));
     if let (Some(ns_id), Some(typed_id)) = (ns_id, typed_id) {
         let keys = oo!(interp).caches.keys.take();
         let cached = keys.get(&(ns_id, typed_id)).copied();
@@ -235,7 +233,7 @@ pub(super) fn forced_export_names(interp: &Interp, key: &str) -> HashSet<String>
         for m in o.mixins() {
             chains.push(linearize(interp, m));
         }
-        chains.push(linearize(interp, st.name_of(o.class)));
+        chains.push(linearize(interp, oo_name_of(interp, o.class)));
         for chain in chains {
             for c in chain {
                 if let Some(cl) = oo_class_of(interp, &c) {
@@ -267,7 +265,7 @@ pub(super) fn push_class_entry(
     let Some((_, def)) = cls.methods.iter().find(|(n, _)| n == method) else {
         return;
     };
-    let cid = oo!(interp).lookup_name(class).expect("class interned");
+    let cid = oo_lookup_name(interp, class).expect("class interned");
     let internal = !def.exported
         && !def.private
         && !forced.contains(method)
@@ -334,7 +332,7 @@ fn prepend_private_entry(
             let def = private_def(o.methods(), method)?;
             Some((def, o.variables_opt().cloned()))
         }),
-        Owner::Class(cid) => oo_class_of(interp, oo!(interp).name_of(cid)).and_then(|c| {
+        Owner::Class(cid) => oo_class_of(interp, oo_name_of(interp, cid)).and_then(|c| {
             private_def(&c.methods, method).map(|def| (def, Some(Rc::clone(&c.variables))))
         }),
     };
@@ -387,14 +385,14 @@ pub(super) fn build_chain(
                 let in_class = |classes: &[String]| {
                     classes
                         .iter()
-                        .any(|c| oo!(interp).lookup_name(c) == Some(ctx_cid))
+                        .any(|c| oo_lookup_name(interp, c) == Some(ctx_cid))
                 };
                 let classes = obj
                     .mixins()
                     .iter()
                     .map(|m| linearize(interp, m))
                     .find(|chain| in_class(chain))
-                    .unwrap_or_else(|| linearize(interp, oo!(interp).name_of(obj.class)));
+                    .unwrap_or_else(|| linearize(interp, oo_name_of(interp, obj.class)));
                 in_class(&classes)
             }
         };
@@ -422,7 +420,7 @@ pub(super) fn build_chain(
             out.push(entry);
         }
     }
-    let cls_name = st.name_of(obj.class).to_string();
+    let cls_name = oo_name_of(interp, obj.class).to_string();
     drop(st);
     walk_class(&cls_name, &mut hidden, &mut out);
     out
@@ -443,7 +441,7 @@ fn full_walk_class(
             hidden.insert(h.clone());
         }
     });
-    let cid = st.lookup_name(class).expect("linearized class interned");
+    let cid = oo_lookup_name(interp, class).expect("linearized class interned");
     for (name, def) in &cls.methods {
         if out.iter().any(|(n, _)| n == name) || hidden.contains(name) {
             continue;
@@ -481,7 +479,7 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
             out.push((name.clone(), entry));
         }
     }
-    for c in linearize(interp, oo!(interp).name_of(obj.class)) {
+    for c in linearize(interp, oo_name_of(interp, obj.class)) {
         let mixins = oo_class_of(interp, &c)
             .map(|x| x.mixins.clone())
             .unwrap_or_default();
@@ -507,7 +505,7 @@ pub(super) fn owner_private_variables(
             (o.private_variables(), o.epoch)
         }
         Owner::Class(cid) => {
-            let cls = oo_class_of(interp, st.name_of(*cid))?;
+            let cls = oo_class_of(interp, oo_name_of(interp, *cid))?;
             (
                 &cls.private_variables[..],
                 oo_obj_get_by_id(interp, *cid).map_or(0, |o| o.epoch),
@@ -522,7 +520,7 @@ pub(super) fn owner_variables(interp: &Interp, owner: &Owner, key: &str) -> Opti
     match owner {
         Owner::Object => oo_obj_get(interp, key).and_then(|o| o.variables_opt().cloned()),
         Owner::Class(cid) => {
-            oo_class_of(interp, oo!(interp).name_of(*cid)).map(|c| Rc::clone(&c.variables))
+            oo_class_of(interp, oo_name_of(interp, *cid)).map(|c| Rc::clone(&c.variables))
         }
     }
 }

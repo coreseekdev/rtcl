@@ -126,8 +126,8 @@ fn builtin_eval(
         [one] => one.cl_locs(),
         _ => None,
     };
-    let eval_obj = oo_mut!(interp).intern_name(key);
-    let eval_method = oo_mut!(interp).intern_name("eval");
+    let eval_obj = oo_intern_name(interp, key);
+    let eval_method = oo_intern_name(interp, "eval");
     let eval_chain = Rc::clone(&oo!(interp).caches.empty_chain);
     let eval_depth = interp.frames.len();
     if let Some(active) = active_stack_mut(interp) {
@@ -818,7 +818,7 @@ pub(super) fn memoised_proc_def(
             let (proc_def, var_specs) = match promote {
                 Some(pair) => pair,
                 None => {
-                    let body = oo!(interp).name_of(def.body).to_string();
+                    let body = oo_name_of(interp, def.body).to_string();
                     let mut pd = method_proc_def(&body, &def.params, method, def.src.clone());
                     compile_method_proc(interp, &mut pd, &body);
                     let specs: Rc<[MethodVarSpec]> = Rc::from(method_var_specs(
@@ -1014,7 +1014,7 @@ pub(super) fn oo_variable_method(
 pub(super) fn object_ns_of(interp: &Interp, key: &str) -> String {
     oo_obj_get(interp, key).map_or_else(
         || "::".to_string(),
-        |o| oo!(interp).name_of(o.ns).to_string(),
+        |o| oo_name_of(interp, o.ns).to_string(),
     )
 }
 
@@ -1039,7 +1039,7 @@ pub(super) fn cache_entry_live(
 fn owner_ctx_id(interp: &Interp, owner: Option<Owner>, key: &str) -> u32 {
     owner
         .map(|o| match o {
-            Owner::Object => oo!(interp).lookup_name(key).unwrap_or(0),
+            Owner::Object => oo_lookup_name(interp, key).unwrap_or(0),
             Owner::Class(cid) => cid,
         })
         .unwrap_or(0)
@@ -1076,7 +1076,7 @@ pub(super) fn my_call_ctx(interp: &Interp, key: &str) -> Option<Owner> {
         return None;
     }
     match act.chain.get(act.index).map(|e| e.owner) {
-        Some(Owner::Object) => (st.name_of(act.obj) == key).then_some(Owner::Object),
+        Some(Owner::Object) => (oo_name_of(interp, act.obj) == key).then_some(Owner::Object),
         Some(Owner::Class(cid)) => Some(Owner::Class(cid)),
         None => None,
     }
@@ -1137,7 +1137,7 @@ fn dispatch_chain(
     }
     let mut entries: Vec<ChainEntry> = Vec::new();
     for (f, declarer) in &fdecl {
-        let declarer_id = oo!(interp).lookup_name(declarer);
+        let declarer_id = oo_lookup_name(interp, declarer);
         let (fchain, _) = chain_for(interp, key, f, true, None);
         for mut e in fchain.iter().cloned() {
             e.is_filter = true;
@@ -1196,7 +1196,7 @@ pub(super) fn invoke_method(
             lctx,
         ));
     }
-    let key_id = oo_mut!(interp).intern_name(key);
+    let key_id = oo_intern_name(interp, key);
     let ctx_id = owner_ctx_id(interp, if include_private { ctx } else { lctx }, key);
     let entry = cache_entry(
         interp, typed_val, method_val, key_id, method_id, ctx_id, &chain,
@@ -1236,7 +1236,7 @@ fn exec_unknown_chain(
     if uchain.is_empty() {
         return Ok(None);
     }
-    let key_id = oo_mut!(interp).intern_name(key);
+    let key_id = oo_intern_name(interp, key);
     exec_chain_entry(
         interp,
         key_id,
@@ -1264,7 +1264,7 @@ pub(super) fn invoke_unknown_chain(
     ctx: Option<Owner>,
     unknown_hdr: usize,
 ) -> Result<Value> {
-    if oo!(interp).lookup_name(key).is_none() {
+    if oo_lookup_name(interp, key).is_none() {
         oo_bail!(invalid typed);
     }
     let typed_val = Value::from_str(typed);
@@ -1306,8 +1306,8 @@ pub(super) fn chain_for(
     let kind = chain_kind(plain_class.is_some(), include_private);
     let ctxu = owner_ctx_id(interp, ctx, key);
     if let (Some(target), Some(method_id)) = (
-        plain_class.or_else(|| oo!(interp).lookup_name(key)),
-        oo!(interp).lookup_name(method),
+        plain_class.or_else(|| oo_lookup_name(interp, key)),
+        oo_lookup_name(interp, method),
     ) {
         let ck = ChainCacheKey {
             target,
@@ -1328,8 +1328,8 @@ pub(super) fn chain_for(
     } else {
         Rc::from(built)
     };
-    let target = plain_class.unwrap_or_else(|| oo_mut!(interp).intern_name(key));
-    let method_id = oo_mut!(interp).intern_name(method);
+    let target = plain_class.unwrap_or_else(|| oo_intern_name(interp, key));
+    let method_id = oo_intern_name(interp, method);
     let ck = ChainCacheKey {
         target,
         method: method_id,
@@ -1347,11 +1347,11 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
     let Some(key_id) = resolve_object_key_id(interp, typed) else {
         oo_bail!(invalid typed);
     };
-    if args.len() >= 2 && flag_contains(interp, oo!(interp).name_of(key_id), "torn_down") {
+    if args.len() >= 2 && flag_contains(interp, oo_name_of(interp, key_id), "torn_down") {
         return Err(torn_down_error(interp, args[1].as_str()));
     }
     if args.len() >= 2 {
-        let key_name = oo!(interp).name_of(key_id).to_string();
+        let key_name = oo_name_of(interp, key_id).to_string();
         let fast_ctx_id = match my_call_ctx(interp, &key_name) {
             Some(Owner::Class(cid)) => cid,
             _ => 0,
@@ -1437,7 +1437,7 @@ pub(super) fn all_object_props(interp: &Interp, key: &str, writable: bool) -> Ve
         for m in o.mixins() {
             find_class_props(interp, m, writable, &mut acc, 0);
         }
-        find_class_props(interp, oo!(interp).name_of(o.class), writable, &mut acc, 0);
+        find_class_props(interp, oo_name_of(interp, o.class), writable, &mut acc, 0);
     }
     acc.sort();
     acc
@@ -1580,8 +1580,8 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(
         .last()
         .and_then(|a| a.chain.get(a.index).map(|e| e.owner));
     let ns = match owner {
-        Some(Owner::Class(cid)) => oo_obj_get(interp, oo!(interp).name_of(cid))
-            .map(|x| oo!(interp).name_of(x.ns).to_string()),
+        Some(Owner::Class(cid)) => oo_obj_get(interp, oo_name_of(interp, cid))
+            .map(|x| oo_name_of(interp, x.ns).to_string()),
         _ => None,
     };
     let Some(ns) = ns else {
@@ -1615,8 +1615,8 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(
 pub(crate) fn active_obj_ns(interp: &Interp) -> Option<String> {
     let st = oo!(interp);
     let a = active_stack(interp).last()?;
-    let o = oo_obj_get(interp, st.name_of(a.obj))?;
-    Some(st.name_of(o.ns).to_string())
+    let o = oo_obj_get(interp, oo_name_of(interp, a.obj))?;
+    Some(oo_name_of(interp, o.ns).to_string())
 }
 #[inline]
 fn oo_callback_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -1646,7 +1646,7 @@ pub(crate) extern "Rust" fn cmd_oo_link(interp: &mut Interp, args: &[Value]) -> 
     if !my_exists {
         oo_bail!(msg "cannot link to non-existent callback handle".to_string());
     }
-    let owner = oo!(interp).name_of(act.obj).to_string();
+    let owner = oo_name_of(interp, act.obj).to_string();
     for raw in &args[1..] {
         let l = raw
             .as_list_strict()
@@ -1786,7 +1786,7 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
                 let c = st.caches.my_slots[i].as_ref().unwrap();
                 (c.key, c.method_id, Rc::clone(&c.chain))
             };
-            let ctx = my_call_ctx(interp, oo!(interp).name_of(key_id));
+            let ctx = my_call_ctx(interp, oo_name_of(interp, key_id));
             return exec_chain_cached(
                 interp,
                 key_id,
@@ -1876,7 +1876,7 @@ fn filtering_entry(act: &ActiveMethod) -> Result<&ChainEntry> {
 #[inline]
 fn self_class_value(interp: &mut Interp, act: &ActiveMethod, obj_name: &str) -> Result<Value> {
     match act.chain.get(act.index).map(|e| e.owner) {
-        Some(Owner::Class(cid)) => Ok(Value::from_str(oo!(interp).name_of(cid))),
+        Some(Owner::Class(cid)) => Ok(Value::from_str(oo_name_of(interp, cid))),
         Some(Owner::Object) => Err(oo_error(
             interp,
             ec::TCL_OO_UNMATCHED_CONTEXT,
@@ -1902,7 +1902,7 @@ fn self_next_value(interp: &Interp, act: &ActiveMethod) -> Value {
     };
     let owner = match e.owner {
         Owner::Object => String::new(),
-        Owner::Class(cid) => oo!(interp).name_of(cid).to_string(),
+        Owner::Class(cid) => oo_name_of(interp, cid).to_string(),
     };
     Value::from_list(&[Value::from_str(&owner), Value::from_str(&e.name)])
 }
@@ -1916,9 +1916,9 @@ fn self_filter_value(
     let e = filtering_entry(act)?;
     let (dname, dtype) = match e
         .filter_declarer
-        .filter(|id| oo_obj_get(interp, oo!(interp).name_of(*id)).is_some())
+        .filter(|id| oo_obj_get(interp, oo_name_of(interp, *id)).is_some())
     {
-        Some(id) => (oo!(interp).name_of(id).to_string(), "class"),
+        Some(id) => (oo_name_of(interp, id).to_string(), "class"),
         None => (obj_name.to_string(), "object"),
     };
     Ok(Value::from_list(&[
@@ -1936,7 +1936,7 @@ fn self_target_value(interp: &Interp, act: &ActiveMethod) -> Result<Value> {
         .ok_or_else(|| Error::Msg("not inside a filtering context".to_string()))?;
     let owner = match t.owner {
         Owner::Object => String::new(),
-        Owner::Class(cid) => oo!(interp).name_of(cid).to_string(),
+        Owner::Class(cid) => oo_name_of(interp, cid).to_string(),
     };
     Ok(Value::from_list(&[
         Value::from_str(&owner),
@@ -1947,7 +1947,7 @@ fn self_target_value(interp: &Interp, act: &ActiveMethod) -> Result<Value> {
 pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return match top_active(interp) {
-            Some(a) => Ok(Value::from_str(oo!(interp).name_of(a.obj))),
+            Some(a) => Ok(Value::from_str(oo_name_of(interp, a.obj))),
             None => Err(context_required(interp, "self")),
         };
     }
@@ -1966,8 +1966,8 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
         Some(a) => a,
         None => return Err(context_required(interp, "self")),
     };
-    let obj_name = oo!(interp).name_of(act.obj).to_string();
-    let method_name = oo!(interp).name_of(act.method).to_string();
+    let obj_name = oo_name_of(interp, act.obj).to_string();
+    let method_name = oo_name_of(interp, act.method).to_string();
     let entry_name = act
         .chain
         .get(act.index)
@@ -1979,7 +1979,7 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
 #[inline]
 pub(super) fn object_class_of(interp: &Interp, key: &str) -> String {
     oo_obj_get(interp, key)
-        .map(|o| oo!(interp).name_of(o.class).to_string())
+        .map(|o| oo_name_of(interp, o.class).to_string())
         .unwrap_or_default()
 }
 #[allow(clippy::too_many_arguments)]
@@ -2029,7 +2029,7 @@ pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> 
     let next_index = act.index + 1;
     if act.chain_invalid || next_index >= act.chain.len() {
         set_tcloo_next_inner(interp);
-        let msg = match oo!(interp).name_of(act.method) {
+        let msg = match oo_name_of(interp, act.method) {
             "destructor" => "no next destructor implementation",
             "constructor" => "no next constructor implementation",
             _ => "no next method implementation",
@@ -2046,7 +2046,7 @@ pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> 
 }
 #[inline]
 fn next_method_type(interp: &Interp, act: &ActiveMethod) -> &'static str {
-    match oo!(interp).name_of(act.method) {
+    match oo_name_of(interp, act.method) {
         "destructor" => "destructor",
         "constructor" => "constructor",
         _ => "method",

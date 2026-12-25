@@ -64,10 +64,10 @@ fn linked_keys_for_owner(interp: &Interp, table: &str, owner: &str) -> Vec<Strin
         .collect()
 }
 pub(super) fn oo_empty_id(interp: &Interp) -> u32 {
-    oo!(interp).lookup_name("").unwrap_or(0)
+    oo_lookup_name(interp, "").unwrap_or(0)
 }
 pub(super) fn oo_root_ns_id(interp: &Interp) -> u32 {
-    oo!(interp).lookup_name("::").unwrap_or(0)
+    oo_lookup_name(interp, "::").unwrap_or(0)
 }
 pub(super) fn slot_word(interp: &Interp, key: &str) -> Option<String> {
     interp.module_table_value(TBL_SLOT_WORDS, key, "")
@@ -445,9 +445,9 @@ fn ns_owner_key(ns: &str) -> (String, String) {
 pub(super) fn ns_owner(interp: &Interp, ns: &str) -> Option<String> {
     {
         let st = oo!(interp);
-        if let Some(id) = st.lookup_name(ns) {
+        if let Some(id) = oo_lookup_name(interp, ns) {
             if oo_obj_get_by_id(interp, id).is_some_and(|o| o.ns == id) {
-                return Some(st.name_of(id).to_string());
+                return Some(oo_name_of(interp, id).to_string());
             }
         }
     }
@@ -509,7 +509,8 @@ pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) {
 }
 
 pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
-    let caller_id = oo_mut!(interp).intern_name(interp.current_ns_name_str());
+    let ns_name = interp.current_ns_name_str().to_string();
+    let caller_id = oo_intern_name(interp, &ns_name);
     {
         let prev = scalar_u32(interp, "define_caller_ns");
         scalar_u32_set(interp, "define_caller_ns", Some(caller_id));
@@ -584,7 +585,7 @@ pub(super) fn class_delegate(interp: &Interp, class_key: &str) -> Option<u32> {
 }
 #[inline]
 pub(super) fn class_delegate_key(interp: &Interp, class_key: &str) -> Option<String> {
-    class_delegate(interp, class_key).map(|id| oo!(interp).name_of(id).to_string())
+    class_delegate(interp, class_key).map(|id| oo_name_of(interp, id).to_string())
 }
 
 macro_rules! does_not_refer {
@@ -653,7 +654,7 @@ fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
 }
 #[inline]
 fn method_body_name(interp: &Interp, def: MethodDef) -> String {
-    oo!(interp).name_of(def.body).to_string()
+    oo_name_of(interp, def.body).to_string()
 }
 #[inline]
 pub(crate) fn bytecode_lookup_object(interp: &Interp, typed: &str) -> Option<String> {
@@ -687,7 +688,7 @@ pub(crate) fn bytecode_ctor_dtor_body(interp: &Interp, key: &str, ctor: bool) ->
     } else {
         cp.destructor.as_ref()
     }?;
-    Some(oo!(interp).name_of(m.body).to_string())
+    Some(oo_name_of(interp, m.body).to_string())
 }
 
 fn reg_obj(interp: &mut Interp, key: &str, func: CommandFunc) {
@@ -749,14 +750,11 @@ fn register_boot_class(
     part: ClassPart,
 ) {
     let ns_str = format!("::oo::Obj{}", base + offset);
-    let (ns, kid, class) = {
-        let mut st = oo_mut!(interp);
-        (
-            st.intern_name(&ns_str),
-            st.intern_name(key),
-            st.intern_name("::oo::class"),
-        )
-    };
+    let (ns, kid, class) = (
+        oo_intern_name(interp, &ns_str),
+        oo_intern_name(interp, key),
+        oo_intern_name(interp, "::oo::class"),
+    );
     oo_obj_insert(
         interp,
         key,
@@ -801,7 +799,7 @@ pub(crate) fn init(interp: &mut Interp) {
         interp.ensure_ns_path(&ns);
     }
 
-    let _metaclass_id = oo_mut!(interp).intern_name("::oo::class");
+    let _metaclass_id = oo_intern_name(interp, "::oo::class");
     let root = ClassPart {
         defns_instance: Some("::oo::objdefine".to_string()),
         methods: builtin_methods(
@@ -866,11 +864,11 @@ pub(crate) fn init(interp: &mut Interp) {
         ("::oo::configuresupport::objwritableproperties", 14, "objwritableproperties", false),
     };
     interp.ensure_ns_path("::oo::configuresupport");
-    let slot_class_id = oo_mut!(interp).intern_name("::oo::Slot");
+    let slot_class_id = oo_intern_name(interp, "::oo::Slot");
     for &(key, offset, word, resolver) in &slots {
         let ns_str = boot_ns(offset);
-        let nid = oo_mut!(interp).intern_name(&ns_str);
-        let kid = oo_mut!(interp).intern_name(key);
+        let nid = oo_intern_name(interp, &ns_str);
+        let kid = oo_intern_name(interp, key);
         let mut obj = OoObject::new(nid, base + offset, slot_class_id);
         let mut methods = vec![
             (
@@ -2223,7 +2221,7 @@ fn refresh_virtual_commands(interp: &mut Interp) {
         let mut out = std::collections::BTreeSet::new();
         if let Some(map) = oo_object_map(&interp) {
             for obj in map.values() {
-                out.insert(st.name_of(obj.ns).to_string());
+                out.insert(oo_name_of(interp, obj.ns).to_string());
             }
         }
         out
@@ -2309,7 +2307,7 @@ fn refresh_namespace_predicates(interp: &mut Interp) {
         let mut out = std::collections::BTreeSet::new();
         if let Some(map) = oo_object_map(&interp) {
             for obj in map.values() {
-                out.insert(st.name_of(obj.ns).to_string());
+                out.insert(oo_name_of(interp, obj.ns).to_string());
             }
         }
         out
@@ -2673,7 +2671,14 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         rtcl_vm::interp::PageKind::Object,
         crate::oo::model::OoObjectMap::default(),
     );
+    let mut interner = rtcl_vm::interp::StringPages::new();
+    let _ = interner.intern("::");
+    let _ = interner.intern("");
+    let interner_page = interp
+        .code_pages
+        .alloc_typed_page(rtcl_vm::interp::PageKind::String, interner);
     let mut state = OoState::new();
+    state.interner_page = interner_page;
     state.active_page = active_page;
     state.proc_memo_page = proc_memo_page;
     state.objects_page = objects_page;
@@ -2915,9 +2920,14 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         interp.pkg.packages_ifneeded.remove(name);
     }
     interp.pkg.package_aliases.remove("oo");
-    let (active_page, proc_memo_page, objects_page) = {
+    let (active_page, proc_memo_page, objects_page, interner_page) = {
         let st = oo!(interp);
-        (st.active_page, st.proc_memo_page, st.objects_page)
+        (
+            st.active_page,
+            st.proc_memo_page,
+            st.objects_page,
+            st.interner_page,
+        )
     };
     if let Some(active) = interp
         .code_pages
@@ -2940,6 +2950,7 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         objects.clear();
     }
     interp.code_pages.retire_page(objects_page);
+    interp.code_pages.retire_page(interner_page);
     let _ = interp.take_module_state::<std::cell::RefCell<OoState>>("oo");
 
     interp.invalidate(InvalidationReason::TableMutated);

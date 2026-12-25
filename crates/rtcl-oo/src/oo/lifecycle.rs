@@ -26,7 +26,7 @@ pub(super) fn next_ns(interp: &mut Interp) -> u32 {
     let len = buf.len() - start;
     buf.copy_within(start.., 9);
     let s = core::str::from_utf8(&buf[..9 + len]).unwrap();
-    oo_mut!(interp).intern_name(s)
+    oo_intern_name(interp, s)
 }
 #[inline]
 pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
@@ -58,7 +58,7 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     let was_class = oo_is_class(interp, key);
     interp.invalidate(InvalidationReason::Tier1LeafRenamed { key });
     interp.invalidate(InvalidationReason::TableMutated);
-    let kid = oo!(interp).lookup_name(key);
+    let kid = oo_lookup_name(interp, key);
     oo_mut!(interp).caches.on_detach(kid, was_class);
     interp.cmd.object_remove(key);
     interp.note_delete_command(key);
@@ -91,7 +91,7 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
             interp.note_delete_command(&k);
         }
     }
-    let key_id = oo!(interp).lookup_name(key);
+    let key_id = oo_lookup_name(interp, key);
     if let Some(key_id) = key_id {
         if let Some(active) = active_stack_mut(interp) {
             for a in active.iter_mut() {
@@ -163,10 +163,10 @@ pub(super) fn create_class_delegate(
     class_ns: &str,
 ) -> (u32, u32) {
     let del_key_owned = format!("{class_ns}:: oo ::delegate");
-    let del_key_id = oo_mut!(interp).intern_name(&del_key_owned);
+    let del_key_id = oo_intern_name(interp, &del_key_owned);
     let del_ns_id = next_ns(interp);
     let del_epoch = oo!(interp).cur_obj_id(interp);
-    let oo_class_id = oo_mut!(interp).intern_name("::oo::class");
+    let oo_class_id = oo_intern_name(interp, "::oo::class");
     oo_obj_insert_by_id(
         interp,
         del_key_id,
@@ -214,7 +214,7 @@ pub(super) fn mixin_class_delegates(interp: &mut Interp, class_key: &str) {
     let super_delegates: Vec<String> = supers_snapshot
         .iter()
         .filter_map(|s| class_delegate(interp, s))
-        .map(|id| oo!(interp).name_of(id).to_string())
+        .map(|id| oo_name_of(interp, id).to_string())
         .collect();
     if let Some(del_cls) = oo_obj_get_mut_by_id(interp, del_id).and_then(|o| o.as_class_mut()) {
         for sd in super_delegates {
@@ -322,7 +322,7 @@ fn run_constructor(
     typed: &str,
     mid: &[&str],
 ) -> Result<()> {
-    let method_id = oo_mut!(interp).intern_name("constructor");
+    let method_id = oo_intern_name(interp, "constructor");
     begin_construct(interp, track_key);
     let r = exec_chain_simple(
         interp, key_id, method_id, chain, call_args, exec_typed, typed_val, false, None,
@@ -500,12 +500,12 @@ fn oo_create_inner(
     let ns_id = match ns_override {
         Some(ns) => {
             let _ = oo!(interp).alloc_obj_id(interp);
-            oo_mut!(interp).intern_name(ns)
+            oo_intern_name(interp, ns)
         }
         None => next_ns(interp),
     };
     let epoch = oo!(interp).cur_obj_id(interp);
-    let class_id = oo_mut!(interp).intern_name(class_key);
+    let class_id = oo_intern_name(interp, class_key);
     let obj = create_object_for(interp, class_key, ns_id, epoch, class_id, is_meta);
     oo_obj_insert(interp, canonical.as_str(), obj);
     with_oo_name(interp, ns_id, |interp, ns| {
@@ -538,7 +538,7 @@ fn oo_create_inner(
         let mut l0 = vec![Value::from_str(typed), Value::from_str("create")];
         l0.extend(rest.iter().cloned());
         interp.frame_level0_args = Some(rtcl_vm::interp::Level0View::from_owned(l0));
-        let key_id = oo_mut!(interp).intern_name(&canonical);
+        let key_id = oo_intern_name(interp, &canonical);
         run_constructor(
             interp,
             key_id,
@@ -579,7 +579,7 @@ pub(super) fn oo_new(
     let is_meta_new = !is_singleton && class_hierarchy_contains(interp, class_key, "::oo::class");
     let ns_id = next_ns(interp);
     let epoch = oo!(interp).cur_obj_id(interp);
-    let class_id = oo_mut!(interp).intern_name(class_key);
+    let class_id = oo_intern_name(interp, class_key);
     with_oo_name(interp, ns_id, |interp, ns| {
         let tail = &ns[6..]; /* "ObjN" */
         let need_cmd_gen_bump =
@@ -598,7 +598,7 @@ pub(super) fn oo_new(
             OoObject::new(ns_id, epoch, class_id)
         };
         oo_obj_insert_by_id(interp, ns_id, obj);
-        if let Some(oo_ns_id) = oo!(interp).lookup_name("::oo") {
+        if let Some(oo_ns_id) = oo_lookup_name(interp, "::oo") {
             oo!(interp).caches.evict_oo_ns_keys(oo_ns_id);
         }
         attach_object(interp, ns, ns, need_cmd_gen_bump);
@@ -686,7 +686,7 @@ fn ctor_cache_key(target: u32) -> ChainCacheKey {
 }
 #[inline]
 pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[ChainEntry]>> {
-    if let Some(cid) = oo!(interp).lookup_name(class_key) {
+    if let Some(cid) = oo_lookup_name(interp, class_key) {
         let mctr = scalar_u64(interp, "mutation_ctr");
         if let Some(chain) = oo!(interp).caches.get_chain(ctor_cache_key(cid), mctr) {
             return if chain.is_empty() { None } else { Some(chain) };
@@ -698,7 +698,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
         if let Some(cls) = oo_class_of(interp, &c) {
             if let Some(def) = &cls.constructor {
                 has_own_ctor = true;
-                let owner = Owner::Class(oo!(interp).lookup_name(&c).expect("class interned"));
+                let owner = Owner::Class(oo_lookup_name(interp, &c).expect("class interned"));
                 out.push(ChainEntry::new(
                     owner,
                     def.clone(),
@@ -708,7 +708,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
             }
         }
         if c == "::oo::class" && !has_own_ctor {
-            let oid = oo_mut!(interp).intern_name("::oo::class");
+            let oid = oo_intern_name(interp, "::oo::class");
             out.push(ChainEntry::new(
                 Owner::Class(oid),
                 builtin_method(interp, "class_ctor"),
@@ -722,7 +722,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
     } else {
         Rc::from(out)
     };
-    let cid = oo_mut!(interp).intern_name(class_key);
+    let cid = oo_intern_name(interp, class_key);
     let mctr = scalar_u64(interp, "mutation_ctr");
     oo_mut!(interp)
         .caches
@@ -749,7 +749,7 @@ pub(super) fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {
     for c in linearize(interp, class_key) {
         if let Some(cls) = oo_class_of(interp, &c) {
             if let Some(def) = &cls.destructor {
-                let owner = Owner::Class(oo!(interp).lookup_name(&c).expect("class interned"));
+                let owner = Owner::Class(oo_lookup_name(interp, &c).expect("class interned"));
                 out.push(ChainEntry::new(
                     owner,
                     def.clone(),
@@ -786,7 +786,7 @@ pub(super) fn object_is_instance_of(interp: &Interp, key: &str, class_key: &str)
     let Some(obj) = oo_obj_get(interp, key) else {
         return false;
     };
-    if class_hierarchy_contains(interp, st.name_of(obj.class), class_key) {
+    if class_hierarchy_contains(interp, oo_name_of(interp, obj.class), class_key) {
         return true;
     }
     obj.mixins()
@@ -892,10 +892,10 @@ pub(super) fn destroy_object_inner(
     };
     let mut dtor_error: Option<Error> = None;
     let mut dtor_result = Value::empty();
-    let chain: Rc<[ChainEntry]> = Rc::from(dtor_chain(interp, oo!(interp).name_of(class_key)));
+    let chain: Rc<[ChainEntry]> = Rc::from(dtor_chain(interp, oo_name_of(interp, class_key)));
     if !chain.is_empty() {
-        let key_id = oo_mut!(interp).intern_name(key);
-        let method_id = oo_mut!(interp).intern_name("destructor");
+        let key_id = oo_intern_name(interp, key);
+        let method_id = oo_intern_name(interp, "destructor");
         let typed_val = Value::from_str(key);
         interp.frame_level0_empty = true;
         let saved_log = match mode {
@@ -1000,9 +1000,9 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     if let Some(o) = removed_obj {
         let is_class = o.is_class();
         let ns_id = o.ns;
-        let ns_str = oo!(interp).name_of(ns_id).to_string();
-        let old_id = oo_mut!(interp).intern_name(oo_old.as_str());
-        let new_id = oo_mut!(interp).intern_name(oo_new.as_str());
+        let ns_str = oo_name_of(interp, ns_id).to_string();
+        let old_id = oo_intern_name(interp, oo_old.as_str());
+        let new_id = oo_intern_name(interp, oo_new.as_str());
         let ns_matches_new = oo_new.as_str() == ns_str.as_str();
         if !is_class && ns_matches_new {
             ns_owner_remove(interp, &ns_str);
@@ -1205,18 +1205,18 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         let del_key = o
             .as_class()
             .and_then(|cl| cl.delegate)
-            .map(|id| oo!(interp).name_of(id).to_string());
+            .map(|id| oo_name_of(interp, id).to_string());
         let del_part = del_key
             .as_deref()
             .and_then(|dk| oo_class_of(interp, dk).cloned());
-        let ns = oo!(interp).name_of(o.ns).to_string();
+        let ns = oo_name_of(interp, o.ns).to_string();
         let ic = o.is_class();
         (o, ns, ic, del_key, del_part)
     };
     let copy_id = oo!(interp).alloc_obj_id(interp);
     let new_ns = ns_override.unwrap_or_else(|| format!("::oo::Obj{copy_id}"));
     let mut copy = source;
-    copy.ns = oo_mut!(interp).intern_name(new_ns.as_str());
+    copy.ns = oo_intern_name(interp, new_ns.as_str());
     copy.epoch = copy_id;
     if let Some(cl) = copy.as_class_mut() {
         cl.delegate = None;
@@ -1248,9 +1248,9 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
     copy_object_globals(interp, &ns, &new_ns);
     let chain: Rc<[ChainEntry]> = Rc::from(build_chain(interp, &full, "<cloned>", true, None));
     if !chain.is_empty() {
-        let key_id = oo_mut!(interp).intern_name(&full);
-        let method_id = oo_mut!(interp).intern_name("<cloned>");
-        let src_val = Value::from_str(oo!(interp).name_of(src_id));
+        let key_id = oo_intern_name(interp, &full);
+        let method_id = oo_intern_name(interp, "<cloned>");
+        let src_val = Value::from_str(oo_name_of(interp, src_id));
         let r = {
             let mut rw_ctx = EnsRewriteGuard::arm(interp);
             let interp = &mut *rw_ctx;

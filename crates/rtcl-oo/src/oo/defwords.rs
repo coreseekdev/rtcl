@@ -119,7 +119,7 @@ pub(super) fn run_define_script(
 }
 #[inline]
 fn current_key_of_ns(interp: &Interp, ns_id: u32) -> Option<String> {
-    let ns = oo!(interp).name_of(ns_id).to_string();
+    let ns = oo_name_of(interp, ns_id).to_string();
     if let Some(owner) = ns_owner(interp, &ns) {
         return Some(owner);
     }
@@ -129,7 +129,7 @@ fn current_key_of_ns(interp: &Interp, ns_id: u32) -> Option<String> {
 #[inline]
 fn outer_caller_ns(interp: &Interp, default: &str) -> String {
     scalar_u32(interp, "define_caller_ns")
-        .map(|id| oo!(interp).name_of(id).to_string())
+        .map(|id| oo_name_of(interp, id).to_string())
         .unwrap_or_else(|| default.to_string())
 }
 #[inline]
@@ -173,7 +173,7 @@ pub(super) fn resolve_defns_ns(
         defns_collect(interp, m, &mut chain);
     }
     if let Some(o) = oo_obj_get(interp, target_key) {
-        let cls = oo!(interp).name_of(o.class).to_string();
+        let cls = oo_name_of(interp, o.class).to_string();
         defns_collect(interp, &cls, &mut chain);
     }
     for cls in &chain {
@@ -236,8 +236,8 @@ fn oo_define_cmd(interp: &mut Interp, args: &[Value], is_class: bool) -> Result<
     let ns_name = require_defns_ns(interp, &canonical, is_class)?;
     enter_namespace(interp, &ns_name);
     let caller_id = {
-        let mut st = oo_mut!(interp);
-        st.intern_name(interp.syms.borrow().get(prev))
+        let prev_name = interp.syms.borrow().get(prev).to_string();
+        oo_intern_name(interp, &prev_name)
     };
     let prev_caller = {
         let prev = scalar_u32(interp, "define_caller_ns");
@@ -346,9 +346,9 @@ pub(super) extern "Rust" fn cmd_oo_define_word(
 #[inline]
 pub(super) fn resolve_object_key_in_outer_context(interp: &Interp, typed: &str) -> Option<String> {
     let outer = scalar_u32(interp, "define_caller_ns")
-        .map(|id| oo!(interp).name_of(id).to_string())
+        .map(|id| oo_name_of(interp, id).to_string())
         .unwrap_or_else(|| current_ns_str(interp));
-    resolve_object_key_id_in(interp, &outer, typed).map(|id| oo!(interp).name_of(id).to_string())
+    resolve_object_key_id_in(interp, &outer, typed).map(|id| oo_name_of(interp, id).to_string())
 }
 
 #[inline]
@@ -687,7 +687,7 @@ fn tcl_method_def(
 ) -> MethodDef {
     MethodDef::new(
         params.into(),
-        oo_mut!(interp).intern_name(body),
+        oo_intern_name(interp, body),
         exported,
         private,
         MethodKind::Tcl,
@@ -967,7 +967,7 @@ fn class_demotion_victims(interp: &Interp, cname: &str, cid: u32) -> Vec<String>
             let is_sub = o.as_class().is_some_and(|c| {
                 c.superclasses
                     .iter()
-                    .any(|s| st.lookup_name(s) == Some(cid))
+                    .any(|s| oo_lookup_name(interp, s) == Some(cid))
             });
             is_sub || (o.class == cid && !o.is_class())
         })
@@ -1099,7 +1099,7 @@ fn arm_class(
     let Some(new_id) = resolve_object_key_id_in(interp, &caller, typed_cls) else {
         return Err(does_not_refer!(interp, true, typed_cls));
     };
-    let new_cls = oo!(interp).name_of(new_id).to_string();
+    let new_cls = oo_name_of(interp, new_id).to_string();
     if !oo_is_class(interp, &new_cls) {
         oo_bail!(interp; &ec::lookup_class(typed_cls); "the class of an object must be a class");
     }
@@ -1110,10 +1110,10 @@ fn arm_class(
     let was_class = oo_obj_get(interp, &cname).is_some_and(|o| o.is_class());
     let will_be_class = class_hierarchy_contains(interp, &new_cls, "::oo::class");
     if let Some(old_id) = old_cls {
-        let same_name = oo!(interp).name_of(old_id) == new_cls;
+        let same_name = oo_name_of(interp, old_id) == new_cls;
         if !same_name {
             if was_class && !will_be_class {
-                let cid = oo_mut!(interp).intern_name(&cname);
+                let cid = oo_intern_name(interp, &cname);
                 for k in class_demotion_victims(interp, &cname, cid) {
                     destroy_object_implicit(interp, &k, false)?;
                 }
@@ -1128,7 +1128,7 @@ fn arm_class(
                     }));
                 }
             }
-            let new_id = oo_mut!(interp).intern_name(&new_cls);
+            let new_id = oo_intern_name(interp, &new_cls);
             if let Some(o) = oo_obj_get_mut(interp, &cname) {
                 o.class = new_id;
             }
@@ -1456,7 +1456,7 @@ fn install_prop_script(
 ) -> Result<Value> {
     let def = MethodDef::tcl(
         parse_param_list(interp, params)?,
-        oo_mut!(interp).intern_name(body),
+        oo_intern_name(interp, body),
         false,
         false,
     );
@@ -1473,7 +1473,7 @@ pub(super) fn def_property(
     let configurable = match target {
         DefineTarget::Class(c) => oo_class_of(interp, c).is_some_and(|x| x.configurable),
         DefineTarget::Object(o) => oo_obj_get(interp, o.as_str()).is_some_and(|obj| {
-            oo_class_of(interp, oo!(interp).name_of(obj.class)).is_some_and(|c| c.configurable)
+            oo_class_of(interp, oo_name_of(interp, obj.class)).is_some_and(|c| c.configurable)
                 || obj.as_class().is_some_and(|c| c.configurable)
         }),
     };

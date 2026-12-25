@@ -244,10 +244,10 @@ pub(crate) enum Owner {
 
 pub(crate) fn method_exit_tag_for(interp: &Interp, a: &ActiveMethod) -> Option<String> {
     let st = oo!(interp);
-    let method = st.name_of(a.method);
+    let method = oo_name_of(interp, a.method);
     match a.chain.get(a.index)?.owner {
         Owner::Class(cid) => {
-            let c = st.name_of(cid);
+            let c = oo_name_of(interp, cid);
             Some(match method {
                 "destructor" => format!("class \"{c}\" destructor"),
                 "constructor" => format!("class \"{c}\" constructor"),
@@ -256,7 +256,7 @@ pub(crate) fn method_exit_tag_for(interp: &Interp, a: &ActiveMethod) -> Option<S
         }
         Owner::Object => Some(format!(
             "object \"{}\" method \"{method}\"",
-            st.name_of(a.obj)
+            oo_name_of(interp, a.obj)
         )),
     }
 }
@@ -268,14 +268,14 @@ pub(crate) fn frame_keys_for(
 ) -> Option<(String, &'static str, String)> {
     match a.chain.get(a.index)?.owner {
         Owner::Class(cid) => Some((
-            oo!(interp).name_of(a.method).to_string(),
+            oo_name_of(interp, a.method).to_string(),
             "class",
-            oo!(interp).name_of(cid).to_string(),
+            oo_name_of(interp, cid).to_string(),
         )),
         Owner::Object => Some((
-            oo!(interp).name_of(a.method).to_string(),
+            oo_name_of(interp, a.method).to_string(),
             "object",
-            oo!(interp).name_of(a.obj).to_string(),
+            oo_name_of(interp, a.obj).to_string(),
         )),
     }
 }
@@ -464,7 +464,7 @@ pub(super) fn with_oo_name<R>(
     id: u32,
     f: impl FnOnce(&mut Interp, &str) -> R,
 ) -> R {
-    let owned = oo!(interp).name_of(id).to_string();
+    let owned = oo_name_of(interp, id).to_string();
     if owned.len() <= 64 {
         let mut buf = [0u8; 64];
         buf[..owned.len()].copy_from_slice(owned.as_bytes());
@@ -674,11 +674,39 @@ impl OoCaches {
 /// All OO state, hanging off [`Interp`].
 #[derive(Debug, Default)]
 pub(crate) struct OoState {
-    pub interner: rtcl_vm::interp::StringPages,
+    pub interner_page: u32,
     pub objects_page: u32,
     pub active_page: u32,
     pub proc_memo_page: u32,
     pub caches: OoCaches,
+}
+
+pub(crate) fn oo_name_of<'a>(interp: &'a Interp, id: u32) -> &'a str {
+    let page_no = oo!(interp).interner_page;
+    interp
+        .code_pages
+        .typed::<rtcl_vm::interp::StringPages>(page_no)
+        .expect("OO interner page is allocated")
+        .get(to_sym_id(id))
+}
+
+pub(crate) fn oo_lookup_name(interp: &Interp, name: &str) -> Option<u32> {
+    let page_no = oo!(interp).interner_page;
+    interp
+        .code_pages
+        .typed::<rtcl_vm::interp::StringPages>(page_no)?
+        .lookup(name)
+        .map(perf_guard::SymId::as_u32)
+}
+
+pub(crate) fn oo_intern_name(interp: &mut Interp, name: &str) -> u32 {
+    let page_no = oo!(interp).interner_page;
+    interp
+        .code_pages
+        .typed_mut::<rtcl_vm::interp::StringPages>(page_no)
+        .expect("OO interner page is allocated")
+        .intern(name)
+        .as_u32()
 }
 
 pub(crate) type OoObjectMap = FxMapK<u32, OoObject>;
@@ -694,10 +722,8 @@ pub(crate) fn oo_object_map_mut(interp: &mut Interp) -> Option<&mut OoObjectMap>
 }
 
 pub(crate) fn oo_obj_insert(interp: &mut Interp, key: &str, value: OoObject) -> Option<OoObject> {
-    let (page_no, id) = {
-        let mut st = oo_mut!(interp);
-        (st.objects_page, st.intern_name(key))
-    };
+    let page_no = oo!(interp).objects_page;
+    let id = oo_intern_name(interp, key);
     interp
         .code_pages
         .typed_mut::<OoObjectMap>(page_no)?
@@ -725,10 +751,8 @@ pub(crate) fn oo_obj_contains_id(interp: &Interp, id: u32) -> bool {
 }
 
 pub(crate) fn oo_obj_get<'a>(interp: &'a Interp, key: &str) -> Option<&'a OoObject> {
-    let (page_no, id) = {
-        let st = oo!(interp);
-        (st.objects_page, st.lookup_name(key)?)
-    };
+    let page_no = oo!(interp).objects_page;
+    let id = oo_lookup_name(interp, key)?;
     interp.code_pages.typed::<OoObjectMap>(page_no)?.get(&id)
 }
 
@@ -738,10 +762,8 @@ pub(crate) fn oo_obj_get_by_id(interp: &Interp, id: u32) -> Option<&OoObject> {
 }
 
 pub(crate) fn oo_obj_get_mut<'a>(interp: &'a mut Interp, key: &str) -> Option<&'a mut OoObject> {
-    let (page_no, id) = {
-        let st = oo!(interp);
-        (st.objects_page, st.lookup_name(key)?)
-    };
+    let page_no = oo!(interp).objects_page;
+    let id = oo_lookup_name(interp, key)?;
     interp
         .code_pages
         .typed_mut::<OoObjectMap>(page_no)?
@@ -757,12 +779,9 @@ pub(crate) fn oo_obj_get_mut_by_id(interp: &mut Interp, id: u32) -> Option<&mut 
 }
 
 pub(crate) fn oo_obj_contains(interp: &Interp, key: &str) -> bool {
-    let (page_no, id) = match {
-        let st = oo!(interp);
-        st.lookup_name(key).map(|id| (st.objects_page, id))
-    } {
-        Some(pair) => pair,
-        None => return false,
+    let page_no = oo!(interp).objects_page;
+    let Some(id) = oo_lookup_name(interp, key) else {
+        return false;
     };
     interp
         .code_pages
@@ -771,10 +790,8 @@ pub(crate) fn oo_obj_contains(interp: &Interp, key: &str) -> bool {
 }
 
 pub(crate) fn oo_obj_remove(interp: &mut Interp, key: &str) -> Option<OoObject> {
-    let (page_no, id) = {
-        let st = oo!(interp);
-        (st.objects_page, st.lookup_name(key)?)
-    };
+    let page_no = oo!(interp).objects_page;
+    let id = oo_lookup_name(interp, key)?;
     interp
         .code_pages
         .typed_mut::<OoObjectMap>(page_no)?
@@ -905,13 +922,7 @@ impl OoState {
     }
 
     pub(crate) fn new() -> Self {
-        let mut interner = rtcl_vm::interp::StringPages::new();
-        let _ = interner.intern("::");
-        let _ = interner.intern("");
-        OoState {
-            interner,
-            ..Default::default()
-        }
+        Self::default()
     }
 
     #[inline]
@@ -920,19 +931,6 @@ impl OoState {
             return 0;
         };
         counter.replace(counter.get() + 1) + 1
-    }
-
-    #[inline]
-    pub(crate) fn name_of(&self, id: u32) -> &str {
-        self.interner.get(to_sym_id(id))
-    }
-    #[inline]
-    pub(crate) fn lookup_name(&self, s: &str) -> Option<u32> {
-        self.interner.lookup(s).map(perf_guard::SymId::as_u32)
-    }
-    #[inline]
-    pub(crate) fn intern_name(&mut self, s: &str) -> u32 {
-        self.interner.intern(s).as_u32()
     }
 }
 
@@ -990,7 +988,7 @@ impl StateWriter {
             Owner::Object => self.u8(0),
             Owner::Class(cid) => {
                 self.u8(1);
-                self.str(&oo!(interp).name_of(cid));
+                self.str(&oo_name_of(interp, cid));
             }
         }
     }
@@ -1041,7 +1039,7 @@ impl StateWriter {
             self.str(name);
             self.opt_str(default.as_deref());
         }
-        self.str(&oo!(interp).name_of(def.body));
+        self.str(&oo_name_of(interp, def.body));
         self.bool(def.exported);
         self.bool(def.private);
         self.method_kind(&def.kind);
@@ -1082,15 +1080,15 @@ impl StateWriter {
         match entry.filter_declarer {
             Some(id) => {
                 self.u8(1);
-                self.str(&oo!(interp).name_of(id));
+                self.str(&oo_name_of(interp, id));
             }
             None => self.u8(0),
         }
     }
 
     fn active(&mut self, interp: &Interp, active: &ActiveMethod) {
-        self.str(&oo!(interp).name_of(active.obj));
-        self.str(&oo!(interp).name_of(active.method));
+        self.str(&oo_name_of(interp, active.obj));
+        self.str(&oo_name_of(interp, active.method));
         self.u32(active.chain.len() as u32);
         for entry in active.chain.iter() {
             self.chain_entry(interp, entry);
@@ -1168,7 +1166,7 @@ impl<'a> StateReader<'a> {
     }
 
     fn intern(interp: &mut Interp, s: &str) -> u32 {
-        oo_mut!(interp).intern_name(s)
+        oo_intern_name(interp, s)
     }
 
     fn owner(&mut self, interp: &mut Interp) -> Option<Owner> {

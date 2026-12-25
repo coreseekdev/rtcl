@@ -111,7 +111,8 @@ impl Interp {
         }
     }
     fn loc_var(&self, loc: &VarLoc) -> Option<&Var> {
-        self.loc_table(loc)?.get(loc.base_name(&self.syms.borrow()))
+        let base = self.loc_name(loc);
+        self.loc_table(loc)?.get(base.as_str())
     }
     fn trace_set_mut_loc(&mut self, loc: &VarLoc) -> Option<&mut super::vararena::TraceSet> {
         self.loc_var_mut(loc)?.traces.as_deref_mut()
@@ -134,8 +135,9 @@ impl Interp {
         !frame.upvars.is_empty() && frame.upvar_contains(&self.syms, name)
     }
     fn loc_is_array(&self, loc: &VarLoc) -> bool {
+        let base = self.loc_name(loc);
         self.loc_table(loc)
-            .is_some_and(|t| t.is_array_base(loc.base_name(&self.syms.borrow())))
+            .is_some_and(|t| t.is_array_base(base.as_str()))
     }
     fn loc_elem_get(&self, loc: &VarLoc, index: &str) -> Option<&Value> {
         self.loc_subtable(loc)?
@@ -144,12 +146,15 @@ impl Interp {
             .map(|v| &v.value)
     }
     fn loc_elem_insert(&mut self, loc: &VarLoc, index: &str, value: Value) -> bool {
+        let base = self.loc_name(loc);
         match loc {
             VarLoc::Global(n) => self.global_elem_insert(n, index, value),
             VarLoc::Frame(i, _) | VarLoc::FrameOwned(i, _) => {
-                self.frames.get_mut(*i).is_some_and(|f| {
-                    frame_elem_insert(f, loc.base_name(&self.syms.borrow()), index, value)
-                })
+                let inserted = self
+                    .frames
+                    .get_mut(*i)
+                    .is_some_and(|f| frame_elem_insert(f, base.as_str(), index, value));
+                inserted
             }
             VarLoc::Missing => false,
         }
@@ -263,8 +268,8 @@ impl Interp {
         self.array_host_ref(&self.resolve_loc_read(name))
     }
     fn array_host_ref(&self, loc: &VarLoc) -> Option<VarRef> {
-        self.loc_table(loc)?
-            .resolve(loc.base_name(&self.syms.borrow()))
+        let base = self.loc_name(loc);
+        self.loc_table(loc)?.resolve(base.as_str())
     }
     pub fn list_frame_locals(&self, include_links: bool) -> Vec<String> {
         self.var_frame_idx()
@@ -554,7 +559,7 @@ pub fn frame_local_remove(f: &mut CallFrame, key: &str) -> Option<Value> {
 // 是 UTF-8。64 字节封顶：更长的名字回落全链（正确性不变，慢一点）。
 
 /// 拼出 `<ns>::<name>`（`ns` 恒规整形 `::x`——与 ns_var_declared 的
-/// `&self.syms.borrow().get(self.current_namespace)[2..]` 同一拆法），返回入缓冲的切片。
+/// `self.sym_str(self.current_namespace)[2..]` 同一拆法），返回入缓冲的切片。
 fn stack_ns_key<'b>(ns: &str, name: &str, buf: &'b mut [u8]) -> Option<&'b str> {
     let base = &ns[2..];
     let len = base.len() + 2 + name.len();
@@ -650,12 +655,13 @@ impl Interp {
                 Some(set)
             }
             VarLoc::Frame(i, n) => {
+                let var_name = self.sym_str(*n);
                 let var = self
                     .frames
                     .get_mut(*i)
                     .expect("frame alive at registration")
                     .vt
-                    .entry_ensure(self.syms.borrow().get(*n));
+                    .entry_ensure(var_name.as_str());
                 let (created, set) = var.traces_ensure();
                 if created {
                     self.debug.n_trace_hosts += 1;
@@ -1499,9 +1505,7 @@ impl Interp {
                         var_name,
                     } => VarLoc::Frame(*frame_index, *var_name),
                     UpvarLink::Dead { .. } => self
-                        .syms
-                        .borrow()
-                        .lookup(name)
+                        .sym_lookup(name)
                         .map_or(VarLoc::Missing, |sym| VarLoc::Frame(idx, sym)),
                 };
             }
@@ -1675,10 +1679,11 @@ impl Interp {
                 self.global_mark_array(n, Some(0));
             }
             VarLoc::Frame(i, n) => {
+                let name = self.sym_str(*n);
                 if let Some(f) = self.frames.get_mut(*i) {
                     // D1 步骤 2/3：数组基位走 vt（frame_local_mark_array
                     // ——权威位 + 计数 + 子表）。
-                    frame_local_mark_array(f, self.syms.borrow().get(*n));
+                    frame_local_mark_array(f, name.as_str());
                 }
             }
             VarLoc::FrameOwned(i, n) => {
@@ -2140,8 +2145,9 @@ impl Interp {
                     frame_index,
                     var_name,
                 } => {
+                    let name = self.sym_str(var_name);
                     if let Some(f) = self.frames.get_mut(frame_index) {
-                        frame_local_remove(f, self.syms.borrow().get(var_name));
+                        frame_local_remove(f, name.as_str());
                     }
                 }
                 // Unset through a dead alias keeps its pre-deletion
@@ -3492,7 +3498,7 @@ impl Interp {
                 // C1：eval 级别名 = 根表条目链接记录（旁表退役）。
                 None => self
                     .link_follow(base.as_str())
-                    .map(|t| UpvarLink::Global(self.syms.borrow_mut().intern(t.as_str()))),
+                    .map(|t| UpvarLink::Global(self.sym_intern_shared(t.as_str()))),
             };
             match next {
                 Some(UpvarLink::Global(g)) => {
@@ -4565,14 +4571,11 @@ impl Interp {
     /// Is `name` (plain, no `::`) declared by the current namespace's
     /// `variable` command?
     fn ns_var_declared(&self, name: &str) -> bool {
-        let key = format!(
-            "{}::{}",
-            &self.syms.borrow().get(self.current_namespace)[2..],
-            name
-        );
+        let cur = self.sym_str(self.current_namespace);
+        let key = format!("{}::{}", &cur[2..], name);
         self.ns
             .namespaces
-            .get(self.syms.borrow().get(self.current_namespace))
+            .get(cur.as_str())
             .map(|info| info.variables.contains(&key))
             .unwrap_or(false)
     }
@@ -4973,10 +4976,12 @@ impl Interp {
                 .root_mut()
                 .get_mut(n)
                 .is_some_and(|v| v.elem_take(index).is_some()),
-            VarLoc::Frame(i, _) | VarLoc::FrameOwned(i, _) => self
-                .frames
-                .get_mut(*i)
-                .is_some_and(|f| frame_elem_remove(f, loc.base_name(&self.syms.borrow()), index)),
+            VarLoc::Frame(i, _) | VarLoc::FrameOwned(i, _) => {
+                let base = self.loc_name(loc);
+                self.frames
+                    .get_mut(*i)
+                    .is_some_and(|f| frame_elem_remove(f, base.as_str(), index))
+            }
             VarLoc::Missing => false,
         }
     }

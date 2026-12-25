@@ -997,6 +997,9 @@ pub struct Interp {
     /// [`components::CompileCache`]，字段文档随迁——耦合族清单第 1 条）。
     pub cc: components::CompileCache,
     pub pages: PageTable,
+    /// 帧栈页句柄（M2）：懒分配的统一 `PageKind::Stack` 页，承载
+    /// [`frame_stack::FrameStack`]；`None` 表示尚未创建。
+    pub frame_stack_page: Option<page_table::PageId>,
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
     /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
     /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
@@ -1558,6 +1561,7 @@ impl Interp {
             base_site_hints: core::array::from_fn(|_| Cell::new(NO_SITE_HINT)),
             cc: components::CompileCache::default(),
             pages: PageTable::default(),
+            frame_stack_page: None,
             canonical_builtins: core::cell::OnceCell::new(),
             in_locals_unit: false,
             limits: components::LimitState::new(default_max_call_depth()),

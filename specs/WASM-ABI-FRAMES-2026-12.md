@@ -103,6 +103,11 @@
   `sp` 为操作数栈顶下一空位；`pc` 使用统一代码页地址 `CodeAddr`；
   `return_pc` 记录调用者返回地址（根帧为 `CodeAddr::INVALID`，压帧取自
   调用者当前 `pc`，尾调用保留原返回地址，`return_pc`/`set_return_pc` 可读写）。
+- `Interp.frame_stack_page: Option<PageId>`：帧栈懒分配在统一页表的
+  `PageKind::Stack` typed 页中（`Interp::ensure_frame_stack_page` /
+  `with_frame_stack` / `with_frame_stack_mut` / `release_frame_stack_page`，
+  回收走 retire→release→recycle），为后续 `call_proc`/协程/OO active 接入
+  提供页句柄。
 - `FrameStack` 操作原语：`push_frame` / `pop_frame`（帧链+局部槽）、
   `push_call`（绑定参数窗口到局部槽前部）、`param_window`/`set_param`
   （参数窗访问）、`return_frame`（弹帧并把返回值推入调用者操作数窗，

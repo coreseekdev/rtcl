@@ -1,4 +1,5 @@
-use super::page_table::CodeAddr;
+use super::page_table::{CodeAddr, PageId, PageKind};
+use super::Interp;
 use crate::value::Value;
 
 pub const INVALID_FRAME: u32 = u32::MAX;
@@ -517,6 +518,47 @@ impl FrameStack {
     }
 }
 
+impl Interp {
+    #[inline]
+    pub fn frame_stack_page(&self) -> Option<PageId> {
+        self.frame_stack_page
+    }
+
+    /// 确保当前解释器拥有帧栈页并返回句柄（首次调用懒分配）。
+    pub fn ensure_frame_stack_page(&mut self) -> PageId {
+        if let Some(page) = self.frame_stack_page {
+            return page;
+        }
+        let page = self
+            .pages
+            .alloc_typed_page_id(PageKind::Stack, FrameStack::new());
+        self.frame_stack_page = Some(page);
+        page
+    }
+
+    pub fn with_frame_stack<R>(&self, f: impl FnOnce(&FrameStack) -> R) -> Option<R> {
+        let page = self.frame_stack_page?;
+        self.pages.typed_by_id::<FrameStack>(page).map(f)
+    }
+
+    pub fn with_frame_stack_mut<R>(&mut self, f: impl FnOnce(&mut FrameStack) -> R) -> Option<R> {
+        let page = self.ensure_frame_stack_page();
+        self.pages.typed_mut_by_id::<FrameStack>(page).map(f)
+    }
+
+    /// 回收帧栈页（retire → release → recycle）；返回是否持有过该页。
+    pub fn release_frame_stack_page(&mut self) -> bool {
+        let Some(page) = self.frame_stack_page.take() else {
+            return false;
+        };
+        let page_no = page.page_no();
+        let retired = self.pages.retire_page(page_no);
+        self.pages.release_retired(page_no);
+        self.pages.recycle_released(page_no);
+        retired
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -852,6 +894,31 @@ mod tests {
             Err(FrameStackError::Overflow)
         );
         assert_eq!(stack.depth(), 2);
+    }
+
+    #[test]
+    fn interp_frame_stack_uses_lazy_typed_stack_page() {
+        let mut interp = Interp::new();
+        assert!(interp.frame_stack_page().is_none());
+        assert!(interp.with_frame_stack(|s| s.depth()).is_none());
+        interp
+            .with_frame_stack_mut(|stack| {
+                stack
+                    .push_frame(FrameDesc::new(0, 1, 1), CodeAddr::new(1, 0), 0, 0)
+                    .unwrap();
+            })
+            .unwrap();
+        assert_eq!(interp.with_frame_stack(|s| s.depth()), Some(1));
+        let page = interp.frame_stack_page().unwrap();
+        assert_eq!(
+            interp.pages.page_kind(page.page_no()),
+            Some(PageKind::Stack)
+        );
+        assert!(interp.release_frame_stack_page());
+        assert!(interp.frame_stack_page().is_none());
+        interp
+            .with_frame_stack_mut(|stack| assert_eq!(stack.depth(), 0))
+            .unwrap();
     }
 
     #[test]

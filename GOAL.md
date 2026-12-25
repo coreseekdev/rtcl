@@ -1,7 +1,7 @@
 # rtcl GOAL：OO 去状态化、统一页表与调用栈架构
 
 > 文档版本：2026-12-25  
-> 当前开发分支：`refactor/delete-oo-state`（HEAD `35e68f96`，已推送）  
+> 当前开发分支：`refactor/delete-oo-state`（HEAD `53055013`，已推送）  
 > 主线基线：`feat/wasm-world`（`13d40751`）  
 > 对照项目：Tcl 9.1.0（oracle `.refer/tcl910/inst/bin/tclsh9.1`）  
 > 主构建目标：`wasm32-unknown-unknown`，同时保持 native 测试/门禁可用  
@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-26，HEAD `35e68f96`）
+## 6. 当前基线（2026-12-26，HEAD `53055013`）
 
 ### 6.1 分支与工作树状态
 
@@ -309,17 +309,18 @@ Frame body:
 | `c172ba3b` | 修复 `unset` 错误 INNER 名选择：`unset_name` 按 `locals_mode` 取 `unsetScalar/unsetArray` 或 `unsetStk/unsetArrayStk`（原表反向，namespace eval 体等非 locals 单元误报 `unsetScalar`）；修复 crash-gate `d27_ns_body`（125→127 pass，残留 7 项：`b03_alias_loop`/`b09_json_decode`/`b10_json_encode`/`d14_wait`）；rtcl-vm 1001/0、rtcl-oo 34/0、judge 97/0、sweep 0、probes NEW DIFF 0、workspace 78 targets RC=0 |
 | `49f50f32` | 通用 runtime module 卸载收口：`unload_runtime_module` 清理后无条件 `invalidate(Sweep)`（撤销 emitter/表项后 bump `tier1_epoch`、失效旧编译缓存），新增 `runtime_module_unload_bumps_world_epoch` 单测；rtcl-vm 1002/0、rtcl-oo 34/0、judge 97/0、sweep 0、probes NEW DIFF 0、crash-gate 127/7（无新增）、workspace 78 targets 绿（CAPI 分配地址断言单例重跑通过） |
 | `35e68f96` | M2 帧头寄存器补全：`FrameHeader` 增 `return_pc: CodeAddr`（根帧 `INVALID`，压帧取调用者当前 `pc`，尾调用保留返回地址），新增 `return_pc`/`set_return_pc` 与 `frame_header_return_pc_tracks_call_and_tailcall` 单测；`specs/WASM-ABI-FRAMES-2026-12.md` §4 同步；rtcl-vm 1003/0（frame_stack 13）、rtcl-oo 34/0、judge 97/0、probes 全绿、workspace 78 targets RC=0 |
+| `53055013` | M2 帧栈页接入：`Interp` 增 `frame_stack_page: Option<PageId>`，FrameStack 懒分配于统一页表 `PageKind::Stack` typed 页，新增 `frame_stack_page`/`ensure_frame_stack_page`/`with_frame_stack`/`with_frame_stack_mut`/`release_frame_stack_page`（retire→release→recycle）及单测；`specs/WASM-ABI-FRAMES-2026-12.md` §4 同步；rtcl-vm 1004/0（frame_stack 14）、rtcl-oo 34/0、judge 97/0、probes 全绿、workspace 78 targets RC=0 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**1003 passed / 0 failed**（含 frame_stack 13、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1、errorCode 引用/跨 interp 派生 2、模块卸载 epoch bump 1）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**1004 passed / 0 failed**（含 frame_stack 14、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1、errorCode 引用/跨 interp 派生 2、模块卸载 epoch bump 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**34 passed / 0 failed**（含 `renaming_my_hides_my_command`、`extension_info_hook_preserves_caller_site_provenance`、`internal_extension_steps_stay_out_of_exec_traces`）；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **14**（尚未清零）；
 - `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；
 - `bash judge/sweep.sh`：**total-diffs: 0**；
 - `bash judge/crash-gate.sh`：**127 pass / 7 fail**（基线 `13d40751`：119 pass / 15 fail；`d15_tailcall_words`、`d21_interp_family`、`d22_string_map`、`d27_ns_body` 已修复，残留 `b03_alias_loop`/`b09_json_decode`/`b10_json_encode`/`d14_wait`）；
 - `node judge/crash-wasm.mjs`（默认 wasm-perf 构建）：**52/52 PASS**；`cargo test --workspace --no-fail-fast -j 1`：**全绿**；
-- `bash judge/gates/quick-gates.sh 151ad663`：除既有基线失败（crash-gate 13、vm-embedded 6、perf-lint policy）外全部 rc=0；2026-12-26 本批复跑 judge 97/0、sweep 0、crash-gate 127/7（残留 7 项基线）、probes NEW DIFF 0（全部 active probes 通过基线对比）、audit 14 PASS、workspace 78 targets 全绿、wasm crash gate 52/52 PASS；
+- `bash judge/gates/quick-gates.sh 35e68f96`：除既有基线失败（crash-gate 7 项、vm-embedded 6 项、perf-lint policy rc=2）外全部 rc=0（judge/vm-lib/vm-lib-nostd/wasm-lib/check-*/wasm32/minimal-default/tcl-stdlib/relocated-bin/zlib-layout/fcmd/error/trace/boundaries/fuzz/bench 均 rc=0）；2026-12-26 本批复跑 judge 97/0、sweep 0、crash-gate 127/7（残留 7 项基线）、probes NEW DIFF 0（全部 active probes 通过基线对比）、audit 14 PASS、workspace 78 targets 全绿、wasm crash gate 52/52 PASS；
 - 完整 acceptance 尚未在本分支重跑；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 

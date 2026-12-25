@@ -244,14 +244,14 @@ impl Interp {
             }
             let slot_mode = if let Some(code) = slot_code {
                 frame.slots.resize(code.locals().len(), Value::unset());
-                frame.slot_table = Some(Rc::clone(code));
-                frame.compiled = Some(Rc::clone(code));
+                frame.slot_table = def.compiled;
+                frame.compiled = def.compiled;
                 true
             } else {
                 frame.slot_table = None;
                 // frame.compiled 只服务 compiled-locals 语义面（info
                 // locals 名单/排序），与执行引擎无关。
-                frame.compiled = def_compiled_rc;
+                frame.compiled = def.compiled;
                 false
             };
 
@@ -1319,7 +1319,12 @@ impl Interp {
         n: usize,
     ) -> Option<Vec<crate::value::Value>> {
         let f = self.frames.last()?;
-        if !f.slot_table.as_ref().is_some_and(|t| Rc::ptr_eq(t, code)) || f.slots.len() < n {
+        if !f
+            .slot_table
+            .and_then(|a| self.code_pages.bytecode(a))
+            .is_some_and(|t| Rc::ptr_eq(t, code))
+            || f.slots.len() < n
+        {
             return None;
         }
         if f.has_aliased && f.slot_aliased.iter().take(n).any(|&st| st) {

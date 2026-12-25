@@ -904,7 +904,9 @@ fn link_private_var(interp: &mut Interp, fi: usize, name: &str, objkey: &str) ->
             return true;
         }
     }
-    let slot = interp.frames[fi].slot_index_of(name).map(|i| i as u32);
+    let slot = interp.frames[fi]
+        .slot_index_of(name, &interp.code_pages)
+        .map(|i| i as u32);
     let glink = UpvarLink::Global(interp.syms.borrow_mut().intern(objkey));
     interp.degrade_frame_link_sym(fi, name_sym, slot, &glink);
     if let Some(v) = interp

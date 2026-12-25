@@ -1053,7 +1053,7 @@ fn local_link_blocked(
     !f.upvars.contains_key(&local_sym)
         && (vars::frame_local_contains(f, local)
             || vars::frame_local_is_array(f, local)
-            || f.slot_value(local).is_some())
+            || f.slot_value(local, &interp.code_pages).is_some())
 }
 
 fn ensure_global_array(

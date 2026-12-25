@@ -581,14 +581,14 @@ pub struct CallFrame {
     pub level_transparent: bool,
     /// The compiled unit the slots belong to; its `locals()` table names
     /// slot i.  `Rc` — one bump per call, taken on degrade.
-    pub slot_table: Option<Rc<ByteCode>>,
+    pub slot_table: Option<CodeAddr>,
     /// The proc's compiled-locals table, in slot mode and out of it
     /// alike (it stays when the frame degrades).  It names the locals
     /// tclsh's compiler gave a slot in its compiledLocals array: their
     /// entry exists before the first `set` and after `unset`, and they
     /// are listed before the locals made at run time.  `Rc` — one bump
     /// per call.
-    pub compiled: Option<Rc<ByteCode>>,
+    pub compiled: Option<CodeAddr>,
     /// Deferred `tailcall` command, armed by the `tailcall` builtin and
     /// fired at frame exit — kept on the frame (not just the completion
     /// error) so a `catch` consuming the completion still lets it fire,
@@ -635,12 +635,12 @@ impl CallFrame {
     /// or table misses — the caller then takes its ordinary path).  A
     /// linear scan, like tclsh's compiledLocals lookup; tables are small
     /// (params + `set`/`incr` targets).
-    pub fn slot_index_of(&self, name: &str) -> Option<usize> {
+    pub fn slot_index_of(&self, name: &str, code_pages: &CodePages) -> Option<usize> {
         if self.slots.is_empty() {
             return None;
         }
-        self.slot_table
-            .as_ref()?
+        code_pages
+            .bytecode(self.slot_table?)?
             .locals()
             .iter()
             .position(|n| n == name)
@@ -648,15 +648,15 @@ impl CallFrame {
 
     /// Is `name` one of the proc's compiled locals (see
     /// [`Self::compiled`])?  A linear scan, for the cold paths only.
-    pub fn is_compiled_local(&self, name: &str) -> bool {
+    pub fn is_compiled_local(&self, name: &str, code_pages: &CodePages) -> bool {
         self.compiled
-            .as_ref()
+            .and_then(|a| code_pages.bytecode(a))
             .is_some_and(|t| t.locals().iter().any(|l| l == name))
     }
 
     /// Current value of the named slot (`None` when unset or absent).
-    pub fn slot_value(&self, name: &str) -> Option<&Value> {
-        let i = self.slot_index_of(name)?;
+    pub fn slot_value(&self, name: &str, code_pages: &CodePages) -> Option<&Value> {
+        let i = self.slot_index_of(name, code_pages)?;
         if self.has_aliased && self.slot_aliased.get(i).copied().unwrap_or(false) {
             return None;
         }

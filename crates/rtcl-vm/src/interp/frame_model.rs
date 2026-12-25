@@ -12,7 +12,7 @@
 //! 调试视图按 BP/SP + 符号表查询，而不是直接遍历内部物理帧字段。
 
 use super::vars;
-use super::{CallFrame, Interp};
+use super::{CallFrame, CodePages, Interp};
 use crate::value::Value;
 
 /// 一帧的局部槽符号表（槽下标 = 栈槽位置，名字顺序即编译期 locals 表）。
@@ -109,24 +109,32 @@ pub struct FrameCursor {
     pub symbols: Option<FrameSymbolTable>,
 }
 
-fn frame_symbols_from(f: &CallFrame) -> Option<FrameSymbolTable> {
+fn frame_symbols_from(f: &CallFrame, code_pages: &CodePages) -> Option<FrameSymbolTable> {
     let names = f
         .slot_table
-        .as_ref()
+        .and_then(|a| code_pages.bytecode(a))
         .map(|c| c.locals())
-        .or_else(|| f.compiled.as_ref().map(|c| c.locals()))
+        .or_else(|| {
+            f.compiled
+                .and_then(|a| code_pages.bytecode(a))
+                .map(|c| c.locals())
+        })
         .filter(|l| !l.is_empty())?;
     Some(FrameSymbolTable::from_slice(names))
 }
 
-fn frame_slot_height(f: &CallFrame) -> usize {
+fn frame_slot_height(f: &CallFrame, code_pages: &CodePages) -> usize {
     if !f.slots.is_empty() {
         f.slots.len()
     } else {
         f.slot_table
-            .as_ref()
+            .and_then(|a| code_pages.bytecode(a))
             .map(|c| c.locals().len())
-            .or_else(|| f.compiled.as_ref().map(|c| c.locals().len()))
+            .or_else(|| {
+                f.compiled
+                    .and_then(|a| code_pages.bytecode(a))
+                    .map(|c| c.locals().len())
+            })
             .unwrap_or(0)
     }
 }
@@ -142,7 +150,7 @@ impl Interp {
         let mut bp = sp;
         for f in &self.frames {
             bp = sp;
-            sp = sp.saturating_add(frame_slot_height(f) as u32);
+            sp = sp.saturating_add(frame_slot_height(f, &self.code_pages) as u32);
         }
         if self.frames.is_empty() {
             bp = sp;
@@ -172,7 +180,7 @@ impl Interp {
             Some(i) => self.frames.get(i)?,
             None => self.frames.last()?,
         };
-        frame_symbols_from(f)
+        frame_symbols_from(f, &self.code_pages)
     }
 
     /// 当前帧游标（BP/SP + 符号表）。
@@ -197,7 +205,7 @@ impl Interp {
         let mut bp = sp;
         for (i, fr) in self.frames.iter().enumerate() {
             bp = sp;
-            sp = sp.saturating_add(frame_slot_height(fr) as u32);
+            sp = sp.saturating_add(frame_slot_height(fr, &self.code_pages) as u32);
             if i == index {
                 break;
             }
@@ -233,7 +241,7 @@ impl Interp {
             level,
             proc_name,
             invocation,
-            symbols: frame_symbols_from(f),
+            symbols: frame_symbols_from(f, &self.code_pages),
         })
     }
 
@@ -255,9 +263,9 @@ impl Interp {
             let v = f.slots.get(slot)?;
             return (!v.is_unset()).then(|| v.clone());
         }
-        let syms = frame_symbols_from(f)?;
+        let syms = frame_symbols_from(f, &self.code_pages)?;
         let name = syms.name_of(slot)?;
-        if let Some(v) = f.slot_value(name) {
+        if let Some(v) = f.slot_value(name, &self.code_pages) {
             return Some(v.clone());
         }
         vars::frame_local_get(f, name).cloned()
@@ -279,9 +287,9 @@ impl Interp {
             if i == idx {
                 break;
             }
-            bp = bp.saturating_add(frame_slot_height(fr) as u32);
+            bp = bp.saturating_add(frame_slot_height(fr, &self.code_pages) as u32);
         }
-        let syms = frame_symbols_from(f)?;
+        let syms = frame_symbols_from(f, &self.code_pages)?;
         let slot = syms.slot_of(name)?;
         let value = self.frame_slot_value_by_index(idx, slot)?;
         Some((bp.saturating_add(slot as u32), value))

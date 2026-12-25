@@ -315,7 +315,14 @@ impl Interp {
         slot: Option<u32>,
         link: &crate::interp::UpvarLink,
     ) {
-        degrade_frame_link_inner(&mut self.frames, frame_idx, name, slot, link)
+        degrade_frame_link_inner(
+            &mut self.frames,
+            frame_idx,
+            name,
+            slot,
+            link,
+            &self.code_pages,
+        )
     }
     #[cold]
     #[inline(never)]
@@ -1009,11 +1016,12 @@ impl Interp {
         if self.with_sym_str(key_id, |this, key| this.global_overwrite(key, value)) {
             return LinkSlotWrite::Wrote;
         }
-        let name = self.frames.last().and_then(|f| {
-            f.slot_table
-                .as_ref()
-                .and_then(|t| t.locals().get(slot).cloned())
-        });
+        let name = self
+            .frames
+            .last()
+            .and_then(|f| f.slot_table)
+            .and_then(|a| self.code_pages.bytecode(a))
+            .and_then(|t| t.locals().get(slot).cloned());
         match name {
             Some(name) => LinkSlotWrite::SetVar(name),
             None => LinkSlotWrite::Fallback,
@@ -1252,11 +1260,16 @@ impl Interp {
         let Some(f) = self.frames.get_mut(frame_idx) else {
             return;
         };
-        if f.slots.is_empty() || f.slot_index_of(base).is_none() {
+        if f.slots.is_empty() || f.slot_index_of(base, &self.code_pages).is_none() {
             return;
         }
-        if let Some(table) = f.slot_table.take() {
-            for (i, name) in table.locals().iter().enumerate() {
+        let names = f
+            .slot_table
+            .take()
+            .and_then(|addr| self.code_pages.bytecode(addr))
+            .map(|code| code.locals().to_vec());
+        if let Some(names) = names {
+            for (i, name) in names.iter().enumerate() {
                 if let Some(cv) = f.slots.get_mut(i) {
                     if !cv.is_unset() {
                         let taken = std::mem::replace(cv, Value::unset());
@@ -1281,6 +1294,7 @@ fn degrade_frame_link_inner(
     name: &str,
     slot: Option<u32>,
     link: &crate::interp::UpvarLink,
+    code_pages: &super::CodePages,
 ) {
     let base = super::util::strip_paren(name);
     let Some(f) = frames.get_mut(frame_idx) else {
@@ -1293,7 +1307,7 @@ fn degrade_frame_link_inner(
         Some(s) if (s as usize) < f.slots.len() => {
             debug_assert_eq!(
                 f.slot_table
-                    .as_ref()
+                    .and_then(|addr| code_pages.bytecode(addr))
                     .and_then(|t| t.locals().get(s as usize))
                     .map(|l| l.as_str()),
                 Some(base),
@@ -1301,7 +1315,7 @@ fn degrade_frame_link_inner(
             );
             s as usize
         }
-        _ => match f.slot_index_of(base) {
+        _ => match f.slot_index_of(base, code_pages) {
             Some(i) => i,
             None => return,
         },
@@ -1358,7 +1372,11 @@ impl Interp {
         //    value is attached: the slot cell, an aliased slot's
         //    name-keyed cell, an array container, or (in a non-slot
         //    frame — tree walk, degraded unit) the plain map entry.
-        let compiled: &[String] = frame.compiled.as_ref().map(|t| t.locals()).unwrap_or(&[]);
+        let compiled: &[String] = frame
+            .compiled
+            .and_then(|a| self.code_pages.bytecode(a))
+            .map(|t| t.locals())
+            .unwrap_or(&[]);
         for (i, name) in compiled.iter().enumerate() {
             if hidden(name) || (!include_links && linked(name)) {
                 continue;
@@ -1498,7 +1516,9 @@ impl Interp {
             }
             return match self.syms.borrow().lookup(name) {
                 Some(sym) => VarLoc::Frame(idx, sym),
-                None if frame.is_compiled_local(name) => VarLoc::FrameOwned(idx, name.to_string()),
+                None if frame.is_compiled_local(name, &self.code_pages) => {
+                    VarLoc::FrameOwned(idx, name.to_string())
+                }
                 None => VarLoc::Missing,
             };
         }
@@ -1631,13 +1651,13 @@ impl Interp {
                 let syms = self.syms.borrow();
                 let name = syms.get(*n);
                 // D1 步骤 2：在席判定走 vt（frame_local_contains）。
-                frame_local_contains(f, name) || f.slot_value(name).is_some()
+                frame_local_contains(f, name) || f.slot_value(name, &self.code_pages).is_some()
             }
             VarLoc::FrameOwned(i, name) => {
                 let Some(f) = self.frames.get(*i) else {
                     return false;
                 };
-                frame_local_contains(f, name) || f.slot_value(name).is_some()
+                frame_local_contains(f, name) || f.slot_value(name, &self.code_pages).is_some()
             }
             VarLoc::Missing => false,
         }
@@ -1937,13 +1957,13 @@ impl Interp {
                 let syms = self.syms.borrow();
                 let key = syms.get(sym);
                 frame
-                    .slot_value(key)
+                    .slot_value(key, &self.code_pages)
                     .or_else(|| frame_local_get(frame, key))
             }
             VarLoc::FrameOwned(i, key) => {
                 let frame = self.frames.get(i)?;
                 frame
-                    .slot_value(&key)
+                    .slot_value(&key, &self.code_pages)
                     .or_else(|| frame_local_get(frame, &key))
             }
             VarLoc::Missing => None,
@@ -2007,7 +2027,7 @@ impl Interp {
             self.global_insert(key, value);
         } else {
             let f = &mut self.frames[frame_idx];
-            match f.slot_index_of(name) {
+            match f.slot_index_of(name, &self.code_pages) {
                 // Slotted name: the slot is the canonical store.
                 Some(i) => f.slots[i] = value.clone(),
                 None => {
@@ -2140,7 +2160,7 @@ impl Interp {
             }
         } else {
             let f = &mut self.frames[frame_idx];
-            match f.slot_index_of(name) {
+            match f.slot_index_of(name, &self.code_pages) {
                 // Unset of a slotted name empties the cell (tclsh: the
                 // compiledLocal's Var is cleared, the table entry stays).
                 Some(i) => f.slots[i] = Value::unset(),
@@ -2223,7 +2243,7 @@ impl Interp {
         if !has_ns_sep(name) {
             if let Some(frame) = self.var_frame() {
                 if !self.frame_upvar_blocked(frame, name) {
-                    if let Some(i) = frame.slot_index_of(name) {
+                    if let Some(i) = frame.slot_index_of(name, &self.code_pages) {
                         let sv = &frame.slots[i];
                         return if sv.is_unset() {
                             Err(Error::var_undefined(name))
@@ -2287,7 +2307,8 @@ impl Interp {
             false
         } else if let Some(idx) = self.var_frame_idx() {
             let frame = &self.frames[idx];
-            frame.is_compiled_local(name) || frame.upvar_contains(&self.syms, name)
+            frame.is_compiled_local(name, &self.code_pages)
+                || frame.upvar_contains(&self.syms, name)
         } else if name.contains("::") {
             // That namespace's own table.
             Self::split_global(name).is_some_and(|key| {
@@ -2564,12 +2585,16 @@ impl Interp {
             // same trace firing).
             if !has_ns_sep(name) && self.var_arena.root().link_count() == 0 {
                 let nsym = self.syms.borrow().lookup(name);
+                let slot = self
+                    .var_frame_idx()
+                    .and_then(|i| self.frames.get(i))
+                    .and_then(|f| f.slot_index_of(name, &self.code_pages));
                 let wrote = if let Some(frame) = self.var_frame_mut() {
                     if (frame.upvars.is_empty()
                         || !nsym.is_some_and(|s| frame.upvars.contains_key(&s)))
                         && !frame_local_is_array(frame, name)
                     {
-                        if let Some(i) = frame.slot_index_of(name) {
+                        if let Some(i) = slot {
                             frame.slots[i] = value.clone();
                             true
                         } else if let Some(cell) = frame_local_get_mut(frame, name) {
@@ -2851,7 +2876,7 @@ impl Interp {
             if frame_local_is_array(frame, name) {
                 return None;
             }
-            match frame.slot_index_of(name) {
+            match frame.slot_index_of(name, &self.code_pages) {
                 // Slotted name: the slot is the canonical store; an unset
                 // cell is the undefined variable.
                 Some(i) => {
@@ -4473,7 +4498,14 @@ impl Interp {
         link: &crate::interp::UpvarLink,
     ) {
         let name_s = self.syms.borrow().get(name).to_string();
-        degrade_frame_link_inner(&mut self.frames, frame_idx, &name_s, slot, link);
+        degrade_frame_link_inner(
+            &mut self.frames,
+            frame_idx,
+            &name_s,
+            slot,
+            link,
+            &self.code_pages,
+        );
     }
     /// [`Self::degrade_frame_local`] on the current frame (no-op at the
     /// global level, where there is nothing to degrade).

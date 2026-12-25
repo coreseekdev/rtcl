@@ -54,7 +54,7 @@ pub(crate) struct MethodDef {
     pub kind: MethodKind,
     pub src: Option<(std::rc::Rc<str>, usize)>,
     // perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
-    pub proc_memo: Rc<RefCell<ProcMemo>>,
+    pub proc_memo: Rc<std::cell::Cell<ProcMemo>>,
     pub head_cache: std::cell::Cell<Option<HeadCache>>,
 }
 
@@ -104,7 +104,7 @@ impl MethodDef {
             private,
             kind,
             src,
-            proc_memo: Rc::new(RefCell::new(std::collections::VecDeque::new())),
+            proc_memo: Rc::new(std::cell::Cell::new(std::collections::VecDeque::new())),
             head_cache: std::cell::Cell::new(None),
         }
     }

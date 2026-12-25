@@ -777,32 +777,32 @@ pub(super) fn memoised_proc_def(
                     && same_rc_opt(&e.vars, &vars)
                     && same_rc_opt(&e.private, &private)
             };
-            let promote: Option<(Rc<ProcDef>, Rc<[MethodVarSpec]>)> = {
-                let mut memo = def.proc_memo.borrow_mut();
-                if let Some(e) = memo.iter_mut().find(|e| same_identity(e)) {
-                    if e.var_specs.is_empty() {
-                        return (Rc::clone(&e.def), None);
-                    }
-                    if let Some((_, l)) = e.hot_links.iter().find(|(k, _)| *k == ns_id) {
-                        return (Rc::clone(&e.def), Some(FramePrelink::Cached(Rc::clone(l))));
-                    }
-                    if e.last_miss_ns == Some(ns_id) {
-                        e.last_miss_ns = None;
-                        Some((Rc::clone(&e.def), Rc::clone(&e.var_specs)))
-                    } else {
-                        e.last_miss_ns = Some(ns_id);
-                        return (
-                            Rc::clone(&e.def),
-                            Some(FramePrelink::Direct {
-                                ns: ns.to_string(),
-                                specs: Rc::clone(&e.var_specs),
-                            }),
-                        );
-                    }
+            let mut memo = def.proc_memo.take();
+            let mut promote: Option<(Rc<ProcDef>, Rc<[MethodVarSpec]>)> = None;
+            let mut hit: Option<(Rc<ProcDef>, Option<FramePrelink>)> = None;
+            if let Some(e) = memo.iter_mut().find(|e| same_identity(e)) {
+                if e.var_specs.is_empty() {
+                    hit = Some((Rc::clone(&e.def), None));
+                } else if let Some((_, l)) = e.hot_links.iter().find(|(k, _)| *k == ns_id) {
+                    hit = Some((Rc::clone(&e.def), Some(FramePrelink::Cached(Rc::clone(l)))));
+                } else if e.last_miss_ns == Some(ns_id) {
+                    e.last_miss_ns = None;
+                    promote = Some((Rc::clone(&e.def), Rc::clone(&e.var_specs)));
                 } else {
-                    None
+                    e.last_miss_ns = Some(ns_id);
+                    hit = Some((
+                        Rc::clone(&e.def),
+                        Some(FramePrelink::Direct {
+                            ns: ns.to_string(),
+                            specs: Rc::clone(&e.var_specs),
+                        }),
+                    ));
                 }
-            };
+            }
+            def.proc_memo.set(memo);
+            if let Some(hit) = hit {
+                return hit;
+            }
             let (proc_def, var_specs) = match promote {
                 Some(pair) => pair,
                 None => {
@@ -817,7 +817,7 @@ pub(super) fn memoised_proc_def(
                         &pd,
                     ));
                     let proc_def = Rc::new(pd);
-                    let mut memo = def.proc_memo.borrow_mut();
+                    let mut memo = def.proc_memo.take();
                     if memo.len() >= PROC_MEMO_MAX {
                         memo.pop_front();
                     }
@@ -831,6 +831,7 @@ pub(super) fn memoised_proc_def(
                         (!empty_specs).then_some(ns_id),
                     );
                     memo.push_back(entry);
+                    def.proc_memo.set(memo);
                     if empty_specs {
                         return (proc_def, None);
                     }
@@ -850,7 +851,7 @@ pub(super) fn memoised_proc_def(
                     .collect::<Vec<_>>(),
             );
             {
-                let mut memo = def.proc_memo.borrow_mut();
+                let mut memo = def.proc_memo.take();
                 if let Some(e) = memo.iter_mut().find(|e| same_identity(e)) {
                     if let Some(pos) = e.hot_links.iter().position(|(k, _)| *k == ns_id) {
                         e.hot_links.remove(pos);
@@ -860,6 +861,7 @@ pub(super) fn memoised_proc_def(
                     }
                     e.hot_links.push_back((ns_id, Rc::clone(&links)));
                 }
+                def.proc_memo.set(memo);
             }
             (proc_def, Some(FramePrelink::Cached(links)))
         })

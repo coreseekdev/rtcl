@@ -1278,10 +1278,11 @@ mod tests {
                 .find(|(n, _)| n == "m")
                 .expect("method m")
                 .1;
-            let memo = md.proc_memo.borrow();
+            let memo = md.proc_memo.take();
             assert!(!memo.is_empty(), "{cls} method body not compiled");
             let code = memo[0].def.compiled.as_ref().expect("compiled proc body");
             assert_eq!(code.kind, rtcl_vm::UnitKind::ProcBody, "{cls}");
+            md.proc_memo.set(memo);
         }
     }
 

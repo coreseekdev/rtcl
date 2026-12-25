@@ -87,3 +87,9 @@
 - c7c239ef：eval 上下文 RAII（六处转换 + 四处不转记账）。
 - 每批门禁：cargo test 922/922 + judge 97/97 + sweep 0 + bench-compare 8 项 OK。
 - 最终门禁：完整套件（probes/crash/fuzz/stdlib/acceptance/clock/nostd/embedded/wasm）在本表尾注数字。
+
+## 4. 2026-12-25 组件收口补充
+
+- `Interp.syms` 类型由 `Rc<RefCell<StringPages>>` 改为 `SymStore` 封装，外部只经 `lookup`/`intern`/`get_owned`/`eq`/`starts_with`/`with_pages` 访问；`RuntimeShared.syms` 同步为 `SymStore`。
+- `CompileCache` 新增 `const_pool_pages: HashMap<CodeAddr, ConstPoolEntry>`；`Interp.pages` 统一页表提供 `PageId` 代际句柄、`Page.entries` 多入口与 `recycle_released` 槽位复用。
+- `Interp.frames`/`VmState`/协程帧仍待迁入 `frame_stack` 页模型；`CallFrame` 槽与元数据暂保留在 `Vec<Box<CallFrame>>`。

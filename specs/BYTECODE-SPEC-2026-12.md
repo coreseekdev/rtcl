@@ -309,3 +309,12 @@ dict 呈现，键同名）：
   `crates/rtcl-vm/src/interp/commands/{misc.rs,control.rs,loops.rs,proc.rs}`
 - 门禁：`judge/run.sh`、`judge/sweep.sh`、`judge/gates/quick-gates.sh`、
   `judge/gates/rest-gates.sh`、`judge/crash-gate.sh`、`judge/crash-wasm.mjs`
+
+## 7. 统一页表/代码身份/符号表收口（2026-12-25，`refactor/delete-oo-state`）
+
+- `Interp.pages: PageTable`（原 `code_pages`）承载代码页（ByteCode/Wasm 多入口）、typed data/object/string/stack 页；`PageId { page_no, epoch }` 提供代际安全句柄，`page_by_id`/`typed_by_id` 拒绝 retired/旧 epoch；非代码页支持 `release_retired` + `recycle_released` 槽位复用（复用 bump epoch），代码页号保持单调。
+- 代码页多入口：`Page.entries` + `install_bytecode_entries`/`install_wasm_entries`、`bytecode_entry`/`wasm_entry`；`exec_bytecode_at` 按入口 pc 起始执行；`replace_*`/`retire` 校验入口表。
+- 字面量池：页装 proc 体/lambda/OO 方法常量缓存按 `CodeAddr` 存入 `const_pool_pages`（`exec_bytecode_at` 使用），重编译替换前 `const_pool_evict_at` 失效旧常量；eval/boot/module 非页装单元保留指针池过渡。
+- 符号表：`SymStore` 封装 `Rc<RefCell<StringPages>>`，`Interp.syms`/`RuntimeShared.syms`/`CallFrame`/`vars.rs` 经 `lookup`/`intern`/`get_owned`/`with_pages` 访问，调用方不再持有 RefCell guard；audit 由 243 降至 45（strict PASS）。
+- 帧栈原型：`interp/frame_stack.rs` 提供 `FrameDesc`/`FrameHeader`/`FrameStack`（push/pop/tailcall/unwind/snapshot、Stack typed 页），尚未接入 `CallFrame`/协程/OO active；布局对照见 `specs/WASM-ABI-FRAMES-2026-12.md` §4。
+- 未完成项：`CmdSites`/`shadow_fold_cache` 仍为 `Cell`；`oo.internal`/`oo.my`/`oo.myclass` 仍为虚拟命令 Rust 回调；`RuntimeModuleDef` native install/uninstall 未替换；`Interp.frames` 仍为 `Vec<Box<CallFrame>>`；`tk-nsh`/`capi` 等剩余 borrow 站点与完整 judge/sweep/crash 门禁待收口。

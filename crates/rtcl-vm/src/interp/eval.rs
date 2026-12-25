@@ -1564,9 +1564,6 @@ impl Interp {
                 internal,
             );
         }
-        if let Some(f) = crate::interp::extensions::fallback_command(self, &cur_ns, cmd_name) {
-            return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, false, false);
-        }
         // Expr functions double as commands: `::tcl::mathfunc::abs -0`
         // (expr-38.5). The tail after tcl::mathfunc:: is the function.
         let mf = cmd_name

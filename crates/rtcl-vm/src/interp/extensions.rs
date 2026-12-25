@@ -108,7 +108,6 @@ fn service_entry_hook(interp: &mut Interp, service: &str, args: &[Value]) -> Opt
 
 const SVC_VIRTUAL_LOCAL: &str = "ext.virtual.local";
 const SVC_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
-const SVC_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
 
 /// Resolve a peeled module's virtual command answer: the query service returns
 /// `[1, builtinName]` (or `[0]` / no service), and the core looks the builtin
@@ -167,13 +166,6 @@ pub fn qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<(Com
     }
     let args = [Value::from_str(cmd_name)];
     query_virtual_command(interp, SVC_VIRTUAL_QUALIFIED, &args)
-}
-pub fn fallback_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option<CommandFunc> {
-    if let Some(target) = interp.module_table_value(SVC_VIRTUAL_FALLBACK, cmd_name, "") {
-        return lookup_virtual_target(interp, &target).map(|(f, _)| f);
-    }
-    let args = [Value::from_str(cur_ns), Value::from_str(cmd_name)];
-    query_virtual_command(interp, SVC_VIRTUAL_FALLBACK, &args).map(|(f, _)| f)
 }
 const SVC_COMMAND_TYPE_FALLBACK: &str = "ext.command.type_fallback";
 const SVC_COMMAND_NAME_AUGMENT: &str = "ext.command.name_augment";

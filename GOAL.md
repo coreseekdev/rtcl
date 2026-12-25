@@ -299,6 +299,7 @@ Frame body:
 | `5f660182` | 虚拟 `my`/`myclass` 生命周期修正：`materialize_virtual` 后同步命名空间虚拟表；`h_command_replaced` 在对象命名空间被同名 proc 覆写时标记 detached 并同步，避免 `rename` 掉用户 proc 后虚拟命令复活；新增 2 个 OO 回归测试；rtcl-oo 30/0、judge 97/0、sweep 0、crash-gate 无新增 |
 | `e6c24b6a` | `FrameDesc` 增 `handler_pc`/`debug_id`（`with_handler`/`with_debug`）；`FrameStack` 增逐帧 `FrameRegisters { result, error }`（`result`/`set_result`/`take_result`/`error`/`set_error`/`take_error`，压/弹帧与快照同步、尾调用重置）+ 单测；rtcl-vm 999/0 |
 | `c917ef53` | OO 对象命名空间默认 `namespace path`（实例 `::oo::Helpers`、类 `::oo::Helpers ::oo`，用户设置优先）；`self`/`next`/`nextto`/`classvariable` 改经命名空间路径解析，删除虚拟表 helper 条目与 `ext.virtual.fallback`/`ext.namespace.helper_command_name` 兜底及死 helper；新增路径/方法清空回归测试；rtcl-oo 31/0、judge 97/0、sweep 0、probes 无新增 |
+| `151ad663` | 删除已无模块使用的 `ext.virtual.fallback` 核心钩子（`fallback_command` 及 eval 分支）；rtcl-vm 999/0、rtcl-oo 31/0、judge 97/0、sweep 0、crash-gate 无新增；`quick-gates 151ad663` 除既有基线项外全部 rc=0 |
 
 ### 6.3 当前测试/审计基线
 
@@ -309,7 +310,7 @@ Frame body:
 - `bash judge/sweep.sh`：**total-diffs: 0**；
 - `bash judge/crash-gate.sh`：**121 pass / 13 fail**（基线 `13d40751`：119 pass / 15 fail；失败项均与基线相同，`d15_tailcall_words` 已修复，无新增失败）；
 - `node judge/crash-wasm.mjs`（默认 wasm-perf 构建）：**52/52 PASS**；`cargo test --workspace --no-fail-fast -j 1`：**全绿**；
-- `bash judge/gates/quick-gates.sh 8e818f3a`：除既有基线失败（crash-gate 13、probes 4 名、vm-embedded 6、perf-lint policy）外全部 rc=0；
+- `bash judge/gates/quick-gates.sh 151ad663`：除既有基线失败（crash-gate 13、probes 4 名、vm-embedded 6、perf-lint policy）外全部 rc=0；
 - 完整 acceptance 尚未在本分支重跑；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 

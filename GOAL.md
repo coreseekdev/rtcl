@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `8f211d18`）
+## 6. 当前基线（2026-12-25，HEAD `98629a58`）
 
 ### 6.1 分支与工作树状态
 
@@ -269,12 +269,13 @@ Frame body:
 | `cc74b4d5` | `commands/{proc,misc,interp_cmd,event,coro}.rs`、`eval.rs`、`vm_bridge.rs` 符号 borrow 收敛；audit 103→95 |
 | `8f211d18` | `vars.rs` 长生命周期 syms borrow 块改为 `sym_str` 局部快照；audit 95→90 |
 | `specs/WASM-ABI-FRAMES-2026-12.md` | 增补 §4 统一帧栈页原型与 x64/RISC-V/wasm 帧布局对照 |
+| `98629a58` | `channel.rs` 引入 `ChanCell` 包装：多数通道状态修改改为 `with_unit`/`with_unit_mut` 闭包，外部 guard 返回收口到 `unit_ref`/`unit_mut`；channel borrow 17→4，audit 90→77 |
 
 ### 6.3 当前测试/审计基线
 
 - `cargo test --release -p rtcl-vm --lib -j 2`：**986 passed / 0 failed**（含 frame_stack 7、page_table 4）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
-- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **90**（尚未清零）；
+- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **77**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 
@@ -285,7 +286,7 @@ Frame body:
 3. `OoState` 类型已删除，OO 句柄经模块根页；余项：缓存键仍为 `MethodDefId`/HashMap 句柄，模块根页清理仅对 OO 接入，OO 内部服务/虚拟命令仍依赖 Rust 回调。
 4. `StringPages` 仍内嵌独立 `PageTable`（OO interner 与 `Interp.syms` 各一组页，页面嵌套在 typed 页中），尚未共享同一 VM 顶层页表；`host_string`/Value 字符串/外部资源尚未资源页化。
 5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具压/弹帧、尾调用、展开、快照原语与单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。
-6. 符号表 borrow 热点已收敛（call/eval/mod/namespace/vars/OO → 116 总站点）；剩余热点为 `channel.rs` 17、`host_string.rs` 17（测试）、`zipfs.rs` 4、`RuntimeShared.syms` 与 `StringPages` 共享 RefCell 等。
+6. 符号表 borrow 热点已收敛（call/eval/mod/namespace/vars/OO → 116 总站点）；剩余热点为 `host_string.rs` 17（测试 FakePool）、`Interp.syms` helper 内部 10、`vars.rs` 6、`channel.rs` 4（ChanCell 内部）、`zipfs.rs` 4、`RuntimeShared.syms` 与 `StringPages` 共享 RefCell 等。
 7. 完整验收门禁尚未在本分支重跑；OO 内部服务/虚拟命令（`oo.internal`、`oo.my`/`oo.myclass`、`ext.oo.*` 模块单元）与剩余动态服务入口尚未全部清零。
 
 ---

@@ -2092,7 +2092,7 @@ impl Interp {
             self.global_remove(key.as_str());
             let (quals, _) =
                 super::commands::namespace::split_ns_tail(name.strip_prefix("::").unwrap_or(name));
-            let cur = self.syms.borrow().get(self.current_namespace).to_string();
+            let cur = self.current_ns_name();
             let host = if quals.is_empty() {
                 cur
             } else if name.starts_with("::") {

@@ -572,10 +572,8 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Optional third element: namespace in which the lambda body runs
             // (tclsh: `apply {{args} {body} ::ns}` — must already exist).
             ns_override = if let Some(ns) = lambda.get(2) {
-                let qualified = super::namespace::qualify(
-                    interp.syms.borrow().get(interp.current_namespace),
-                    ns.as_str(),
-                );
+                let qualified =
+                    super::namespace::qualify(interp.current_ns_name_str(), ns.as_str());
                 if !interp.ns_exists(&qualified) {
                     super::list::set_error_code(
                         interp,
@@ -1551,16 +1549,12 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     let new_key = if new_name.is_empty() {
         String::new()
-    } else if new_name.contains("::") || interp.syms.borrow().get(interp.current_namespace) != "::"
-    {
+    } else if new_name.contains("::") || interp.current_ns_name_str() != "::" {
         // Namespace-qualified targets store fully-qualified, exactly like
         // `proc` definition does (basic-18.6: `rename q test_ns_basic::p`
         // must land on the key the ns-first dispatch — and the namespace
         // deletion sweep — looks up: ::test_ns_basic::p).
-        super::namespace::qualify(
-            interp.syms.borrow().get(interp.current_namespace),
-            &new_name,
-        )
+        super::namespace::qualify(interp.current_ns_name_str(), &new_name)
     } else {
         new_name.clone()
     };
@@ -1640,10 +1634,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let record_key = [
             old_key.clone(),
             format!("::{}", old_key.trim_start_matches("::")),
-            super::namespace::qualify(
-                interp.syms.borrow().get(interp.current_namespace),
-                &old_name,
-            ),
+            super::namespace::qualify(interp.current_ns_name_str(), &old_name),
         ]
         .into_iter()
         .find(|k| interp.coro.coroutines.contains_key(k));
@@ -1651,10 +1642,8 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if new_key.is_empty() {
                 super::coro::destroy_record(interp, &record_key);
             } else {
-                let new_record_key = super::namespace::qualify(
-                    interp.syms.borrow().get(interp.current_namespace),
-                    &new_name,
-                );
+                let new_record_key =
+                    super::namespace::qualify(interp.current_ns_name_str(), &new_name);
                 if let Some(rec) = interp.coro.coroutines.remove(&record_key) {
                     interp.coro.coroutines.insert(new_record_key.clone(), rec);
                 }

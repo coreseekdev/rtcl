@@ -4653,14 +4653,12 @@ fn dispatch_bracketed_proc(
     limit_post_dispatch(interp, r)
 }
 
-fn proc_by_sym(interp: &Interp, id: perf_guard::SymId) -> Option<Rc<super::ProcDef>> {
-    let syms = interp.syms.try_borrow().ok()?;
-    interp.cmd.proc_get(syms.get(id)).cloned()
+fn proc_by_sym(interp: &mut Interp, id: perf_guard::SymId) -> Option<Rc<super::ProcDef>> {
+    interp.with_sym_str(id, |interp, name| interp.cmd.proc_get(name).cloned())
 }
 
-fn ensemble_by_sym(interp: &Interp, id: perf_guard::SymId) -> Option<Rc<super::EnsembleDef>> {
-    let syms = interp.syms.try_borrow().ok()?;
-    interp.cmd.ensemble_get(syms.get(id)).cloned()
+fn ensemble_by_sym(interp: &mut Interp, id: perf_guard::SymId) -> Option<Rc<super::EnsembleDef>> {
+    interp.with_sym_str(id, |interp, name| interp.cmd.ensemble_get(name).cloned())
 }
 
 /// Look up the valid call-site token at `pc` for invocation `name`.
@@ -5164,12 +5162,8 @@ impl Interp {
     /// cur 语义即运行语义；编译后新出现的遮蔽由 epoch bump 退役。
     /// 定义点非热路径。
     pub fn shadowed_tier1_folds(&self) -> Vec<String> {
-        let cur = self
-            .syms
-            .try_borrow()
-            .ok()
-            .map(|s| s.get(self.current_namespace).to_string());
-        self.shadowed_tier1_folds_in(cur.as_deref())
+        let cur = Some(self.current_ns_name_str());
+        self.shadowed_tier1_folds_in(cur)
     }
 
     /// [`Self::shadowed_tier1_folds`] 的保守口径（任意命名空间的叶名

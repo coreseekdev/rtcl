@@ -154,11 +154,7 @@ pub fn split_var_tail(name: &str) -> &str {
 /// Current namespace's fully-qualified name as an owned string.
 #[inline]
 pub fn current_ns(interp: &Interp) -> String {
-    interp
-        .syms
-        .borrow()
-        .get(interp.current_namespace)
-        .to_string()
+    interp.current_ns_name()
 }
 
 /// Pure (ns, raw_name) -> (flat variable key, owning namespace).

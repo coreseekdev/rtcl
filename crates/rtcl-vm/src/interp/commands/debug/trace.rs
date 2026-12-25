@@ -299,11 +299,7 @@ fn store_trace(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
     let (key, ops, script) = command_trace_args(interp, "command", CMD_OPS, rest, "add")?;
     // 命令 trace 记录**声明命名空间**：delete/rename 回调在注册者
     // 的命名空间语境求值（namespace-7.9/51.13/56.6/57.0）。
-    let decl_ns = interp
-        .syms
-        .borrow()
-        .get(interp.current_namespace)
-        .to_string();
+    let decl_ns = interp.current_ns_name();
     interp
         .debug
         .register_command_trace(key, ops, script, decl_ns);

@@ -1596,10 +1596,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     ];
     let raw_name = args[0].as_str().to_string();
     check!(args.len() < 2, wrong_args(&raw_name, "option data ?...?"));
-    let q = super::namespace::qualify(
-        interp.syms.borrow().get(interp.current_namespace),
-        &raw_name,
-    );
+    let q = super::namespace::qualify(interp.current_ns_name_str(), &raw_name);
     let name = [raw_name.clone(), q]
         .into_iter()
         .find(|k| interp.zlib.zlib_streams.contains_key(k))

@@ -1563,11 +1563,7 @@ fn resolve_info_pattern(interp: &Interp, pat: &str) -> Option<(String, Option<St
     let mut ns = if pat.starts_with("::") {
         "::".to_string()
     } else {
-        interp
-            .syms
-            .borrow()
-            .get(interp.current_namespace)
-            .to_string()
+        interp.current_ns_name()
     };
     let mut rest = pat.trim_start_matches(':');
     loop {
@@ -1620,15 +1616,7 @@ fn list_commands_in(
     merge_globals: bool,
 ) -> Result<Value> {
     let (eff, simple, specific) = match pattern {
-        None => (
-            interp
-                .syms
-                .borrow()
-                .get(interp.current_namespace)
-                .to_string(),
-            None,
-            false,
-        ),
+        None => (interp.current_ns_name(), None, false),
         Some(p) => match resolve_info_pattern(interp, p) {
             None => return Ok(Value::from_list(&[])),
             Some(pi) => pi,
@@ -1960,8 +1948,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Inside a `namespace eval` body there is no proc variable
             // frame, even when a proc called it: the body's tables are
             // listed (see `var_frame_idx`).
-            let in_ns = interp.var_frame_idx().is_none()
-                && interp.syms.borrow().get(interp.current_namespace) != "::";
+            let in_ns = interp.var_frame_idx().is_none() && interp.current_ns_name_str() != "::";
             // X7/N6.5（oracle 钉形 2026-12-07）：无值占位不可列（trace
             // 占位/upvar 目标对 info vars 静默直到有值）——可列域 =
             // 有值 ∪ 数组 ∪ variable 声明 ∪ **链接别名**（oracle V3
@@ -1979,10 +1966,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         .is_some_and(|info| info.variables.contains(k))
             };
             let ns_prefix = if in_ns {
-                Some(format!(
-                    "{}::",
-                    &interp.syms.borrow().get(interp.current_namespace)[2..]
-                ))
+                Some(format!("{}::", &interp.current_ns_name_str()[2..]))
             } else {
                 None
             };
@@ -3015,7 +2999,7 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     None
                 }
-            } else if interp.syms.borrow().get(interp.current_namespace) == "::" {
+            } else if interp.current_ns_name_str() == "::" {
                 // D1 步骤 3：arena 权威子表格（宿主单探测）。
                 let r = {
                     match interp.var_arena.root_mut().get_mut(array_name) {

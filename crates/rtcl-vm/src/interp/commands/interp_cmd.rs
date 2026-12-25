@@ -870,11 +870,7 @@ pub fn alias_target_head_is_proc(interp: &Interp, head: &str) -> bool {
     if head.is_empty() {
         return false;
     }
-    let Ok(syms) = interp.syms.try_borrow() else {
-        return false;
-    };
-    let qualified = super::namespace::qualify(syms.get(interp.current_namespace), head);
-    drop(syms);
+    let qualified = super::namespace::qualify(interp.current_ns_name_str(), head);
     let dotted = format!("::{}", head);
     let keys = [head, dotted.as_str(), qualified.as_str()];
     keys.iter().any(|k| interp.cmd.proc_contains(*k))

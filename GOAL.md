@@ -297,10 +297,11 @@ Frame body:
 | `193f9515` | `FrameStack` 增按深度访问视图：`desc_at`、`locals_at`、`local_at`/`local_at_mut`、`operands_at` + 单测；rtcl-vm 997/0 |
 | `83b589f0` | 对象命令分派去 Rust 回调：新增 `ExtRegistryEntry::TransparentBytecode`（无 seed、无 `BeginCmd`、错误归因外层命令），OO 的 `OBJECT_DISPATCH_SOURCE` 改手工 ByteCode 单元 `{*}$::rtcl_module_args`（ExpandMark/LoadVar/ExpandList/DynCallExpand），删除 `oo.internal object_dispatch` 分支；judge 97/0、sweep 0、crash-gate 121/13（无新增）、rtcl-vm 998/0、rtcl-oo 28/0 |
 | `5f660182` | 虚拟 `my`/`myclass` 生命周期修正：`materialize_virtual` 后同步命名空间虚拟表；`h_command_replaced` 在对象命名空间被同名 proc 覆写时标记 detached 并同步，避免 `rename` 掉用户 proc 后虚拟命令复活；新增 2 个 OO 回归测试；rtcl-oo 30/0、judge 97/0、sweep 0、crash-gate 无新增 |
+| `e6c24b6a` | `FrameDesc` 增 `handler_pc`/`debug_id`（`with_handler`/`with_debug`）；`FrameStack` 增逐帧 `FrameRegisters { result, error }`（`result`/`set_result`/`take_result`/`error`/`set_error`/`take_error`，压/弹帧与快照同步、尾调用重置）+ 单测；rtcl-vm 999/0 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**998 passed / 0 failed**（含 frame_stack 11、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**999 passed / 0 failed**（含 frame_stack 12、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**30 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **14**（尚未清零）；
 - `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；

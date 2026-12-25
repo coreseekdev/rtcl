@@ -280,10 +280,12 @@ Frame body:
 | `45a9ff4a` | `PageTable` 代码页多入口模型：`Page.entries`、`install_bytecode_entries`/`install_wasm_entries`、`bytecode_entry`/`wasm_entry`，`replace_*`/`retire` 校验入口表；`exec_bytecode_at` 按入口 pc 起始执行；补多入口/entry execution 单测；rtcl-vm 990/0 |
 | `83c7aded` | `PageTable` 增 `free_pages` 与 `recycle_released`：仅回收已 retire+released 的非代码页，复用槽位 bump epoch（`PageId` 拒绝旧代）；`alloc_typed_page` 优先复用槽位；OO uninstall 释放并回收 6 数据页与根页；补 recycled generation 单测；rtcl-vm 991/0、rtcl-oo 28/0 |
 | `1d76e0ef` | 新增 `SymStore` 封装 `Rc<RefCell<StringPages>>`（仅 2 处受控 borrow，`with_pages`/`with_pages_mut`）；`Interp.syms`/`RuntimeShared.syms`/`CallFrame` upvar helper/`vars.rs` 全部改经封装 API；audit 57→45 |
+| `0817b5d7` | 补 `SymStore` 克隆共享/查询单测 |
+| `ab152bb0` | `specs/BYTECODE-SPEC-2026-12.md` §7 与 `specs/P2-INTERP-COMPONENTS.md` §4 记录统一页表/PageId/const_pool 页键/SymStore/帧栈状态与未完成项 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**991 passed / 0 failed**（含 frame_stack 7、page_table 7、const_pool 页键 1、入口执行 1）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**992 passed / 0 failed**（含 frame_stack 7、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **45**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。

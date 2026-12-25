@@ -2592,11 +2592,11 @@ impl ChanCell {
     }
 
     fn with_unit<R>(&self, f: impl FnOnce(&ChanUnit) -> R) -> R {
-        f(&self.inner.borrow())
+        f(&self.unit_ref())
     }
 
     fn with_unit_mut<R>(&self, f: impl FnOnce(&mut ChanUnit) -> R) -> R {
-        f(&mut self.inner.borrow_mut())
+        f(&mut self.unit_mut())
     }
 
     fn unit_ref(&self) -> Ref<'_, ChanUnit> {

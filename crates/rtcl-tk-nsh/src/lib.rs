@@ -68,12 +68,19 @@ fn slot_with<R, T>(slot: &Rc<RefCell<Option<T>>>, f: impl FnOnce(&mut Option<T>)
     f(&mut slot.borrow_mut())
 }
 
+fn with_map_mut<K: Ord, V, R>(
+    map: &'static std::thread::LocalKey<RefCell<BTreeMap<K, V>>>,
+    f: impl FnOnce(&mut BTreeMap<K, V>) -> R,
+) -> R {
+    map.with(|m| f(&mut m.borrow_mut()))
+}
+
 fn with_wysiwyg_mut<R>(f: impl FnOnce(&mut BTreeMap<String, WysiwygEntry>) -> R) -> R {
-    WYSIWYG.with(|map| f(&mut map.borrow_mut()))
+    with_map_mut(&WYSIWYG, f)
 }
 
 fn with_window_drags_mut<R>(f: impl FnOnce(&mut BTreeMap<String, (f64, f64, f64, f64)>) -> R) -> R {
-    WINDOW_DRAGS.with(|map| f(&mut map.borrow_mut()))
+    with_map_mut(&WINDOW_DRAGS, f)
 }
 
 thread_local! {
@@ -2971,7 +2978,9 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             // line (element ref's ScrollTo, delivered next frame after
             // the view mounts).
             let input_ref = element_ref();
-            INPUT_REFS.with(|map| map.borrow_mut().insert(path.clone(), input_ref.clone()));
+            with_map_mut(&INPUT_REFS, |map| {
+                map.insert(path.clone(), input_ref.clone());
+            });
             if let Some(index) = rtcl_tk_runtime::take_text_see(path.as_str()) {
                 let line = rtcl_tk_runtime::text_value(path.as_str())
                     .chars()

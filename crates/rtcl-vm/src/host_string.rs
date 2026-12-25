@@ -208,7 +208,7 @@ mod tests {
             Rc::new(FakePool::default())
         }
         fn with_state<R>(&self, f: impl FnOnce(&FakeState) -> R) -> R {
-            f(&self.state.borrow())
+            self.with_state_mut(f)
         }
         fn with_state_mut<R>(&self, f: impl FnOnce(&mut FakeState) -> R) -> R {
             f(&mut self.state.borrow_mut())

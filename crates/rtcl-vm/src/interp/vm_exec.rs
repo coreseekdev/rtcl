@@ -4838,11 +4838,15 @@ pub fn dispatch_dynamic(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // （proc 体命令等）各自取自己的源码片段（oracle f2g B 臂钉形：
     // 体命令帧 = 体源码，非改写形文本）。
     let own_frame = interp.step_frame_override.take();
-    let step = match interp.exec_step_begin(args, own_frame.as_deref()) {
-        Ok(s) => s,
-        Err(e) => {
-            interp.step_frame_override = None;
-            return Err(e);
+    let step = if crate::interp::extensions::internal_virtual_command(interp, args[0].as_str()) {
+        None
+    } else {
+        match interp.exec_step_begin(args, own_frame.as_deref()) {
+            Ok(s) => s,
+            Err(e) => {
+                interp.step_frame_override = None;
+                return Err(e);
+            }
         }
     };
     let r = interp.dispatch_values(args);

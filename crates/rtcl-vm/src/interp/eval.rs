@@ -1092,8 +1092,9 @@ impl Interp {
         internal: bool,
     ) -> Result<Value> {
         self.note_builtin_ensemble_cmd_count(cmd_name, args.len());
-        let traced =
-            !self.debug.exec_traces.is_empty() && self.debug.trace_guards.step_running() == 0;
+        let traced = !internal
+            && !self.debug.exec_traces.is_empty()
+            && self.debug.trace_guards.step_running() == 0;
         let exec_key = traced
             .then(|| {
                 super::commands::proc::resolve_command_key(self, cmd_name)
@@ -1146,9 +1147,10 @@ impl Interp {
         // 钉形）。enterstep begin 的 handler 错误照 dispatch_dynamic 同
         // 形传播（`?`）；leavestep end 的 handler 错误替换后**继续向外
         // 发外层改写对**（嵌套漏斗：外层以内层替换后的结果完成）。
-        let ens_rw = (step_key.is_some() || !self.debug.trace_guards.step_stack_empty())
-            .then(|| super::commands::namespace::ens_step_rewrites(self, cmd_name, args))
-            .flatten();
+        let ens_rw = (!internal
+            && (step_key.is_some() || !self.debug.trace_guards.step_stack_empty()))
+        .then(|| super::commands::namespace::ens_step_rewrites(self, cmd_name, args))
+        .flatten();
         let mut ens_ctxs: Vec<super::ExecStepCtx> = Vec::new();
         if let Some(rws) = &ens_rw {
             for rw in rws {

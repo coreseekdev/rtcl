@@ -210,12 +210,34 @@ pub fn family_target_override(fam: &str, sub: &str) -> Option<String> {
     None
 }
 pub fn family_target_override_interp(interp: &mut Interp, fam: &str, sub: &str) -> Option<String> {
+    if let Some(target) = interp.module_table_value(SVC_FAMILY_TARGET_OVERRIDE, fam, sub) {
+        return (!target.is_empty()).then_some(target);
+    }
+    if interp
+        .module_table_value(SVC_FAMILY_TARGET_OVERRIDE, "", "")
+        .is_some()
+    {
+        return None;
+    }
     let result = interp.eval_module_bytecode_unit_with_args(
         SVC_FAMILY_TARGET_OVERRIDE,
         &[Value::from_str(fam), Value::from_str(sub)],
         "::",
     )?;
     tagged_string_result(result.ok()?)
+}
+
+/// 是否为内部虚拟桥接命令（`oo.internal` 等）：内部桥接对执行 trace
+/// （enter/leave/enterstep/leavestep 及 ensemble 改写步事件）不可见。
+pub fn internal_virtual_command(interp: &Interp, cmd_name: &str) -> bool {
+    let norm = if cmd_name.starts_with("::") {
+        cmd_name.to_string()
+    } else {
+        super::commands::namespace::qualify(interp.current_ns_name_str(), cmd_name)
+    };
+    interp
+        .module_table_value(SVC_VIRTUAL_QUALIFIED, &norm, "")
+        .is_some_and(|name| interp.virtual_command_is_internal(&name))
 }
 
 const SVC_RENAME_CLAIM: &str = "ext.rename.claim";
@@ -475,6 +497,9 @@ pub fn cmd_info_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     crate::interp::commands::misc::cmd_info(interp, args)
 }
 pub fn info_subcommands(interp: &mut Interp) -> Option<Vec<String>> {
+    if let Some(raw) = interp.module_table_value(SVC_INFO_SUBCOMMANDS, "", "") {
+        return Some(raw.split_whitespace().map(str::to_string).collect());
+    }
     let result = interp.eval_module_bytecode_unit(SVC_INFO_SUBCOMMANDS)?;
     let v = result.ok()?;
     let elems = v.as_list()?;

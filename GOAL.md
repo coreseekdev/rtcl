@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `2b522a78`）
+## 6. 当前基线（2026-12-25，HEAD `05d2d763`）
 
 ### 6.1 分支与工作树状态
 
@@ -273,6 +273,7 @@ Frame body:
 | `9ae313bc` | `host_string.rs` 测试 `FakePool` 三组 RefCell 向量合并为 `FakeState`，经 `with_state`/`with_state_mut` 访问；测试 borrow 17→2，audit 77→62 |
 | `5225ac64` | `eventloop.rs` `try_with_loop` 统一 TLS borrow；`vars.rs` 增 `loc_stamp_key`、`materialize_frame_links` 单次 borrow；audit 62→59 |
 | `2b522a78` | `zipfs.rs` 增 `ZipStateCell` 包装（`unit_ref`/`unit_mut`），消除 2 处外部 borrow 站点；audit 59→57 |
+| `05d2d763` | `specs/OO-BYTECODE-PEEL-2026-12.md` 增 §0.2：记录 OoState 删除、根页/数据页布局与剩余虚拟命令/模块装载/帧模型欠账 |
 
 ### 6.3 当前测试/审计基线
 

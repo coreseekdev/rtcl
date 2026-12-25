@@ -60,6 +60,7 @@ pub enum PageData {
     Wasm(Rc<[u8]>),
     Bytes(Vec<u8>),
     Typed(Box<dyn Any>),
+    Released,
 }
 
 impl std::fmt::Debug for PageData {
@@ -69,6 +70,7 @@ impl std::fmt::Debug for PageData {
             PageData::Wasm(bytes) => f.debug_tuple("Wasm").field(bytes).finish(),
             PageData::Bytes(bytes) => f.debug_tuple("Bytes").field(bytes).finish(),
             PageData::Typed(_) => f.write_str("Typed(..)"),
+            PageData::Released => f.write_str("Released"),
         }
     }
 }
@@ -93,6 +95,11 @@ impl Page {
     #[inline]
     pub fn is_retired(&self) -> bool {
         self.header.retired
+    }
+
+    #[inline]
+    pub fn is_released(&self) -> bool {
+        matches!(self.data, PageData::Released)
     }
 
     #[inline]
@@ -215,6 +222,33 @@ impl PageTable {
         page.header.retired = true;
         page.header.epoch = page.header.epoch.wrapping_add(1);
         true
+    }
+
+    pub fn release_retired(&mut self, page_no: u32) -> bool {
+        let Some(page) = self.page_mut_by_no(page_no) else {
+            return false;
+        };
+        if !page.header.retired || page.is_released() {
+            return false;
+        }
+        page.data = PageData::Released;
+        true
+    }
+
+    pub fn reclaim_retired(&mut self) -> usize {
+        let mut released = 0;
+        for page in &mut self.pages {
+            if page.header.retired && !page.is_released() {
+                page.data = PageData::Released;
+                released += 1;
+            }
+        }
+        released
+    }
+
+    #[inline]
+    pub fn is_released(&self, page_no: u32) -> bool {
+        self.page_by_no(page_no).is_some_and(Page::is_released)
     }
 
     pub fn append_bytes(&mut self, page_no: u32, data: &[u8]) -> Option<(u32, u32)> {
@@ -359,6 +393,7 @@ impl PageTable {
                 PageData::Wasm(bytes) => bytes.len(),
                 PageData::Bytes(bytes) => bytes.len(),
                 PageData::Typed(_) => 0,
+                PageData::Released => 0,
             })
             .sum()
     }
@@ -403,6 +438,34 @@ mod tests {
         assert_eq!(pages.epoch(addr), Some(3));
         assert!(pages.bytecode(CodeAddr::new(addr.page_no, 1)).is_none());
         assert!(pages.bytecode(CodeAddr::new(addr.page_no + 1, 0)).is_none());
+    }
+
+    #[test]
+    fn retired_pages_release_payloads_without_reusing_numbers() {
+        let mut pages = PageTable::default();
+        let a = pages.install_bytecode(Rc::new(Compiler::compile_script("set x 1").unwrap()));
+        let b = pages.install_bytecode(Rc::new(Compiler::compile_script("set x 2").unwrap()));
+        assert!(!pages.release_retired(a.page_no));
+        assert!(!pages.is_released(a.page_no));
+        assert!(pages.retire(a));
+        assert!(pages.bytecode(a).is_some());
+        assert!(pages.release_retired(a.page_no));
+        assert!(pages.is_released(a.page_no));
+        assert!(pages.bytecode(a).is_none());
+        assert_eq!(
+            pages.page_kind(a.page_no),
+            Some(PageKind::Code(CodeKind::ByteCode))
+        );
+        assert!(pages.header(a).unwrap().retired);
+        assert!(!pages.release_retired(a.page_no));
+        assert_eq!(pages.reclaim_retired(), 0);
+        assert!(pages.retire(b));
+        assert_eq!(pages.reclaim_retired(), 1);
+        assert!(pages.is_released(b.page_no));
+        assert!(pages.bytecode(b).is_none());
+        let c = pages.install_bytecode(Rc::new(Compiler::compile_script("set x 3").unwrap()));
+        assert_eq!(c.page_no, 3);
+        assert_eq!(pages.page_count(), 3);
     }
 
     #[test]

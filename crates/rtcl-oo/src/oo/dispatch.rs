@@ -361,6 +361,7 @@ fn exec_prop_accessor(
 }
 #[inline]
 fn prepare_head_args(
+    interp: &mut Interp,
     entry: &ChainEntry,
     typed: &str,
     typed_val: &Value,
@@ -368,7 +369,7 @@ fn prepare_head_args(
     method: &str,
     args: &mut Vec<Value>,
 ) {
-    let mut hc = entry.head_cache.take();
+    let mut hc = take_head_cache(interp, entry.def.id);
     match hc.as_mut() {
         Some((t, m, h0, h1)) if t.same_allocation(typed_val) && *m == method_id => {
             args.extend([h0.clone(), h1.clone()])
@@ -380,7 +381,7 @@ fn prepare_head_args(
             hc = Some((typed_val.clone(), method_id, h0, h1));
         }
     }
-    entry.head_cache.set(hc);
+    store_head_cache(interp, entry.def.id, hc);
 }
 #[inline]
 fn push_active(
@@ -521,7 +522,9 @@ pub(super) fn exec_chain_entry(
                     }
                     let mut args = Vec::new();
                     args.clear();
-                    prepare_head_args(entry, typed, typed_val, method_id, method, &mut args);
+                    prepare_head_args(
+                        interp, entry, typed, typed_val, method_id, method, &mut args,
+                    );
                     args.extend_from_slice(call_args);
                     push_active(
                         interp,

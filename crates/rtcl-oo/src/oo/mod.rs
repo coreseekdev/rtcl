@@ -2660,7 +2660,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         .alloc_typed_page(rtcl_vm::interp::PageKind::Data, Vec::<ActiveMethod>::new());
     let proc_memo_page = interp.code_pages.alloc_typed_page(
         rtcl_vm::interp::PageKind::Data,
-        crate::oo::model::ProcMemoMap::default(),
+        crate::oo::model::MethodCacheData::default(),
     );
     let mut state = OoState::new();
     state.active_page = active_page;
@@ -2914,11 +2914,11 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         active.clear();
     }
     interp.code_pages.retire_page(active_page);
-    if let Some(memos) = interp
+    if let Some(cache) = interp
         .code_pages
-        .typed_mut::<crate::oo::model::ProcMemoMap>(proc_memo_page)
+        .typed_mut::<crate::oo::model::MethodCacheData>(proc_memo_page)
     {
-        memos.clear();
+        cache.clear();
     }
     interp.code_pages.retire_page(proc_memo_page);
     let _ = interp.take_module_state::<std::cell::RefCell<OoState>>("oo");

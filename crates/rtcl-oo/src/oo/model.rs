@@ -46,6 +46,19 @@ pub(super) type ProcMemoMap = FxMapK<MethodDefId, ProcMemo>;
 
 pub(super) type HeadCache = (Value, u32, Value, Value);
 
+#[derive(Default)]
+pub(crate) struct MethodCacheData {
+    memos: ProcMemoMap,
+    heads: FxMapK<MethodDefId, HeadCache>,
+}
+
+impl MethodCacheData {
+    pub(crate) fn clear(&mut self) {
+        self.memos.clear();
+        self.heads.clear();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct MethodDefId(u64);
 
@@ -293,6 +306,7 @@ pub(crate) fn oo_ctx_resume(interp: &mut Interp, frames_base: usize, entries: Ve
 }
 
 /// One resolvable link in a method chain.
+#[derive(Debug, Clone)]
 pub(crate) struct ChainEntry {
     pub owner: Owner,
     pub name: String,
@@ -302,37 +316,6 @@ pub(crate) struct ChainEntry {
     pub private_vars: Option<Rc<[(String, usize)]>>,
     pub is_filter: bool,
     pub filter_declarer: Option<u32>,
-    pub head_cache: std::cell::Cell<Option<HeadCache>>,
-}
-
-impl std::fmt::Debug for ChainEntry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChainEntry")
-            .field("owner", &self.owner)
-            .field("name", &self.name)
-            .field("internal", &self.internal)
-            .field("is_filter", &self.is_filter)
-            .finish()
-    }
-}
-
-impl Clone for ChainEntry {
-    fn clone(&self) -> Self {
-        let head = self.head_cache.take();
-        let cloned_head = head.clone();
-        self.head_cache.set(head);
-        Self {
-            owner: self.owner,
-            name: self.name.clone(),
-            def: self.def.clone(),
-            vars: self.vars.clone(),
-            internal: self.internal,
-            private_vars: self.private_vars.clone(),
-            is_filter: self.is_filter,
-            filter_declarer: self.filter_declarer,
-            head_cache: std::cell::Cell::new(cloned_head),
-        }
-    }
 }
 
 impl ChainEntry {
@@ -352,7 +335,6 @@ impl ChainEntry {
             private_vars: None,
             is_filter: false,
             filter_declarer: None,
-            head_cache: std::cell::Cell::new(None),
         }
     }
 }
@@ -716,26 +698,49 @@ pub(crate) fn take_proc_memo(interp: &mut Interp, id: MethodDefId) -> ProcMemo {
     let page_no = oo!(interp).proc_memo_page;
     interp
         .code_pages
-        .typed_mut::<ProcMemoMap>(page_no)
-        .and_then(|memos| memos.remove(&id))
+        .typed_mut::<MethodCacheData>(page_no)
+        .and_then(|cache| cache.memos.remove(&id))
         .unwrap_or_default()
 }
 
 pub(crate) fn store_proc_memo(interp: &mut Interp, id: MethodDefId, memo: ProcMemo) {
     let page_no = oo!(interp).proc_memo_page;
-    if let Some(memos) = interp.code_pages.typed_mut::<ProcMemoMap>(page_no) {
+    if let Some(cache) = interp.code_pages.typed_mut::<MethodCacheData>(page_no) {
         if memo.is_empty() {
-            memos.remove(&id);
+            cache.memos.remove(&id);
         } else {
-            memos.insert(id, memo);
+            cache.memos.insert(id, memo);
+        }
+    }
+}
+
+pub(crate) fn take_head_cache(interp: &mut Interp, id: MethodDefId) -> Option<HeadCache> {
+    let page_no = oo!(interp).proc_memo_page;
+    interp
+        .code_pages
+        .typed_mut::<MethodCacheData>(page_no)
+        .and_then(|cache| cache.heads.remove(&id))
+}
+
+pub(crate) fn store_head_cache(interp: &mut Interp, id: MethodDefId, head: Option<HeadCache>) {
+    let page_no = oo!(interp).proc_memo_page;
+    if let Some(cache) = interp.code_pages.typed_mut::<MethodCacheData>(page_no) {
+        match head {
+            Some(head) => {
+                cache.heads.insert(id, head);
+            }
+            None => {
+                cache.heads.remove(&id);
+            }
         }
     }
 }
 
 pub(crate) fn drop_proc_memo(interp: &mut Interp, id: MethodDefId) {
     let page_no = oo!(interp).proc_memo_page;
-    if let Some(memos) = interp.code_pages.typed_mut::<ProcMemoMap>(page_no) {
-        memos.remove(&id);
+    if let Some(cache) = interp.code_pages.typed_mut::<MethodCacheData>(page_no) {
+        cache.memos.remove(&id);
+        cache.heads.remove(&id);
     }
 }
 
@@ -747,30 +752,34 @@ pub(crate) fn inspect_proc_memo<R>(
     let page_no = oo!(interp).proc_memo_page;
     interp
         .code_pages
-        .typed::<ProcMemoMap>(page_no)
-        .and_then(|memos| memos.get(&id))
+        .typed::<MethodCacheData>(page_no)
+        .and_then(|cache| cache.memos.get(&id))
         .map(f)
 }
 
 pub(crate) fn drop_object_proc_memos(interp: &mut Interp, object: &OoObject) {
     let page_no = oo!(interp).proc_memo_page;
-    let Some(memos) = interp.code_pages.typed_mut::<ProcMemoMap>(page_no) else {
+    let Some(cache) = interp.code_pages.typed_mut::<MethodCacheData>(page_no) else {
         return;
     };
     if let Some(extra) = &object.extra {
         for (_, def) in &extra.methods {
-            memos.remove(&def.id);
+            cache.memos.remove(&def.id);
+            cache.heads.remove(&def.id);
         }
     }
     if let Some(part) = &object.class_part {
         for (_, def) in &part.methods {
-            memos.remove(&def.id);
+            cache.memos.remove(&def.id);
+            cache.heads.remove(&def.id);
         }
         if let Some(def) = &part.constructor {
-            memos.remove(&def.id);
+            cache.memos.remove(&def.id);
+            cache.heads.remove(&def.id);
         }
         if let Some(def) = &part.destructor {
-            memos.remove(&def.id);
+            cache.memos.remove(&def.id);
+            cache.heads.remove(&def.id);
         }
     }
 }
@@ -1228,7 +1237,6 @@ impl<'a> StateReader<'a> {
             private_vars,
             is_filter,
             filter_declarer,
-            head_cache: std::cell::Cell::new(None),
         })
     }
 

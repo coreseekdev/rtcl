@@ -231,6 +231,60 @@ impl FrameStack {
         Ok(std::mem::replace(slot, Value::unset()))
     }
 
+    pub fn tailcall_frame(
+        &mut self,
+        desc: FrameDesc,
+        pc: CodeAddr,
+        ns: u32,
+        flags: u16,
+    ) -> Result<FrameHeader, FrameStackError> {
+        if !desc.is_valid() {
+            return Err(FrameStackError::InvalidDesc);
+        }
+        let (fp, caller_fp) = {
+            let frame = self.frames.last().ok_or(FrameStackError::Empty)?;
+            (frame.fp, frame.caller_fp)
+        };
+        let sp = fp
+            .checked_add(u32::from(desc.locals))
+            .ok_or(FrameStackError::Overflow)?;
+        let end = (fp as usize)
+            .checked_add(desc.frame_words())
+            .ok_or(FrameStackError::Overflow)?;
+        if end > self.max_words {
+            return Err(FrameStackError::Overflow);
+        }
+        u32::try_from(end).map_err(|_| FrameStackError::Overflow)?;
+        let header = FrameHeader {
+            fp,
+            sp,
+            caller_fp,
+            pc,
+            ns,
+            flags,
+        };
+        self.words.truncate(fp as usize);
+        self.words.resize(end, Value::unset());
+        if let Some(top) = self.frames.last_mut() {
+            *top = header;
+        }
+        if let Some(top) = self.descs.last_mut() {
+            *top = desc;
+        }
+        Ok(header)
+    }
+
+    pub fn unwind_to(&mut self, depth: usize) -> Result<Vec<FrameHeader>, FrameStackError> {
+        if depth > self.frames.len() {
+            return Err(FrameStackError::Bounds);
+        }
+        let mut popped = Vec::with_capacity(self.frames.len() - depth);
+        while self.frames.len() > depth {
+            popped.push(self.pop_frame()?);
+        }
+        Ok(popped)
+    }
+
     #[inline]
     pub fn snapshot(&self) -> FrameStack {
         self.clone()
@@ -348,6 +402,64 @@ mod tests {
         assert_eq!(stack.current().unwrap().pc, CodeAddr::new(2, 0));
         assert_eq!(stack.pop_frame().unwrap().caller_fp, 0);
         assert_eq!(stack.pop_frame().unwrap().fp, 0);
+    }
+
+    #[test]
+    fn tailcall_reuses_frame_slot_and_preserves_caller() {
+        let mut stack = FrameStack::new();
+        let outer = stack
+            .push_frame(FrameDesc::new(1, 2, 2), CodeAddr::new(1, 0), 1, 0)
+            .unwrap();
+        stack
+            .push_frame(FrameDesc::new(1, 1, 2), CodeAddr::new(2, 0), 2, 0)
+            .unwrap();
+        stack.push_operand(Value::from_int(5)).unwrap();
+        let new_pc = CodeAddr::new(3, 0);
+        let tail = stack
+            .tailcall_frame(FrameDesc::new(0, 2, 1), new_pc, 8, 1)
+            .unwrap();
+        assert_eq!(tail.fp, outer.fp + 4);
+        assert_eq!(tail.caller_fp, outer.fp);
+        assert_eq!(tail.sp, tail.fp + 2);
+        assert_eq!(tail.pc, new_pc);
+        assert_eq!(stack.depth(), 2);
+        assert!(matches!(
+            stack.pop_operand(),
+            Err(FrameStackError::Underflow)
+        ));
+        stack.push_operand(Value::from_int(7)).unwrap();
+        assert_eq!(stack.pop_operand().unwrap().as_int(), Some(7));
+        assert_eq!(stack.pop_frame().unwrap(), tail);
+        assert_eq!(stack.pop_frame().unwrap(), outer);
+        assert!(matches!(
+            stack.tailcall_frame(FrameDesc::new(0, 1, 0), new_pc, 0, 0),
+            Err(FrameStackError::Empty)
+        ));
+    }
+
+    #[test]
+    fn unwind_to_restores_depth_and_rejects_overshoot() {
+        let mut stack = FrameStack::new();
+        stack
+            .push_frame(FrameDesc::new(0, 1, 1), CodeAddr::new(1, 0), 0, 0)
+            .unwrap();
+        stack
+            .push_frame(FrameDesc::new(0, 2, 1), CodeAddr::new(2, 0), 0, 0)
+            .unwrap();
+        stack
+            .push_frame(FrameDesc::new(0, 1, 1), CodeAddr::new(3, 0), 0, 0)
+            .unwrap();
+        assert!(matches!(stack.unwind_to(4), Err(FrameStackError::Bounds)));
+        assert_eq!(stack.depth(), 3);
+        let popped = stack.unwind_to(1).unwrap();
+        assert_eq!(popped.len(), 2);
+        assert_eq!(popped[0].pc, CodeAddr::new(3, 0));
+        assert_eq!(popped[1].pc, CodeAddr::new(2, 0));
+        assert_eq!(stack.depth(), 1);
+        assert_eq!(stack.words_len(), 2);
+        assert_eq!(stack.current().unwrap().pc, CodeAddr::new(1, 0));
+        assert!(stack.unwind_to(0).unwrap().len() == 1);
+        assert!(stack.is_empty());
     }
 
     #[test]

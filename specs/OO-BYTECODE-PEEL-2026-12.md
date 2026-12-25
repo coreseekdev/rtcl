@@ -48,6 +48,41 @@
 通过 `frame_depth` 暴露，后续 frame tick/active-method 查询以它和模块自己的
 数据表为准，而不是读取核心内部栈。
 
+### 0.2 2026-12-25 实施状态（`refactor/delete-oo-state`）
+
+已完成（均在 `b0fb76b6`–`5b1454fe` 一带提交并由测试覆盖）：
+
+- `OoState` 类型、`oo!` / `oo_mut!` / `borrow_state*`、`RefCell<OoState>` 模块
+  状态全部删除；`rg` 不再命中 `OoState`（注释除外）。
+- OO 数据全部进入统一 `Interp.pages: PageTable` typed 页，并由 `OoPages`
+  模块根页持有句柄：`interner_page`（String 页内嵌 `StringPages`）、
+  `objects_page`（Object 页）、`active_page`（Data 页 `Vec<ActiveMethod>`）、
+  `proc_memo_page`（Data 页 `MethodCacheData { memos, heads }`）、
+  `caches_page`（Data 页 `OoCaches`）、`method_ids_page`（`Cell<u64>` 序列）。
+- `RuntimeModuleState.module_root_pages` 保存模块根页；install 分配根页、
+  unload 清空/retire 数据页并移除根页；`MethodDefId` 由进程 AtomicU64
+  改为模块页内序列，卸载重置。
+- OO 侧符号查找统一经 `Interp::{sym_lookup,sym_eq,sym_str,sym_intern,
+  sym_intern_shared}`，`rtcl-vm`/`rtcl-oo` 模块内裸 `.syms.borrow()` 基本收敛。
+- `frame_stack.rs` 提供 `FrameDesc`/`FrameHeader`/`FrameStack` 原型与
+  push/pop/tailcall/unwind/snapshot 单测；`PageTable` 增 `PageData::Released`
+  与 `release_retired`/`reclaim_retired`，retired payload 可显式释放。
+
+仍待完成（不掩盖的剩余耦合）：
+
+- `oo.internal`/`oo.my`/`oo.myclass` 仍经 `register_virtual_command` 注册为
+  Rust `CommandFunc`；`oo.internal` 的 object_dispatch/info/namespace/coro/
+  bytecode/rename 分支仍经 `&mut Interp` 回调，需改造成模块 ByteCode 单元/
+  emitter 数据表。
+- `rtcl-oo` 仍以 `RuntimeModuleDef` native install/uninstall 注册模块
+  （含 `register_module_bytecode_service("oo.info")`、服务单元表）；后续
+  迁到 `RuntimeModuleBytecode` 或等价数据表装载路径。
+- `OoPages.active_page` 仍是 OO 独立 typed Data 页，尚未并入 `FrameStack`
+  帧扩展区；`CallFrame.frames`/`VmState`/协程 floor/chain 尚未切到统一
+  帧页模型。
+- `channel`/`zipfs`/`host_string` 测试等仍有收口后的少量 RefCell 站点；
+  `RuntimeShared.syms` 仍经共享 `Rc<RefCell<StringPages>>`。
+
 ## 1. 问题：为什么现在还不能在字节码层剥掉 OO
 
 TclOO 已经作为独立 crate（`crates/rtcl-oo`）和运行时模块存在，但核心仍被

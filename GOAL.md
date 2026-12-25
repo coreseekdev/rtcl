@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `88b505ce`）
+## 6. 当前基线（2026-12-25，HEAD `8f211d18`）
 
 ### 6.1 分支与工作树状态
 
@@ -265,12 +265,16 @@ Frame body:
 | `f64d8c94` | `commands/namespace.rs` 29 处符号 borrow 改经 helper；audit 210→181 |
 | `293e093c` | `vars.rs` 符号 borrow 改经 helper（增 `sym_intern_shared` / `sym_str` 等）；audit 181→137 |
 | `88b505ce` | `rtcl-oo` 的 `dispatch.rs`/`resolve.rs`/`mod.rs`/`defwords.rs` 符号 borrow 改经 helper；audit 137→116 |
+| `3ace0ef2` | `vars.rs` 其余符号 borrow 收敛到 helper / 局部快照（`loc_name` 复用、死链/数组基名、ns 声明查询）；audit 116→103 |
+| `cc74b4d5` | `commands/{proc,misc,interp_cmd,event,coro}.rs`、`eval.rs`、`vm_bridge.rs` 符号 borrow 收敛；audit 103→95 |
+| `8f211d18` | `vars.rs` 长生命周期 syms borrow 块改为 `sym_str` 局部快照；audit 95→90 |
+| `specs/WASM-ABI-FRAMES-2026-12.md` | 增补 §4 统一帧栈页原型与 x64/RISC-V/wasm 帧布局对照 |
 
 ### 6.3 当前测试/审计基线
 
 - `cargo test --release -p rtcl-vm --lib -j 2`：**986 passed / 0 failed**（含 frame_stack 7、page_table 4）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
-- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **116**（尚未清零）；
+- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **90**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 

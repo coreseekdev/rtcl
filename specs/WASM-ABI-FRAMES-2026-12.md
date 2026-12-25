@@ -86,3 +86,36 @@
   fallback 3 后 wasm_cost 升高）属既有 cost 模型测试期望，不影响功能。
 - `node crates/rtcl-wasm/test-wasi-jit.mjs`：23 passed，0 failed；
   `bench_pure_int` 2.18–2.29×。
+
+## 4. 统一帧栈页原型（2026-12-25，refactor/delete-oo-state）
+
+新增 `crates/rtcl-vm/src/interp/frame_stack.rs`，作为后续 wasm 线性栈与
+`CallFrame`/`VmState`/协程/OO active 收敛的共同帧骨架（当前尚无调用方，
+仅基础设施与单测）：
+
+- `FrameDesc { params, locals, max_stack, flags }`：`params <= locals`，
+  帧字区 = `locals + max_stack`；参数槽位于局部槽前部，操作数区从
+  `fp + locals` 起，初始 `sp = fp + locals`。
+- `FrameHeader { fp, sp, caller_fp, pc: CodeAddr, ns, flags }`：
+  `caller_fp = u32::MAX` 表示根帧；`fp` 为本帧字区首地址（相对栈页），
+  `sp` 为操作数栈顶下一空位；`pc` 使用统一代码页地址 `CodeAddr`。
+- `FrameStack` 操作原语：`push_frame` / `pop_frame`（帧链+局部槽）、
+  `tailcall_frame`（复用当前帧槽，保留 `fp/caller_fp`，重置帧体）、
+  `unwind_to`（异常展开至指定深度并回收字区）、局部槽与操作数越界检查
+  （`FrameStackError::{InvalidDesc, Overflow, Underflow, Empty, Bounds}`）、
+  `snapshot`/`restore`（协程挂起/恢复快照）。
+- 栈页通过统一 `PageTable::alloc_typed_page(PageKind::Stack, FrameStack)`
+  分配；retired 后经 `release_retired`/`reclaim_retired` 显式释放 payload，
+  页号单调不复用。
+
+寄存器/帧布局对照（目标映射，非现网已接线）：
+
+| 逻辑帧寄存器/槽 | x86-64 | RISC-V | wasm32（线性栈） |
+|---|---|---|---|
+| `fp`（帧字区首） | `rbp` | `s0`/`fp` | 帧地址基址 + 页内偏移 |
+| `sp`（操作数顶） | `rsp` | `sp` | 线性内存栈顶指针 |
+| `caller_fp` | `[rbp]` 保存的旧 `rbp` | 保存的旧 `s0` | 栈页内父帧偏移 |
+| `pc: CodeAddr` | 返回地址/RIP 映射到 `(page_no, offset)` | `ra` 映射到页地址 | `(page_no, offset)` 入口表 |
+| `locals`/`params` | `fp` 向下局部槽 | `fp` 向下局部槽 | `fp + i*word` 局部槽 |
+| 操作数区 | `sp..` 栈顶临时区 | `sp..` 栈顶临时区 | `fp + locals..fp + locals + max_stack` |
+| `ns`/`flags` | 帧头保留字 | 帧头保留字 | 帧头保留字 |

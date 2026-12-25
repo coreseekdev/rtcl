@@ -280,7 +280,7 @@ pub struct CompileCache {
     /// bumps `tier1_epoch` (single-source invalidation contract), so an
     /// epoch-keyed entry is pure; bounded small FIFO.  Compiling a proc
     /// used to rescan the whole command table on every definition.
-    pub shadow_fold_cache: std::cell::RefCell<Vec<(u64, Option<String>, Vec<String>)>>,
+    pub shadow_fold_cache: std::cell::Cell<Vec<(u64, Option<String>, Vec<String>)>>,
     /// Optional one-shot capture slot for the next top-level evaluated script
     /// unit (`Some(None)` armed → `Some(Some(code))` captured by
     /// `exec_unit_restore`).  Used by the REPL/CLI RTBS bytecode stream; cold
@@ -305,7 +305,7 @@ impl Default for CompileCache {
             lambda_def_cache: HashMap::default(),
             const_pool: HashMap::default(),
             expr_check_cache: varmap::FxHashedMap::default(),
-            shadow_fold_cache: std::cell::RefCell::new(Vec::new()),
+            shadow_fold_cache: std::cell::Cell::new(Vec::new()),
             record_unit: None,
         }
     }

@@ -4672,13 +4672,20 @@ fn lookup_cmd_site(
     Option<Rc<super::ProcDef>>,
     Option<Rc<super::EnsembleDef>>,
 )> {
-    let slots = st.cmd_sites.as_ref()?.try_borrow().ok()?;
-    let i = slots.binary_search_by_key(&pc, |(p, _)| *p).ok()?;
-    let s = &slots[i].1;
-    let valid = s.gen == interp.cmd.generation
-        && s.name.as_ref() == name
-        && s.ns == interp.current_namespace;
-    valid.then(|| (s.target, s.def.clone(), s.ens_def.clone()))
+    let slots = st.cmd_sites.as_ref()?;
+    let cells = slots.take();
+    let hit = cells
+        .binary_search_by_key(&pc, |(p, _)| *p)
+        .ok()
+        .and_then(|i| {
+            let s = &cells[i].1;
+            let valid = s.gen == interp.cmd.generation
+                && s.name.as_ref() == name
+                && s.ns == interp.current_namespace;
+            valid.then(|| (s.target, s.def.clone(), s.ens_def.clone()))
+        });
+    slots.set(cells);
+    hit
 }
 
 /// Backfill the call-site token from the resolution `full` just cached.
@@ -4708,13 +4715,12 @@ fn backfill_cmd_site(interp: &mut Interp, st: &VmState, pc: u32, name: &str) {
         def,
         ens_def,
     };
-    let Ok(mut v) = slots.try_borrow_mut() else {
-        return;
-    };
+    let mut v = slots.take();
     match v.binary_search_by_key(&pc, |(p, _)| *p) {
         Ok(i) => v[i].1 = site,
         Err(i) => v.insert(i, (pc, site)),
     }
+    slots.set(v);
 }
 
 fn dispatch_site(
@@ -5202,18 +5208,13 @@ impl Interp {
     fn shadowed_tier1_folds_in(&self, cur: Option<&str>) -> Vec<String> {
         const SHADOW_FOLD_CACHE_MAX: usize = 64;
         let epoch = self.tier1_epoch;
-        if let Some(vals) = self
-            .cc
-            .shadow_fold_cache
-            .try_borrow()
-            .ok()
-            .and_then(|cache| {
-                cache
-                    .iter()
-                    .find(|(e, k, _)| *e == epoch && k.as_deref() == cur)
-                    .map(|(_, _, v)| v.clone())
-            })
-        {
+        let cache = self.cc.shadow_fold_cache.take();
+        let hit = cache
+            .iter()
+            .find(|(e, k, _)| *e == epoch && k.as_deref() == cur)
+            .map(|(_, _, v)| v.clone());
+        self.cc.shadow_fold_cache.set(cache);
+        if let Some(vals) = hit {
             return vals;
         }
         let mut out: Vec<String> = Vec::new();
@@ -5288,12 +5289,12 @@ impl Interp {
                 out.push((*leaf).to_string());
             }
         }
-        if let Ok(mut cache) = self.cc.shadow_fold_cache.try_borrow_mut() {
-            if cache.len() >= SHADOW_FOLD_CACHE_MAX {
-                cache.remove(0);
-            }
-            cache.push((epoch, cur.map(|s| s.to_string()), out.clone()));
+        let mut cache = self.cc.shadow_fold_cache.take();
+        if cache.len() >= SHADOW_FOLD_CACHE_MAX {
+            cache.remove(0);
         }
+        cache.push((epoch, cur.map(|s| s.to_string()), out.clone()));
+        self.cc.shadow_fold_cache.set(cache);
         out
     }
 

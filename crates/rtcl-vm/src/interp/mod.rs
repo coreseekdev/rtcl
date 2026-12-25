@@ -682,7 +682,7 @@ pub fn frame_level0(frame: &CallFrame) -> String {
 /// entry so one pool probe per `exec_bytecode` reaches every depth
 /// executing the unit.
 // perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
-pub type CmdSites = Rc<core::cell::RefCell<Vec<(u32, CmdSite)>>>;
+pub type CmdSites = Rc<core::cell::Cell<Vec<(u32, CmdSite)>>>;
 
 /// One loaded unit's pooled constants plus its call-site token table —
 /// the pair [`Interp::const_pool_get`] hands the executor (a single pool
@@ -3240,12 +3240,13 @@ impl Interp {
             crate::interp::vm_exec::run_bytecode_retire_hook(Rc::as_ptr(code));
         }
         for entry in self.cc.const_pool.values() {
-            let mut sites = entry.sites.borrow_mut();
+            let mut sites = entry.sites.take();
             for (_, site) in sites.iter_mut() {
                 if site.def.as_ref().is_some_and(|d| Rc::ptr_eq(d, def)) {
                     site.def = None;
                 }
             }
+            entry.sites.set(sites);
         }
     }
 

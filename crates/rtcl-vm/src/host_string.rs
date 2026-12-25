@@ -51,7 +51,6 @@
 //! 全部建立在「合法标量值」前提上；rtcl-vm 侧不再重复校验（契约见下）。
 
 use smallvec::SmallVec;
-use std::cell::RefCell;
 use std::rc::Rc;
 
 /// 物化后的字节形态（与 `value.rs` 的 string cell 同型：内联 23 字节）。
@@ -97,8 +96,8 @@ thread_local! {
     /// 进程级（每线程）注册表。rtcl-wasm 在构造首个 handle 前注册一次；
     /// 其余平台永不注册。`Rc` 非 Send——值本身 !Send，宿主串形态（js_sys
     /// `JsString`）同样线程绑定，正好同域。
-    static BACKING: RefCell<Option<Rc<dyn HostStringBacking>>> =
-        const { RefCell::new(None) };
+    static BACKING: std::cell::Cell<Option<Rc<dyn HostStringBacking>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// 注册背板（rtcl-wasm 的 `JsStringBacking` 在构造解释器前调用）。
@@ -108,9 +107,7 @@ thread_local! {
 pub fn register_host_string_backing(backing: Rc<dyn HostStringBacking>) {
     // 注册失败（线程 teardown 中）= 无值存活的死线程，注册本身无意义。
     let _ = BACKING.try_with(|slot| {
-        if let Ok(mut slot) = slot.try_borrow_mut() {
-            *slot = Some(backing);
-        }
+        let _previous = slot.replace(Some(backing));
     });
 }
 
@@ -127,7 +124,12 @@ pub fn host_string_backing_registered() -> bool {
 #[inline]
 pub fn with_backing<R>(f: impl FnOnce(&dyn HostStringBacking) -> R) -> Option<R> {
     let b = BACKING
-        .try_with(|slot| slot.try_borrow().ok().and_then(|b| b.clone()))
+        .try_with(|slot| {
+            let backing = slot.take();
+            let current = backing.clone();
+            slot.set(backing);
+            current
+        })
         .ok()
         .flatten()?;
     Some(f(b.as_ref()))
@@ -155,9 +157,7 @@ pub(crate) mod test_support {
         fn drop(&mut self) {
             // 摘除 = 置回 None（不是替换：同线程后续测试不得看见 fake）。
             let _ = super::BACKING.try_with(|slot| {
-                if let Ok(mut slot) = slot.try_borrow_mut() {
-                    *slot = None;
-                }
+                let _previous = slot.replace(None);
             });
         }
     }

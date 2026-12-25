@@ -682,31 +682,36 @@ thread_local! {
     /// TIP #280 (`lineCLPtr` in `tclObj.c`): maps `ValueInner` heap address to
     /// sorted byte offsets where `\<newline><ws>` was collapsed to `' '`.
     /// Only touched when `ValueInner::tip280_flags & TIP280_HAS_CL != 0`.
-    static LINE_CL_MAP: std::cell::RefCell<FxHashedMap<usize, Rc<[u32]>>> =
-        std::cell::RefCell::new(FxHashedMap::default());
+    static LINE_CL_MAP: std::cell::Cell<FxHashedMap<usize, Rc<[u32]>>> =
+        std::cell::Cell::new(FxHashedMap::default());
 }
 
 #[inline(never)]
 fn cl_map_insert(addr: usize, cl: Rc<[u32]>) {
-    let _ = LINE_CL_MAP.try_with(|m| {
-        if let Ok(mut m) = m.try_borrow_mut() {
-            m.insert(addr, cl);
-        }
+    let _ = LINE_CL_MAP.try_with(|slot| {
+        let mut map = slot.take();
+        map.insert(addr, cl);
+        slot.set(map);
     });
 }
 #[inline(never)]
 fn cl_map_get(addr: usize) -> Option<Rc<[u32]>> {
     LINE_CL_MAP
-        .try_with(|m| m.try_borrow().ok().and_then(|m| m.get(&addr).cloned()))
+        .try_with(|slot| {
+            let map = slot.take();
+            let value = map.get(&addr).cloned();
+            slot.set(map);
+            value
+        })
         .ok()
         .flatten()
 }
 #[inline(never)]
 fn cl_map_remove(addr: usize) {
-    let _ = LINE_CL_MAP.try_with(|m| {
-        if let Ok(mut m) = m.try_borrow_mut() {
-            m.remove(&addr);
-        }
+    let _ = LINE_CL_MAP.try_with(|slot| {
+        let mut map = slot.take();
+        map.remove(&addr);
+        slot.set(map);
     });
 }
 

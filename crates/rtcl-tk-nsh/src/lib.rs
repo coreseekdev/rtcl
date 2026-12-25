@@ -64,6 +64,18 @@ const ON_ACCENT: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0xffffff);
 #[cfg(target_os = "windows")]
 mod win32;
 
+fn slot_with<R, T>(slot: &Rc<RefCell<Option<T>>>, f: impl FnOnce(&mut Option<T>) -> R) -> R {
+    f(&mut slot.borrow_mut())
+}
+
+fn with_wysiwyg_mut<R>(f: impl FnOnce(&mut BTreeMap<String, WysiwygEntry>) -> R) -> R {
+    WYSIWYG.with(|map| f(&mut map.borrow_mut()))
+}
+
+fn with_window_drags_mut<R>(f: impl FnOnce(&mut BTreeMap<String, (f64, f64, f64, f64)>) -> R) -> R {
+    WINDOW_DRAGS.with(|map| f(&mut map.borrow_mut()))
+}
+
 thread_local! {
     /// The renderer's revision signal, created by the first [`TkView`]
     /// render.  Tk mutations bump it from event callbacks, which schedules
@@ -396,11 +408,11 @@ fn color_dialog_gtk(request: &rtcl_tk_runtime::ColorDialogRequest) -> Option<Str
                     (rgba.blue() * 255.0).round() as u8,
                 )
             });
-            *done.borrow_mut() = Some(value);
+            slot_with(&done, |slot| *slot = Some(value));
         },
     );
-    pump_until(|| picked.borrow().is_some());
-    let answer = picked.borrow_mut().take();
+    pump_until(|| slot_with(&picked, |slot| slot.is_some()));
+    let answer = slot_with(&picked, |slot| slot.take());
     answer.flatten()
 }
 
@@ -468,7 +480,7 @@ fn file_dialog_gtk(request: &rtcl_tk_runtime::FileDialogRequest) -> Option<Vec<S
                 .ok()
                 .and_then(|file| file.path())
                 .map(|path| path.to_string_lossy().to_string());
-            *done.borrow_mut() = Some(path.into_iter().collect());
+            slot_with(&done, |slot| *slot = Some(path.into_iter().collect()));
         }
     };
     match request.kind {
@@ -493,7 +505,7 @@ fn file_dialog_gtk(request: &rtcl_tk_runtime::FileDialogRequest) -> Option<Vec<S
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
-                    *done.borrow_mut() = Some(paths);
+                    slot_with(&done, |slot| *slot = Some(paths));
                 },
             );
         }
@@ -519,8 +531,8 @@ fn file_dialog_gtk(request: &rtcl_tk_runtime::FileDialogRequest) -> Option<Vec<S
             );
         }
     }
-    pump_until(|| picked.borrow().is_some());
-    let answer = picked.borrow_mut().take();
+    pump_until(|| slot_with(&picked, |slot| slot.is_some()));
+    let answer = slot_with(&picked, |slot| slot.take());
     answer
 }
 
@@ -1581,8 +1593,7 @@ fn render_wysiwyg(tree: &TkTree, path: &str, tags: &[rtcl_tk_runtime::TextTagVie
     let content = rtcl_tk_runtime::text_value(path);
     let signature = tags_signature(tags);
     let cached = rtcl_tk_runtime::rich_doc(path);
-    let built = WYSIWYG.with(|map| {
-        let mut map = map.borrow_mut();
+    let built = with_wysiwyg_mut(|map| {
         if let Some(entry) = map.get(path) {
             if entry.content == content && entry.signature == signature {
                 let styles = match &cached {
@@ -1671,8 +1682,8 @@ fn render_wysiwyg(tree: &TkTree, path: &str, tags: &[rtcl_tk_runtime::TextTagVie
                     rtcl_tk_runtime::sync_text_tags_from_doc(&change_path);
                     let tags_now = rtcl_tk_runtime::text_tags(&change_path);
                     let signature = tags_signature(&tags_now);
-                    WYSIWYG.with(|map| {
-                        if let Some(entry) = map.borrow_mut().get_mut(&change_path) {
+                    with_wysiwyg_mut(|map| {
+                        if let Some(entry) = map.get_mut(&change_path) {
                             entry.content = text;
                             entry.signature = signature;
                         }
@@ -2612,8 +2623,8 @@ fn render_toplevel_window(
                     let drag_path = window.path.clone();
                     move |p: &EventPayload| {
                         if let EventPayload::Press(e) = p {
-                            WINDOW_DRAGS.with(|map| {
-                                map.borrow_mut().insert(
+                            with_window_drags_mut(|map| {
+                                map.insert(
                                     drag_path.clone(),
                                     (
                                         e.page_position.x.0 as f64,
@@ -2629,8 +2640,8 @@ fn render_toplevel_window(
                 .on(EventKind::PressUp, {
                     let drag_path = window.path.clone();
                     move |_: &EventPayload| {
-                        WINDOW_DRAGS.with(|map| {
-                            map.borrow_mut().remove(&drag_path);
+                        with_window_drags_mut(|map| {
+                            map.remove(&drag_path);
                         });
                     }
                 })
@@ -2643,7 +2654,7 @@ fn render_toplevel_window(
                         if !matches!(e.pressed_button, Some(nsh_core::MouseButton::Left)) {
                             return;
                         }
-                        let start = WINDOW_DRAGS.with(|map| map.borrow().get(&drag_path).copied());
+                        let start = with_window_drags_mut(|map| map.get(&drag_path).copied());
                         let Some((sx, sy, wx, wy)) = start else {
                             return;
                         };
@@ -3760,21 +3771,22 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 let drag = drag.clone();
                 let move_path = path.to_string();
                 header = header.on_mouse_move(move |e: &MouseEvent| {
-                    let mut dragging = drag.borrow_mut();
-                    let Some((column, cell_x)) = dragging.as_ref() else {
-                        return;
-                    };
-                    if e.pressed_button.is_none() {
-                        *dragging = None;
-                        return;
-                    }
-                    // The pointer's x in the header is the column's new
-                    // right edge; minus the cell's layout x, its width.
-                    rtcl_tk_runtime::treeview_resize_column(
-                        &move_path,
-                        column,
-                        f64::from(e.position.x.0 - *cell_x),
-                    );
+                    slot_with(&drag, |dragging| {
+                        let Some((column, cell_x)) = dragging.as_ref() else {
+                            return;
+                        };
+                        if e.pressed_button.is_none() {
+                            *dragging = None;
+                            return;
+                        }
+                        // The pointer's x in the header is the column's new
+                        // right edge; minus the cell's layout x, its width.
+                        rtcl_tk_runtime::treeview_resize_column(
+                            &move_path,
+                            column,
+                            f64::from(e.position.x.0 - *cell_x),
+                        );
+                    });
                 });
             }
             let width_of = |column: &str| {
@@ -3799,11 +3811,13 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 let grab_x = cell_x.clone();
                 let grab_column = column.clone();
                 c = c.on_press_down(move |_: &PressEvent| {
-                    *grab.borrow_mut() = Some((grab_column.clone(), grab_x.get()));
+                    slot_with(&grab, |slot| {
+                        *slot = Some((grab_column.clone(), grab_x.get()));
+                    });
                 });
                 let release = drag.clone();
                 c = c.on_press_up(move |_: &PressEvent| {
-                    *release.borrow_mut() = None;
+                    slot_with(&release, |slot| *slot = None);
                 });
                 c.into_element()
             };

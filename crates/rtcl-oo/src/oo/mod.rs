@@ -2635,12 +2635,10 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         rtcl_vm::interp::PageKind::Object,
         crate::oo::model::OoObjectMap::default(),
     );
-    let mut interner = rtcl_vm::interp::StringPages::new();
-    let _ = interner.intern("::");
-    let _ = interner.intern("");
-    let interner_page = interp
-        .pages
-        .alloc_typed_page_id(rtcl_vm::interp::PageKind::String, interner);
+    let interner_page = interp.pages.alloc_typed_page_id(
+        rtcl_vm::interp::PageKind::Data,
+        crate::oo::model::OoInterner::new(),
+    );
     let caches_page = interp
         .pages
         .alloc_typed_page_id(rtcl_vm::interp::PageKind::Data, OoCaches::default());
@@ -2659,6 +2657,8 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         },
     );
     interp.set_module_root_page("oo", root_page);
+    let _ = crate::oo::model::oo_intern_name(interp, "::");
+    let _ = crate::oo::model::oo_intern_name(interp, "");
     for table in [
         TBL_SLOT_WORDS,
         TBL_MY_COMMANDS,
@@ -2897,6 +2897,11 @@ pub(crate) fn uninstall(interp: &mut Interp) {
     }
     interp.pkg.package_aliases.remove("oo");
     let pages = crate::oo::model::oo_pages(interp);
+    let interner_string_pages: Vec<rtcl_vm::interp::page_table::PageId> = interp
+        .pages
+        .typed_by_id::<crate::oo::model::OoInterner>(pages.interner_page)
+        .map(|interner| interner.string_pages.clone())
+        .unwrap_or_default();
     let (active_page, proc_memo_page, objects_page, interner_page, caches_page, method_ids_page) = (
         pages.active_page,
         pages.proc_memo_page,
@@ -2950,6 +2955,12 @@ pub(crate) fn uninstall(interp: &mut Interp) {
     interp.pages.retire_page(method_ids_page.page_no());
     interp.pages.release_retired(method_ids_page.page_no());
     interp.pages.recycle_released(method_ids_page.page_no());
+    for page in interner_string_pages {
+        let page_no = page.page_no();
+        interp.pages.retire_page(page_no);
+        interp.pages.release_retired(page_no);
+        interp.pages.recycle_released(page_no);
+    }
     if let Some(root_page) = interp.module_root_page("oo") {
         interp.pages.retire_page(root_page.page_no());
         interp.pages.release_retired(root_page.page_no());

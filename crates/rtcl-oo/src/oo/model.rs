@@ -723,32 +723,183 @@ pub(crate) fn oo_caches_mut(interp: &mut Interp) -> &mut OoCaches {
         .expect("OO cache page is allocated")
 }
 
+const OO_STRING_PAGE_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+struct OoStrSpan {
+    page: rtcl_vm::interp::page_table::PageId,
+    off: u32,
+    len: u32,
+    hash: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct OoInterner {
+    spans: Vec<OoStrSpan>,
+    buckets: Vec<u32>,
+    pub(crate) string_pages: Vec<rtcl_vm::interp::page_table::PageId>,
+    active_page: Option<rtcl_vm::interp::page_table::PageId>,
+}
+
+impl OoInterner {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn rehash(&mut self, new_cap: usize) {
+        debug_assert!(new_cap.is_power_of_two());
+        let mut new_buckets = vec![0u32; new_cap];
+        let mask = new_cap - 1;
+        for (idx, span) in self.spans.iter().enumerate() {
+            let mut slot = (span.hash as usize) & mask;
+            while new_buckets[slot] != 0 {
+                slot = (slot + 1) & mask;
+            }
+            new_buckets[slot] = (idx as u32) + 1;
+        }
+        self.buckets = new_buckets;
+    }
+
+    fn insert_bucket(&mut self, hash: u64, id: u32) {
+        if self.buckets.is_empty() || (self.spans.len() + 1) * 10 >= self.buckets.len() * 7 {
+            let new_cap = if self.buckets.is_empty() {
+                32
+            } else {
+                self.buckets.len() * 2
+            };
+            self.rehash(new_cap);
+        }
+        let mask = self.buckets.len() - 1;
+        let mut slot = (hash as usize) & mask;
+        while self.buckets[slot] != 0 {
+            slot = (slot + 1) & mask;
+        }
+        self.buckets[slot] = id;
+    }
+
+    fn lookup(&self, pages: &rtcl_vm::interp::page_table::PageTable, name: &str) -> Option<u32> {
+        if self.buckets.is_empty() {
+            return None;
+        }
+        let hash = oo_hash_bytes(name.as_bytes());
+        let mask = self.buckets.len() - 1;
+        let mut slot = (hash as usize) & mask;
+        loop {
+            let entry = self.buckets[slot];
+            if entry == 0 {
+                return None;
+            }
+            let idx = (entry - 1) as usize;
+            let span = *self.spans.get(idx)?;
+            if span.hash == hash {
+                let bytes = pages.page_bytes_by_id(span.page)?;
+                let start = span.off as usize;
+                let end = start + span.len as usize;
+                if bytes.get(start..end) == Some(name.as_bytes()) {
+                    return Some(entry);
+                }
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    fn name<'a>(
+        &self,
+        pages: &'a rtcl_vm::interp::page_table::PageTable,
+        id: u32,
+    ) -> Option<&'a str> {
+        let span = *self.spans.get(to_sym_id(id).index())?;
+        let bytes = pages.page_bytes_by_id(span.page)?;
+        let start = span.off as usize;
+        let end = start + span.len as usize;
+        std::str::from_utf8(bytes.get(start..end)?).ok()
+    }
+}
+
+fn oo_hash_bytes(mut bytes: &[u8]) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mut hash: u64 = 0;
+    while bytes.len() >= 8 {
+        let word = u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]);
+        hash = (hash.rotate_left(5) ^ word).wrapping_mul(K);
+        bytes = &bytes[8..];
+    }
+    if bytes.len() >= 4 {
+        let word = u64::from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+        hash = (hash.rotate_left(5) ^ word).wrapping_mul(K);
+        bytes = &bytes[4..];
+    }
+    for &b in bytes {
+        hash = (hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+    }
+    hash
+}
+
 pub(crate) fn oo_name_of<'a>(interp: &'a Interp, id: u32) -> &'a str {
-    let page_no = oo_pages(interp).interner_page;
-    interp
+    let page = oo_pages(interp).interner_page;
+    let interner = interp
         .pages
-        .typed_by_id::<rtcl_vm::interp::StringPages>(page_no)
-        .expect("OO interner page is allocated")
-        .get(to_sym_id(id))
+        .typed_by_id::<OoInterner>(page)
+        .expect("OO interner page is allocated");
+    interner
+        .name(&interp.pages, id)
+        .expect("OO name id is interned")
 }
 
 pub(crate) fn oo_lookup_name(interp: &Interp, name: &str) -> Option<u32> {
-    let page_no = oo_pages(interp).interner_page;
-    interp
-        .pages
-        .typed_by_id::<rtcl_vm::interp::StringPages>(page_no)?
-        .lookup(name)
-        .map(perf_guard::SymId::as_u32)
+    let page = oo_pages(interp).interner_page;
+    let interner = interp.pages.typed_by_id::<OoInterner>(page)?;
+    interner.lookup(&interp.pages, name)
 }
 
 pub(crate) fn oo_intern_name(interp: &mut Interp, name: &str) -> u32 {
-    let page_no = oo_pages(interp).interner_page;
-    interp
+    if let Some(id) = oo_lookup_name(interp, name) {
+        return id;
+    }
+    let root = oo_pages(interp);
+    let hash = oo_hash_bytes(name.as_bytes());
+    let active = interp
         .pages
-        .typed_mut_by_id::<rtcl_vm::interp::StringPages>(page_no)
-        .expect("OO interner page is allocated")
-        .intern(name)
-        .as_u32()
+        .typed_by_id::<OoInterner>(root.interner_page)
+        .and_then(|interner| interner.active_page);
+    let fits = active.is_some_and(|page| {
+        interp
+            .pages
+            .page_bytes_by_id(page)
+            .is_some_and(|bytes| bytes.len().saturating_add(name.len()) <= OO_STRING_PAGE_BYTES)
+    });
+    let new_page = if fits {
+        None
+    } else {
+        Some(interp.pages.alloc_typed_page_id(
+            rtcl_vm::interp::page_table::PageKind::String,
+            Vec::<u8>::new(),
+        ))
+    };
+    let page = new_page.or(active).expect("OO string page is active");
+    let (off, len) = interp
+        .pages
+        .append_bytes_by_id(page, name.as_bytes())
+        .expect("OO string page append");
+    let interner = interp
+        .pages
+        .typed_mut_by_id::<OoInterner>(root.interner_page)
+        .expect("OO interner page is allocated");
+    if let Some(page) = new_page {
+        interner.string_pages.push(page);
+        interner.active_page = Some(page);
+    }
+    let idx = interner.spans.len();
+    interner.spans.push(OoStrSpan {
+        page,
+        off,
+        len,
+        hash,
+    });
+    interner.insert_bucket(hash, (idx as u32) + 1);
+    (idx as u32) + 1
 }
 
 pub(crate) type OoObjectMap = FxMapK<u32, OoObject>;

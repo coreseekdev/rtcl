@@ -546,6 +546,28 @@ impl PageTable {
     }
 
     #[inline]
+    pub fn page_bytes_by_id(&self, id: PageId) -> Option<&[u8]> {
+        self.page_by_id(id)?.bytes()
+    }
+
+    #[inline]
+    pub fn page_bytes_mut_by_id(&mut self, id: PageId) -> Option<&mut Vec<u8>> {
+        self.page_mut_by_id(id)?.bytes_mut()
+    }
+
+    pub fn append_bytes_by_id(&mut self, id: PageId, bytes: &[u8]) -> Option<(u32, u32)> {
+        let page = self.page_mut_by_id(id)?;
+        if page.kind() != PageKind::String {
+            return None;
+        }
+        let buf = page.bytes_mut()?;
+        let off = u32::try_from(buf.len()).ok()?;
+        let len = u32::try_from(bytes.len()).ok()?;
+        buf.extend_from_slice(bytes);
+        Some((off, len))
+    }
+
+    #[inline]
     pub fn page_bytes(&self, page_no: u32) -> Option<&[u8]> {
         self.page_by_no(page_no)?.bytes()
     }

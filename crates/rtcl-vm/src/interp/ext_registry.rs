@@ -20,6 +20,9 @@ use super::Interp;
 pub enum ExtRegistryEntry {
     /// 以同一 ByteCode VM 执行的单元（输入寄存器 + seed 调用实参）。
     Bytecode(Rc<ByteCode>),
+    /// 无种子、无自身错误帧的透明分派单元：单元从输入寄存器取实参并
+    /// 直接分派（`{*}$::rtcl_module_args` 形态），错误归因给调用方命令。
+    TransparentBytecode(Rc<ByteCode>),
 }
 
 impl Interp {
@@ -51,11 +54,12 @@ impl Interp {
                 crate::error::ErrorCode::NotFound,
             ));
         };
-        let entry = match entry {
-            ExtRegistryEntry::Bytecode(code) => code,
+        let (code, seed) = match entry {
+            ExtRegistryEntry::Bytecode(code) => (code, true),
+            ExtRegistryEntry::TransparentBytecode(code) => (code, false),
         };
         let namespace = self.current_ns_name();
-        self.exec_bytecode_unit_with_args(&entry, args, &namespace, true)
+        self.exec_bytecode_unit_with_args(&code, args, &namespace, seed)
     }
 }
 
@@ -153,6 +157,35 @@ mod tests {
         unit.source = Rc::from("set _r ok");
         interp.register_ext_dispatch(9, ExtRegistryEntry::Bytecode(Rc::new(unit)));
         Ok(())
+    }
+
+    #[test]
+    fn transparent_ext_dispatch_unit_is_frameless() {
+        let mut interp = Interp::new();
+        let mut unit = rtcl_ir::ByteCode::new();
+        unit.source = Rc::from("{*}$::rtcl_module_args");
+        let args_const = unit.add_const("::rtcl_module_args");
+        unit.emit(OpCode::ExpandMark, 1);
+        unit.emit(OpCode::LoadVar(args_const), 1);
+        unit.emit(OpCode::ExpandList, 1);
+        unit.emit(OpCode::DynCallExpand { argc: 1 }, 1);
+        interp.register_ext_dispatch(
+            13,
+            ExtRegistryEntry::TransparentBytecode(Rc::new(unit)),
+        );
+        interp.register_command_emitter("transcmd", 13);
+        interp.eval("proc transcmd {x} {return $x}").unwrap();
+        assert_eq!(interp.eval("transcmd 7").unwrap().as_str(), "7");
+        let err = interp.eval("transcmd a b c").unwrap_err();
+        assert_eq!(
+            err.message_text(),
+            "wrong # args: should be \"transcmd x\""
+        );
+        let info = interp.error_state.info().unwrap_or("");
+        assert!(
+            !info.contains("rtcl_module_args"),
+            "trampoline frame leaked into errorInfo: {info:?}"
+        );
     }
 
     #[test]

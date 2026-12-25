@@ -70,10 +70,14 @@
 
 仍待完成（不掩盖的剩余耦合）：
 
-- `oo.internal`/`oo.my`/`oo.myclass` 仍经 `register_virtual_command` 注册为
-  Rust `CommandFunc`；`oo.internal` 的 object_dispatch/info/namespace/coro/
-  bytecode/rename 分支仍经 `&mut Interp` 回调，需改造成模块 ByteCode 单元/
-  emitter 数据表。
+- `oo.my`/`oo.myclass` 仍经 `register_virtual_command` 注册为 Rust
+  `CommandFunc`；`oo.internal` 的 info/namespace/coro/bytecode/rename 分支
+  仍经 `&mut Interp` 回调，需改造成模块 ByteCode 单元/emitter 数据表。
+- **已收口（2026-12-25）**：对象命令分派不再经 `oo.internal object_dispatch`
+  Rust 回调；`ExtRegistryEntry::TransparentBytecode` 以无 `BeginCmd` 的
+  `{*}$::rtcl_module_args` 单元直接在 VM 中重分派原命令（错误归因外层
+  命令、无 trampoline errorInfo 帧、无 `dispatch_values` 递归）；
+  `oo.internal` 内部虚拟命令错误归因透明化。
 - `rtcl-oo` 仍以 `RuntimeModuleDef` native install/uninstall 注册模块
   （含 `register_module_bytecode_service("oo.info")`、服务单元表）；后续
   迁到 `RuntimeModuleBytecode` 或等价数据表装载路径。

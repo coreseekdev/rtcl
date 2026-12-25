@@ -63,9 +63,9 @@ impl MethodCacheData {
 pub(crate) struct MethodDefId(u64);
 
 impl MethodDefId {
-    fn next() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    #[inline]
+    fn from_raw(raw: u64) -> Self {
+        Self(raw)
     }
 }
 
@@ -95,6 +95,7 @@ impl std::fmt::Debug for MethodDef {
 impl MethodDef {
     #[inline]
     pub(super) fn new(
+        interp: &Interp,
         params: Rc<[(String, Option<String>)]>,
         body: u32,
         exported: bool,
@@ -103,7 +104,7 @@ impl MethodDef {
         src: Option<(Rc<str>, usize)>,
     ) -> Self {
         Self {
-            id: MethodDefId::next(),
+            id: oo_alloc_method_id(interp),
             params,
             body,
             exported,
@@ -115,6 +116,7 @@ impl MethodDef {
     #[inline]
     pub(super) fn unexported(interp: &Interp, kind: MethodKind) -> Self {
         Self::new(
+            interp,
             Vec::new().into(),
             oo_empty_id(interp),
             false,
@@ -126,6 +128,7 @@ impl MethodDef {
     #[inline]
     pub(super) fn builtin(interp: &Interp, name: &'static str, exported: bool) -> Self {
         Self::new(
+            interp,
             Vec::new().into(),
             oo_empty_id(interp),
             exported,
@@ -136,12 +139,14 @@ impl MethodDef {
     }
     #[inline]
     pub(super) fn tcl(
+        interp: &Interp,
         params: Vec<(String, Option<String>)>,
         body: u32,
         exported: bool,
         private: bool,
     ) -> Self {
         Self::new(
+            interp,
             params.into(),
             body,
             exported,
@@ -159,6 +164,7 @@ impl MethodDef {
         private: bool,
     ) -> Self {
         Self::new(
+            interp,
             Vec::new().into(),
             oo_empty_id(interp),
             exported,
@@ -170,6 +176,7 @@ impl MethodDef {
     #[inline]
     pub(super) fn slot(interp: &Interp, n: &'static str, exported: bool) -> Self {
         Self::new(
+            interp,
             Vec::new().into(),
             oo_empty_id(interp),
             exported,
@@ -676,6 +683,7 @@ pub(crate) struct OoPages {
     pub active_page: u32,
     pub proc_memo_page: u32,
     pub caches_page: u32,
+    pub method_ids_page: u32,
 }
 
 pub(crate) fn oo_pages(interp: &Interp) -> OoPages {
@@ -686,6 +694,17 @@ pub(crate) fn oo_pages(interp: &Interp) -> OoPages {
         .code_pages
         .typed::<OoPages>(root)
         .expect("OO root page is allocated")
+}
+
+pub(crate) fn oo_alloc_method_id(interp: &Interp) -> MethodDefId {
+    let page_no = oo_pages(interp).method_ids_page;
+    let next = interp
+        .code_pages
+        .typed::<std::cell::Cell<u64>>(page_no)
+        .expect("OO method id page is allocated");
+    let id = next.get();
+    next.set(id.checked_add(1).expect("OO method id space exhausted"));
+    MethodDefId::from_raw(id)
 }
 
 pub(crate) fn oo_caches(interp: &Interp) -> &OoCaches {
@@ -1282,6 +1301,7 @@ impl<'a> StateReader<'a> {
             _ => return None,
         };
         Some(MethodDef::new(
+            interp,
             params.into(),
             body,
             exported,

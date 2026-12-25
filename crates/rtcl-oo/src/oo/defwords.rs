@@ -687,9 +687,11 @@ fn tcl_method_def(
     private: bool,
     src: Option<(Rc<str>, usize)>,
 ) -> MethodDef {
+    let body_id = oo_intern_name(interp, body);
     MethodDef::new(
+        interp,
         params.into(),
-        oo_intern_name(interp, body),
+        body_id,
         exported,
         private,
         MethodKind::Tcl,
@@ -1455,12 +1457,9 @@ fn install_prop_script(
     params: &str,
     body: &str,
 ) -> Result<Value> {
-    let def = MethodDef::tcl(
-        parse_param_list(interp, params)?,
-        oo_intern_name(interp, body),
-        false,
-        false,
-    );
+    let params = parse_param_list(interp, params)?;
+    let body_id = oo_intern_name(interp, body);
+    let def = MethodDef::tcl(interp, params, body_id, false, false);
     let side = if is_getter { "Read" } else { "Write" };
     set_method(interp, target, &format!("<{side}Prop-{name}>"), def)
 }

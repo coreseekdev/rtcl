@@ -2644,6 +2644,9 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     let caches_page = interp
         .code_pages
         .alloc_typed_page(rtcl_vm::interp::PageKind::Data, OoCaches::default());
+    let method_ids_page = interp
+        .code_pages
+        .alloc_typed_page(rtcl_vm::interp::PageKind::Data, std::cell::Cell::new(1u64));
     let root_page = interp.code_pages.alloc_typed_page(
         rtcl_vm::interp::PageKind::Data,
         OoPages {
@@ -2652,6 +2655,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             active_page,
             proc_memo_page,
             caches_page,
+            method_ids_page,
         },
     );
     interp.set_module_root_page("oo", root_page);
@@ -2893,12 +2897,13 @@ pub(crate) fn uninstall(interp: &mut Interp) {
     }
     interp.pkg.package_aliases.remove("oo");
     let pages = crate::oo::model::oo_pages(interp);
-    let (active_page, proc_memo_page, objects_page, interner_page, caches_page) = (
+    let (active_page, proc_memo_page, objects_page, interner_page, caches_page, method_ids_page) = (
         pages.active_page,
         pages.proc_memo_page,
         pages.objects_page,
         pages.interner_page,
         pages.caches_page,
+        pages.method_ids_page,
     );
     if let Some(active) = interp
         .code_pages
@@ -2926,6 +2931,13 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         caches.clear_all();
     }
     interp.code_pages.retire_page(caches_page);
+    if let Some(next) = interp
+        .code_pages
+        .typed_mut::<std::cell::Cell<u64>>(method_ids_page)
+    {
+        next.set(1);
+    }
+    interp.code_pages.retire_page(method_ids_page);
     if let Some(root_page) = interp.module_root_page("oo") {
         interp.code_pages.retire_page(root_page);
     }

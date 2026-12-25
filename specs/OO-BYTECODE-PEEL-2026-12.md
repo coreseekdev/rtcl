@@ -78,6 +78,10 @@
   `{*}$::rtcl_module_args` 单元直接在 VM 中重分派原命令（错误归因外层
   命令、无 trampoline errorInfo 帧、无 `dispatch_values` 递归）；
   `oo.internal` 内部虚拟命令错误归因透明化。
+- 对象命名空间默认 `namespace path`：实例/普通对象为 `::oo::Helpers`，
+  类对象为 `::oo::Helpers ::oo`（仅首次种子，用户设置优先）；`self`/
+  `next`/`nextto`/`classvariable` 经普通命名空间路径解析，删除虚拟表
+  与 `ext.virtual.fallback`/`ext.namespace.helper_command_name` 兜底。
 - `rtcl-oo` 仍以 `RuntimeModuleDef` native install/uninstall 注册模块
   （含 `register_module_bytecode_service("oo.info")`、服务单元表）；后续
   迁到 `RuntimeModuleBytecode` 或等价数据表装载路径。

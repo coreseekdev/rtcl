@@ -14068,8 +14068,12 @@ mod tests {
         }
     }
 
+    fn with_hook_log<R>(f: impl FnOnce(&mut Vec<String>) -> R) -> R {
+        HOOK_LOG.with(|log| f(&mut log.borrow_mut()))
+    }
+
     fn window_hook(path: &str, name: &str, _old: &str, new: &str) {
-        HOOK_LOG.with(|log| log.borrow_mut().push(format!("{path} {name}={new}")));
+        with_hook_log(|log| log.push(format!("{path} {name}={new}")));
     }
 
     fn run_call(i: &mut Interp, op: &str, a: &[&str]) {
@@ -14235,9 +14239,9 @@ mod tests {
             "always_true" => assert!(has_scheduled_events() || true),
             "install_measurer" => set_text_measurer(test_measurer),
             "window_hook_on" => set_window_attribute_hook(window_hook),
-            "window_hook_clear" => HOOK_LOG.with(|log| log.borrow_mut().clear()),
+            "window_hook_clear" => with_hook_log(|log| log.clear()),
             "window_hook_eq" => {
-                let log = HOOK_LOG.with(|log| log.borrow().clone());
+                let log = with_hook_log(|log| log.clone());
                 assert_eq!(log, vec![arg(0).to_string()]);
             }
             "window_hook_off" => set_window_attribute_hook(|_, _, _, _| {}),

@@ -252,8 +252,28 @@ thread_local! {
     static BUILTIN_TYPES_DONE: Cell<bool> = const { Cell::new(false) };
 }
 
+pub(crate) fn with_commands_mut<R>(
+    f: impl FnOnce(&mut HashMap<usize, HashMap<String, CCommandEntry>>) -> R,
+) -> R {
+    COMMANDS.with(|m| f(&mut m.borrow_mut()))
+}
+
+pub(crate) fn with_commands<R>(
+    f: impl FnOnce(&HashMap<usize, HashMap<String, CCommandEntry>>) -> R,
+) -> R {
+    COMMANDS.with(|m| f(&m.borrow()))
+}
+
+fn with_obj_types_mut<R>(f: impl FnOnce(&mut Vec<*const TclObjType>) -> R) -> R {
+    OBJ_TYPES.with(|v| f(&mut v.borrow_mut()))
+}
+
+fn with_obj_types<R>(f: impl FnOnce(&[*const TclObjType]) -> R) -> R {
+    OBJ_TYPES.with(|v| f(&v.borrow()))
+}
+
 #[derive(Clone, Copy)]
-struct CCommandEntry {
+pub(crate) struct CCommandEntry {
     proc: TclObjCmdProc,
     legacy_proc: TclCmdProc,
     proc2: TclObjCmdProc2,
@@ -1538,8 +1558,7 @@ pub unsafe extern "C" fn Tcl_CreateObjCommand(
     }
     let name = bytes_to_value_string(CStr::from_ptr(cmd_name).to_bytes());
     let key = inner_key(interp);
-    let old = COMMANDS.with(|m| {
-        let mut map = m.borrow_mut();
+    let old = with_commands_mut(|map| {
         let cmds = map.entry(key).or_default();
         cmds.insert(
             name.clone(),
@@ -1845,8 +1864,7 @@ pub unsafe extern "C" fn Tcl_RegisterObjType(type_ptr: *const TclObjType) {
     if type_ptr.is_null() {
         return;
     }
-    OBJ_TYPES.with(|v| {
-        let mut v = v.borrow_mut();
+    with_obj_types_mut(|v| {
         if !v.contains(&type_ptr) {
             v.push(type_ptr);
         }
@@ -1886,7 +1904,7 @@ unsafe fn ensure_builtin_obj_types() {
             in_oper_proc: None,
         });
         let leaked: *const TclObjType = Box::leak(tp);
-        OBJ_TYPES.with(|v| v.borrow_mut().push(leaked));
+        with_obj_types_mut(|v| v.push(leaked));
     }
 }
 
@@ -1897,8 +1915,8 @@ pub unsafe extern "C" fn Tcl_GetObjType(type_name: *const c_char) -> *const TclO
     }
     ensure_builtin_obj_types();
     let needle = CStr::from_ptr(type_name).to_bytes();
-    OBJ_TYPES.with(|v| {
-        for &tp in v.borrow().iter() {
+    with_obj_types(|v| {
+        for &tp in v.iter() {
             if tp.is_null() || (*tp).name.is_null() {
                 continue;
             }
@@ -2439,8 +2457,7 @@ pub unsafe extern "C" fn Tcl_CreateCommand(
     }
     let name = bytes_to_value_string(CStr::from_ptr(cmd_name).to_bytes());
     let key = inner_key(interp);
-    let old = COMMANDS.with(|m| {
-        let mut map = m.borrow_mut();
+    let old = with_commands_mut(|map| {
         let cmds = map.entry(key).or_default();
         cmds.insert(
             name.clone(),

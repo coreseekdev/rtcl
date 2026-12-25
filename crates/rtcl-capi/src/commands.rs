@@ -261,8 +261,7 @@ unsafe fn apply_cmd_info(interp_key: usize, key: &str, info: *const TclCmdInfo) 
         return false;
     }
     let inf = &*info;
-    COMMANDS.with(|m| {
-        let mut map = m.borrow_mut();
+    crate::with_commands_mut(|map| {
         let cmds = map.entry(interp_key).or_default();
         let entry = if let Some(k) = name_candidates(key)
             .into_iter()
@@ -767,9 +766,8 @@ mod tests {
 /// 命令名 → C proc 地址（扩展 loader 归属判定用：Init 前后比较，
 /// 新增或被替换的命令都归本库所有）。
 pub(crate) fn command_proc_map(key: usize) -> std::collections::HashMap<String, usize> {
-    crate::COMMANDS.with(|m| {
-        m.borrow()
-            .get(&key)
+    crate::with_commands(|map| {
+        map.get(&key)
             .map(|cmds| {
                 cmds.iter()
                     .map(|(name, e)| {

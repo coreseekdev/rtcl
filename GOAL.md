@@ -1,0 +1,520 @@
+# rtcl GOAL：OO 去状态化、统一页表与调用栈架构
+
+> 文档版本：2026-12-25  
+> 当前开发分支：`refactor/delete-oo-state`（HEAD `dde0ff54`，已推送）  
+> 主线基线：`feat/wasm-world`（`13d40751`）  
+> 对照项目：Tcl 9.1.0（oracle `.refer/tcl910/inst/bin/tclsh9.1`）  
+> 主构建目标：`wasm32-unknown-unknown`，同时保持 native 测试/门禁可用  
+> 文档定位：本文件是本轮架构重构的目标、范围、约束、阶段验收与任务清单；项目日常操作规范见 `Agent.md`，可执行旧账见 `TODO.md`，架构状态账见 `ARCH-TODO.md`，交接说明见 `HANDOFF.md`。
+
+---
+
+## 1. 一句话目标
+
+在保持 rtcl 单字节码 VM、Tcl 语义与现有验收门禁不回退的前提下：
+
+1. **彻底删除 `RefCell<OoState>` 形态的 OO 共享可变状态**（`interner`、`objects`、`active`、`caches`、`proc_memos`），让 OO 模块只通过 VM 的页面/寄存器/ByteCode 边界与解释器交互；
+2. **建立统一页表**，用 `page_no + offset` 地址描述代码、栈帧、数据/对象、字符串和资源，取代 `Rc<Cell<...>>`、`Rc<RefCell<...>>`、指针 key 缓存与分散的堆对象所有权；
+3. **按 Wasm / RISC-V / x86-64 的帧约定统一调用栈**，把 `CallFrame`、`VmState`、协程挂起状态、OO active 方法栈统一到显式 `fp/sp/pc/CodeAddr` 帧模型；
+4. **将模块边界收缩为“编译器发射 ByteCode / 数据表驱动”**，删除动态服务回调、带名 OO 钩子和 `oo!` / `oo_mut!` 运行时共享状态入口；
+5. **把 panic/borrow 面收敛到可审计的边界**：不再以 `try_borrow().ok()?` 之类机械兜底掩盖所有权错误，运行期状态转移和资源释放都必须有明确归属与错误路径。
+
+---
+
+## 2. 背景与当前问题
+
+### 2.1 已有成果
+
+rtcl 的核心执行链已经统一为：
+
+```text
+Tcl source -> ByteCodeUnit -> rtcl-vm 单一 VM 执行
+```
+
+并且已完成：
+
+- OO 模块通过运行时模块注册/装载；
+- `OpCode::ExtCall` + ext registry，把部分 OO 对象命令改为 ByteCode 单元；
+- 原动态服务、具名 OO 扩展钩子 `ExtensionHooks` 已整体删除；
+- `OO_STATE1` 全量快照编解码已从当前分支删除；
+- `ProcDef` / `ByteCode` 编译产物已开始迁入 `CodePages`（`CodeAddr { page_no, offset }`）；
+- `CallFrame` 的 `slot_table` / `compiled` 已改为 `CodeAddr`；
+- OO 名字 interner 已改为 `StringPages` 资源页；
+- `MethodDef` 上的 `Rc<Cell<ProcMemo>>` / `head_cache` 已移出，分别进入 `OoState.proc_memos` 和 `ChainEntry.head_cache`。
+
+### 2.2 仍然存在的结构性问题
+
+| 问题 | 当前形态 | 目标形态 |
+|---|---|---|
+| OO 全局状态 | `RefCell<OoState>` 挂在模块状态表中，`oo!`/`oo_mut!` 到处借用 | 页面句柄 + 寄存器/ByteCode 边界；删除 `OoState` 或仅保留无 `RefCell` 的装载元数据 |
+| OO 对象与链缓存 | `OoState.objects: FxMapK<u32, OoObject>`、`OoCaches` 内含 `Cell` | 对象/类数据页、缓存数据页，句柄由 `page_no + offset` 定位 |
+| OO active 栈 | `OoState.active: Vec<ActiveMethod>`，与 `Interp.frames` 平行同步 | 作为调用帧的扩展/寄存器和帧元数据，或栈页中的 active 段 |
+| 方法编译缓存 | `OoState.proc_memos: FxMapK<MethodDefId, ProcMemo>`（按全局递增 id） | 方法编译缓存页/代码页条目；支持方法覆盖、删除与回收 |
+| 方法头部缓存 | `ChainEntry.head_cache: Cell<Option<HeadCache>>` | 缓存页条目或链数据页字段 |
+| 帧模型 | `Interp.frames: Vec<Box<CallFrame>>` + `frame_pool` + 独立 `VmState` + 协程 floor/chain + OO active | 统一栈帧布局：`fp/sp/pc/CodeAddr`、调用者帧指针、参数/局部/操作数区、返回记录 |
+| 代码地址 | `CodePages` 目前只有 ByteCode 页，`offset` 恒为 0；retired 页不回收 | 统一 `PageTable`：ByteCode/Wasm 代码页、栈页、数据页、字符串/资源页；页级 epoch/回收 |
+| 字符串与外部资源 | `StringPages` 已用于 OO interner，但仍在 `OoState` 内；channel/zipfs/host_string 等仍用 `Rc<RefCell<...>>` | 统一字符串/资源页，句柄化引用，页面类型标记 `String`/`Resource` |
+| 缓存与旁路表 | `const_pool` 仍按 `Rc::as_ptr` 索引；`CmdSites`、`shadow_fold_cache` 等 `Cell`/`RefCell` 散布 | 页表或代码页头/数据页条目；按 `CodeAddr`/`page epoch` 失效 |
+| 借用面 | panic audit 仍有 243 个 `RefCell::borrow()/borrow_mut()` 站点 | 运行期无裸 RefCell borrow panic；使用明确状态机、Cell 或页表句柄 |
+| 模块边界 | OO 仍有 `borrow_state`、`oo!`/`oo_mut!`、部分对象命令 Rust 回调 | 仅寄存器窗口 + 模块 ByteCode/emitter 数据表；不持有 `&mut Interp` 运行时回调 |
+
+### 2.3 为什么必须做这些改造
+
+- **可重入安全**：当前 OO 调用链中 `oo_mut!(interp)` 持 `RefMut<OoState>` 时再进入 VM/命令派发/错误回调，容易出现嵌套 `borrow_mut()` panic；`try_borrow().ok()?` 只是把 panic 变成了静默错误，并未解决所有权问题。
+- **生命周期与代码身份**：`Rc<ByteCode>` 指针 key / `Rc<ProcDef>` 身份比较让缓存、释放和重编译互相纠缠；`page_no + offset + epoch` 才能把代码身份、失效与回收放回一个地址空间。
+- **Wasm 目标**：wasm 线性内存、栈帧、模块表、字符串/资源跨边界都需要稳定页地址而不是 Rust 堆指针；页表也是后续共享线性内存、JIT 和 wasm 静态模块打包的前提。
+- **OO 可剥离**：`rtcl-oo` 必须是可装载/可卸载的模块；核心不认识 OO 名字和 OO 专用状态类型；模块卸载就是撤销代码/数据页、命令表和 epoch。
+- **Shift Left**：先通过架构边界、类型、页表和门禁固化不变量，而不是在每次出错后补一个 `unwrap`/`try_borrow` 修补。
+
+---
+
+## 3. 目标架构总览
+
+### 3.1 统一页表（VM Page Table）
+
+目标：VM 持有唯一页表（或其分域视图），所有跨调用、跨模块、跨编译单元与跨挂起周期的数据都以稳定地址引用。
+
+```text
+PageNo (u32, 1-based)
+CodeAddr { page_no: u32, offset: u32 }   // offset 未来表示页内指令/入口偏移
+PageKind:
+  Code(CodeKind::ByteCode | CodeKind::Wasm)
+  Stack
+  Data
+  Object
+  String
+  Resource
+Page {
+  kind, epoch, flags, owner,
+  payload: ByteCode | WasmModule | StackBytes | DataBytes | ObjectTable | StringBytes | ResourceEntry
+}
+```
+
+关键不变量：
+
+- 页面地址永不复用为不同类型：复用前必须 bump page epoch 或永不回收；
+- 所有缓存失效以 `(page_no, epoch)` 或页级代数为准，不以 `Rc` 指针地址、`Rc::ptr_eq` 或线程局部地址为身份；
+- 代码页支持 ByteCode 与 Wasm 两种入口；`offset` 不再是占位字段：
+  - ByteCode 页可承载一个或多个入口（当前每单元一个入口，未来可聚合）；
+  - Wasm 页承载模块/函数入口，JIT/precompile 与 ByteCode 共用 `CodeAddr` 语义；
+- 页面类型决定访问权限与生命周期：代码页不可写（patch 经显式入口槽/epoch）、栈页按帧指针管理、字符串/资源页只通过句柄访问；
+- 页表归属 VM/解释器；子解释器通过显式继承/共享策略访问需要共享的页，不通过 `Rc<RefCell<T>>` 偷渡可变状态。
+
+### 3.2 页类型职责
+
+#### Code 页
+
+- 保存 `ByteCode` 单元或 Wasm 模块/函数；
+- 页头记录 `CodeKind`、epoch、入口表、retire/flags；
+- `CodeAddr` 是 `ProcDef.compiled`、`CallFrame.compiled`、`CallFrame.slot_table`、JIT 查询、`const_pool`/`CmdSite` 失效的统一定位符；
+- 替换重编译：给定 `CodeAddr` 原位更新入口槽或页内条目并 bump epoch；需要旧帧继续执行的调用在帧内保留旧页/旧入口地址；
+- 页面回收前确认无活动帧/活跃 `ProcDef`/JIT 缓存引用，或使用代际回收。
+
+#### Stack 页与调用栈
+
+统一一个显式帧栈（按 RISC-V / x86-64 / Wasm 共同骨架）：
+
+```text
+Frame header / registers:
+  fp       当前帧基址（相当于 x86 RBP / RISC-V s0/fp / Wasm frame base）
+  sp       操作数与临时栈顶
+  caller   调用者帧指针（帧链，用于 unwind/回溯/协程恢复）
+  pc       当前执行位置（CodeAddr + offset）
+  return   返回地址（CodeAddr + offset）
+  ns       定义/调用命名空间、frame_id、flags、结果/错误槽
+  arg win  参数窗口 / 返回值槽（RISC-V a0..，x64 调用约定，Wasm locals 对齐）
+Frame body:
+  locals / slots | operand stack | frame metadata / OO active 扩展 | try/catch 范围
+```
+
+- 帧布局由代码页的帧描述符（slot 数、最大操作数深度、参数映射、异常处理表、调试点表）定义；
+- 调用/返回/尾调用/错误展开/协程挂起只操作 `fp/sp/pc/CodeAddr`，不在每一层 Tcl 调用上复制一套 Rust 结构对象；
+- 解释器使用栈页模拟 `sp/fp`；未来 x64/RISC-V/Wasm 编译代码复用相同帧描述与栈布局；
+- `CallFrame` 的元数据、`VmState` 的操作数栈/循环/临时区、协程 floor/chain、OO active 方法上下文最终合并或映射到帧页/寄存器窗口；
+- 协程冻结 = 保存帧链、起止栈页快照、`fp/sp/pc/CodeAddr` 和必要寄存器；恢复 = 重建帧链并继续执行，不依赖 Rust 递归栈布局。
+
+#### Data / Object 页
+
+- OO 对象、类、方法定义、链条目、对象属性/私有变量元数据、模块数据表；
+- 以 `page_no + offset` 或页内索引访问，不在 Rust `RefCell` 内持有全局 `HashMap` 作为唯一权威；
+- 支持对象删除/方法覆盖时释放或失效对应数据条目，并清理关联编译缓存；
+- 大表按页拆分（对象页、方法页、链页），页级 epoch 支持快速失效。
+
+#### String / Resource 页
+
+- 字符串以页内字节缓冲 + span（偏移/长度）或 interned id 表示，页标记为 `String`；动态字符串/名字与静态内部字符串可区分；
+- 外部资源（channel、zipfs、host_string、文件/网络句柄等）以 `Resource` 页条目表示：页头记录资源类型、生命周期、所有权/能力标志；
+- 值/对象只保存资源句柄或页地址，不跨边界持有 `Rc<RefCell<Channel>>` 等 Rust 可变引用；
+- 资源释放通过页面/表项显式 close/retire，失败保留可观察错误状态。
+
+### 3.3 模块边界与 OO 去状态化
+
+模块调用只通过 VM 寄存器窗口与 ByteCode：
+
+| 类别 | 寄存器/通道 | 语义 |
+|---|---|---|
+| 输入 | `::rtcl_module_args` | 命令词/实参列表 |
+| 输入 | `::rtcl_module_command` | 当前命令首词 |
+| 输入 | `::rtcl_module_ns` | 当前命名空间 |
+| 输入 | `::rtcl_module_frame_depth` | 当前帧深度 |
+| 输出/控制 | `Return(Value)` / `Error(Error)` | 正常返回或错误终止 |
+| 输出/控制 | `EmitByteCode` / `InvokeUnit` | 把后续执行交回同一 VM |
+
+目标：
+
+- 删除 `OoState` 以及 `oo!` / `oo_mut!` / `borrow_state*` 这类模块共享可变状态入口；
+- OO 模块装载/卸载仅修改模块代码页、emitter/数据表、命令表与 epoch；
+- 对象命令/方法分派尽可能由模块 ByteCode 单元或数据表驱动，不通过 `&mut Interp` Rust 回调递归 `eval`/`dispatch_values`/`call_proc`；
+- 核心不认识 OO 名字、不持有 OO 专用状态字段（除通用模块装载元数据）。
+
+### 3.4 缓存与失效模型
+
+- `proc_memos`：方法编译缓存成为代码/数据页条目，按 `MethodDefId -> page_no + offset` 查找；方法覆盖、删除、对象销毁必须清理相关条目，不能只增不减；
+- `head_cache`：从 `ChainEntry` 的 `Cell` 移到链缓存数据页或可信的每链条目槽；失效随链/代际一起处理；
+- `CmdSites` / compile caches / `shadow_fold_cache` / `const_pool`：改为代码页头或独立数据页，键使用 `CodeAddr`/`page epoch`，去除 `Rc::as_ptr` 原始地址 key；
+- `RuntimeShared`、模块表、JIT 线程局部缓存：迁到共享数据页/页表分区，使用显式页句柄或上下文页；
+- 子解释器共享策略明确：只读共享页可共享；可写页必须 COW/独立页或显式同步，不允许 `Rc<RefCell>` 隐式共享。
+
+---
+
+## 4. 范围与非目标
+
+### 4.1 本 GOAL 范围
+
+- 统一页表基础设施及其单元测试；
+- `CodePages`/`StringPages` 现有实现的整合与迁移；
+- 调用栈/帧模型重构与协程/OO active 对齐；
+- OO 状态去 `RefCell<OoState>`、对象/缓存/active/字符串页表化；
+- 模块边界寄存器/ByteCode 化，删除动态服务与 `oo!`/`oo_mut!`；
+- 相关 panic/borrow 面收敛、死代码删除、文档与门禁同步。
+
+### 4.2 非目标（本轮不做或不阻塞）
+
+- 不追求完整 Tcl C API 兼容（C API 以扩展实际所需核心子集 + ABI 布局为目标）；
+- 不重启已暂停的 JIT 路线，除非页表/帧改造需要接入现有 `rtcl-jit`/`rtcl-wasm` 接口；
+- 不处理 Tk/nsh/UI、Windows 进程模型等独立路线；
+- 不补齐 `rtcl-unicode` 全量类别表、test-support 全部 C 测试命令、acceptance 环境 `httpProxy` ERR 等旧 TODO（列入 §11 的非主线 backlog）；
+- 不为了性能保留会导致双执行路径/静默 fallback 的旧结构；不保留无外部用户的兼容 API。
+
+---
+
+## 5. 长期约束与已定裁决
+
+以下约束来自项目长期规则与用户明确口径，所有任务都必须遵守：
+
+1. **禁止 ADHOC 修正**：修复必须落在统一机制/咽喉（命令解析、错误帧、变量链接、编译/表示层、页表/栈帧、门禁口径），不得按测试用例或命令名特判。
+2. **单一字节码 VM**：所有执行走 `Tcl -> ByteCode -> vm_exec.rs`；`RTCL_DIAG=1` 只关闭缓存/融合，仍跑同一 VM；默认与诊断模式 sweep 必须 0 分歧。
+3. **不伪装失败**：禁止静默 fallback；`try_borrow().ok()?`、空 `catch`、吞错返回默认值不是 no-panic 修法；必须按数据链路修正所有权并显式传播错误/保持既有数据。
+4. **内部 API 可 break change**：无外部用户，旧包装/死代码应删除（如不再使用的 `ExtRegistryEntry::Dispatch`、旧 `OO_STATE1` 编解码），不要为新架构保留兼容壳。
+5. **简单可变状态优先 `Cell`/页表**：简单标量/局部 `Cell` 可以；`Rc<Cell<VecDeque<...>>>` 这类复杂共享可变状态必须迁到页表/帧/显式状态机，不能以新 `RefCell`/`Rc<Cell<BigStruct>>` 复刻旧问题。
+6. **禁止不可读压缩代码**：宏可保留，但宏体必须可读、多行；不写单行巨块。
+7. **`Rc<str>` 限制**：命名/符号类字符串使用 `StringPages`/interned 句柄（`page_no+offset`/id），不用 `Rc<str>` 作为长期身份；任意脚本文本按既有 `Rc<str>` 规则处理。
+8. **大小/内存**：优化大小不得砍功能；VM/字节码布局紧凑，考虑 cacheline/word 对齐；构建/测试必须带内存限制：
+   - 构建/测试：`systemd-run --user --scope -q -p MemoryMax=8G cargo ... -j 2`（或等价 `ulimit` 约束）；
+   - `cargo fmt --all` 后恢复 `tools/rust-perf-lint` 子模块：`git -C tools/rust-perf-lint checkout -- .`；
+   - 不提交 `.homegraph/`、`HANDOFF.md`、临时输出；
+   - 每批验证通过即 commit & push；提交前 `git status --short`，不夹杂无关改动。
+9. **pack/panic 审计**：`bash tools/panic-surface-audit.sh` 必须 strict PASS（`rtcl-jit`、`rtcl-wasm`、`vendor` 无裸 borrow/lock unwrap）；第三方 crate 可 vendor 到 `vendor/` 后直接修 panic 面。
+10. **文档/汇报**：阶段进展用中文汇报；架构变更同步到对应 spec；本 `GOAL.md` 仅记录目标与任务状态，不替代 `ARCH-TODO.md`/`TODO.md` 的正式账本。
+11. **Shift Left**：发现一类错误后优先加入类型/结构/单测/门禁/脚本，避免复发；每个里程碑必须有可复现的验证命令与数字。
+
+---
+
+## 6. 当前基线（2026-12-25，HEAD `dde0ff54`）
+
+### 6.1 分支与工作树状态
+
+- 开发分支：`refactor/delete-oo-state`，已跟踪远端 `origin/refactor/delete-oo-state`；
+- 基线分支 `feat/wasm-world`：`13d40751`；
+- 主工作树 `/home/nzinfo/src.note/rtcl`；
+- 未跟踪文件：`.homegraph/`、`HANDOFF.md`（不提交）；当前 `GOAL.md` 若纳入版本控制需确保 `.gitignore` 白名单包含它。
+
+### 6.2 已完成的架构提交
+
+| 提交 | 内容 |
+|---|---|
+| `dd805701` | 删除 `OO_STATE1` 全量快照编解码、`ext.oo.state.*` 服务与相关测试；OO 27/0 |
+| `bab9b911` | 新增 `rtcl-vm/src/interp/code_pages.rs`：`CodePages`/`CodeAddr { page_no, offset }`/`CodeKind`；`ProcDef.compiled`、`lambda_code_cache` 改代码页地址；解析/重编译/purge 走页表；OO 编译方法体安装页 |
+| `99337aa3` | `CallFrame.{slot_table, compiled}` 改 `CodeAddr`；`frame_model.rs`、`vars.rs`、`call.rs`、`dispatch.rs` 经 `CodePages` 解析；JIT 反查/枚举/参数直读改页表查询 |
+| `7a3d8069` | 新增 `rtcl-vm/src/interp/string_pages.rs`（`StringPages` + `ResourceKind::String` 页）；`OoState.interner` 由 `StringArena` 改为 `StringPages` |
+| `dde0ff54` | `MethodDef` 删除 `proc_memo: Rc<Cell<ProcMemo>>`、`head_cache: Cell`；新增 `MethodDefId`；`OoState.proc_memos: FxMapK<MethodDefId, ProcMemo>`；`head_cache` 移到 `ChainEntry`；`obj_remove` 清理关联方法 memo |
+
+### 6.3 当前测试/审计基线
+
+- `cargo test --release -p rtcl-vm --lib -j 2`：**977 passed / 0 failed**；
+- `cargo test --release -p rtcl-oo --lib -j 2`：**27 passed / 0 failed**；
+- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **243**（尚未清零）；
+- 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
+- `rtcl-oo` 当前 `OoState` 5 字段：`interner: StringPages`、`objects: FxMapK<u32, OoObject>`、`active: Vec<ActiveMethod>`、`caches: OoCaches`、`proc_memos: FxMapK<MethodDefId, ProcMemo>`；仍由 `RefCell<OoState>` + `oo!`/`oo_mut!` 访问。
+
+### 6.4 已知当前实现缺口/技术债
+
+1. `CodePages` 只有 `install_bytecode`/`replace_bytecode`/`retire`/`bytecode`；`CodeKind::Wasm` 只是枚举占位；`offset` 只接受 0；页面只追加不回收；`retire` 仅标记且保留 payload。
+2. `const_pool` 仍以 `Rc::as_ptr(code)` 为 key；`CmdSites`、`shadow_fold_cache` 等仍为 `Rc<Cell>`/`Cell`；与 `CodeAddr`/页表未统一。
+3. `StringPages` 只服务 `OoState.interner`；`Interp.syms` 仍是 `Rc<RefCell<StringArena>>`；字符串/资源尚未进入统一页表，也未覆盖 `host_string`/`value` 字符串。
+4. `OoState.proc_memos` 仍为 `OoState` 内的 `FxMapK`；仅在 `obj_remove` 清理，方法覆盖/删除路径是否完整回收待核；`ChainEntry.head_cache` 仍为 `Cell`。
+5. `MethodDefId` 使用进程级 `AtomicU64`，只是过渡身份；不是页表地址。目标需要方法定义页/缓存条目地址或稳定方法句柄。
+6. `CallFrame` 仍为 `Vec<Box<CallFrame>>` + 池；`VmState`、协程 floor/chain、`OoState.active` 尚未统一到帧页模型；`CallFrame` 仍借用 `CodePages` 解析槽表（虽然不再持 Rc）。
+7. `OoState.active`、`objects`、`caches` 仍为 `RefCell<OoState>` 内部权威；对象命令/方法分派仍含 Rust 回调路径。
+8. panic borrow 站点 243 尚未下降；`rtcl-vm`/`rtcl-oo` 中仍有 `RefCell` 使用点（`syms`、runtime modules 等）。
+9. 完整验收门禁尚未在本分支重跑。
+
+---
+
+## 7. 里程碑与验收标准
+
+### M0（已完成）代码页/字符串资源页/缓存剥离基线
+
+- 完成提交：`bab9b911`、`99337aa3`、`7a3d8069`、`dde0ff54`；
+- 验收：`rtcl-vm` 977/0、`rtcl-oo` 27/0、panic strict PASS、audit 243；
+- 退出条件：以上测试全绿，已推送。
+
+### M1：统一 PageTable 与代码/字符串/缓存页
+
+**目标**：把 `CodePages` + `StringPages` 收拢为统一页表 API，建立页类型/页头/epoch/回收语义，并消灭 `Rc` 指针 key 与过渡性缓存存储。
+
+任务：
+- [ ] 定义统一 `PageTable`/`PageKind`/页头/地址类型；`CodeAddr` 成为或嵌入统一 `PageAddr`（保留 `page_no + offset` 语义）；确定 `CodeKind::ByteCode | Wasm` 的页内入口表；
+- [ ] 实现页分配、解析、替换、retire、代际回收/复用规则与单测（包括无效 offset、跨页、epoch 失效、ABA 防护）；
+- [ ] 迁 `const_pool` 的 key 从 `Rc::as_ptr` 到 `CodeAddr`（或页内常量表/代码页头），缩短 `ConstPoolEntry` 的 `Rc<ByteCode>` keepalive；
+- [ ] 删除或迁移 `CodePages`/`StringPages` 的重复结构，保证 `OoState.interner` 仍经 `StringPages`/统一页表访问；
+- [ ] 写清页生命周期：retired 页在活动帧/ProcDef/JIT 引用下的有效性；回收策略（代际/引用计数/显式安全点）；
+- [ ] 补测试：页安装/解析/重编译原位替换/多个入口地址（至少 ByteCode 多入口或等价模型）/字符串跨页/资源页标签。
+
+**退出条件**：
+- 统一页表的单测与 `rtcl-vm` 977+ 全绿、`rtcl-oo` 27+ 全绿；
+- 代码中除 `const_pool` 过渡点外不再用 `Rc::as_ptr` 作长期代码身份；
+- 页回收/复用有明确规则且测试覆盖；
+- panic audit 不升高。
+
+### M2：Frame / CallStack 页模型与协程/OO active 统一
+
+**目标**：以 Wasm/RISC-V/x64 共同帧骨架重构当前分散的调用状态。
+
+任务：
+- [ ] 在 rtcl-vm 增加帧描述/栈页模型：`FrameDesc`（locals 数、最大操作数栈深、参数映射、异常处理/调试表位置）、帧头寄存器（`fp/sp/pc/caller/ns/return/result/error/flags`）、参数/返回窗口；
+- [ ] `CallFrame` 的现有字段分类迁入帧头/帧体/元数据，逐步去除 `Vec<Box<CallFrame>>`/`frame_pool` 对帧布局的隐式定义；
+- [ ] `VmState` 的操作数栈、循环/foreach/bodies/catch 临时区与帧体统一：调用/返回/尾调用/错误展开只改 `fp/sp/pc/CodeAddr`；
+- [ ] 协程挂起/恢复改为帧栈页快照 + 帧链/寄存器保存，替代或收敛 `coro_chain`/coro floor/`RustLoopResume` 旁路；
+- [ ] `OoState.active: Vec<ActiveMethod>` 迁入帧扩展区/寄存器/栈页元数据，移除与 `Interp.frames` 的平行同步；
+- [ ] 评估并保持 `Level0View`/参数借用语义，必要时用帧参数窗口/页内切片表达；
+- [ ] 输出 x64/RISC-V/Wasm 帧布局对照说明与未来 wasm 栈页 ABI 约定。
+
+**退出条件**：
+- `rtcl-vm`/`rtcl-oo` 全绿；新增帧/栈页/协程恢复/OO 方法上下文回归测试；
+- 活动调用链中不再同时维护两个独立 active/帧权威；挂起恢复后 `fp/sp/pc`、局部槽、结果/错误状态一致；
+- 不引入新的 Rust 递归或 `RefCell` 共享状态。
+
+### M3：删除 `OoState` 与 OO 模块状态/回调边界
+
+**目标**：删掉 `OoState`（或至少删掉其全部 `RefCell` 运行时共享状态字段），让 OO 只通过页/寄存器/ByteCode 工作。
+
+任务：
+- [ ] `objects` → Data/Object 页（对象/类/方法/链/属性/私有变量），句柄化访问；支持删除/级联/复制/重命名与页回收/清理；
+- [ ] `caches`（`OoCaches` 的 chains/keys/obj_slot/my_slots/has_oo_ns_key 等）→ 缓存数据页/链页/字段槽；不再用 `Cell` 包裹大表塞在 `RefCell` 里；
+- [ ] `interner` → 统一字符串/资源页；方法/对象/命名空间名使用句柄或页内 span，不再由 `OoState` 独占；
+- [ ] `proc_memos`/`head_cache` → 方法缓存页/链数据页条目；方法覆盖、删除、对象销毁、模块卸载清理完整；
+- [ ] `active` → 已完成 M2 的帧/栈页扩展；
+- [ ] 删除 `oo!`/`oo_mut!`/`borrow_state*` 和 `RefCell<OoState>` 模块状态；保留的装载元数据必须无 RefCell/无运行时可变共享；
+- [ ] 将剩余 OO 对象命令/方法分派回调改为模块 ByteCode 单元/emitter 数据表；删除动态服务注册和 `&mut Interp` 递归回调；
+- [ ] 模块卸载 = 撤销代码页/数据页/命令表/emitter + epoch bump；卸载/重装/子解释器隔离测试通过。
+
+**退出条件**：
+- `rg` 不存在 `RefCell<OoState>`、`oo_mut!`/`oo!`（或仅剩极少量已裁定查询入口且无 RefCell）、`borrow_state`、`module_state::<RefCell<OoState>>`；
+- `rtcl-oo` 测试 27+（含新增无状态重入测试）、`rtcl-vm` 全绿、OO oracle probes/judge 不回退；
+- OO 模块卸载后无悬垂页/缓存/回调；重装行为一致。
+
+### M4：运行期 borrow/panic 面收敛
+
+**目标**：消除运行期裸 `RefCell` borrow 与静默 fallback。
+
+任务：
+- [ ] 盘点 243 个剩余审计站点，按热点/模块分批：`vars.rs`、`commands/namespace.rs`、`oo/dispatch.rs`、`interp/mod.rs`、`call.rs`、`channel.rs`、`host_string.rs`、`zipfs.rs` 等；
+- [ ] 优先把共享可变状态迁到页/帧/Cell/显式状态机；不能用 `try_borrow().ok()?` 机械替换；
+- [ ] `RuntimeShared`、`Interp.syms`、channel/zipfs/host_string、JIT thread-local 状态逐步页表化/句柄化；
+- [ ] 保持/增加 panic 审计与边界测试（含 reentrant 调用、错误展开、协程恢复、模块卸载、对象销毁）。
+
+**退出条件**：
+- panic-surface-audit 站点数显著下降并给出逐批记录；`rtcl-jit`/`rtcl-wasm`/`vendor` strict 始终 PASS；
+- 运行期 `RefCell::borrow()`/`borrow_mut()` 不因外部输入/重入触发 panic；新增回归探针；
+- `cargo test --workspace --no-fail-fast`（或约定范围）与 crash-gate 不新增失败。
+
+### M5：收口、文档与完整门禁
+
+任务：
+- [ ] 删除过渡代码/旧结构（`Rc<Cell<...>>`、旧页表占位、未用 API、旧 spec 描述）；
+- [ ] 更新 `specs/BYTECODE-SPEC-2026-12.md`、`specs/OO-BYTECODE-PEEL-2026-12.md`（寄存器/页表/帧模型与已删除动态服务）、`specs/P2-INTERP-COMPONENTS.md`、`TODO.md`/`ARCH-TODO.md`；
+- [ ] 跑完整门禁：`judge/run.sh`、`judge/sweep.sh`、`judge/crash-gate.sh`、wasm build + `node judge/crash-wasm.mjs`、`quick-gates`/`all-gates`（视耗时）；性能基准对比确认无不可接受回退；
+- [ ] 合并/变基到 `feat/wasm-world` 并处理与 `master` 的集成；保持每批绿色提交。
+
+**退出条件**：
+- 所有验收门禁数字按 `Agent.md` 提交口径记录；无新增失败/未跑关键键（语义变更需跑 judge/sweep/crash）；
+- 架构主线无 `OoState` RefCell、无裸运行时 borrow 新增、无指针 key 代码缓存、页/帧测试覆盖；
+- 文档与事务状态账同步。
+
+---
+
+## 8. 详细任务分解（按文件/机制）
+
+> 以下条目为执行清单；完成后在对应项勾选并更新 §6 基线。文件路径相对于 `/home/nzinfo/src.note/rtcl`。
+
+### 8.1 页表基础设施（P0）
+
+- [ ] `crates/rtcl-vm/src/interp/code_pages.rs` → 通用 `PageTable`（或新增 `pages.rs` 并迁移）：
+  - `PageKind::{Code(CodeKind), Stack, Data, Object, String, Resource}`；
+  - `CodeKind::{ByteCode, Wasm}` 实际安装/解析 API；
+  - 页头 `kind/epoch/flags/owner`，多入口/offset 解析；
+  - `install_*`、`resolve_*`、`replace_*`、`retire`、安全回收/复用；
+  - 单测覆盖第 7 节 M1 项。
+- [ ] `crates/rtcl-vm/src/interp/string_pages.rs` 合并到统一页表或作为 `String/Resource` 页实现；补齐 `StringPages` 与 `StringArena` 替换/共存边界；
+- [ ] `crates/rtcl-vm/src/interp/mod.rs`：`Interp.code_pages` 提升/并入 `PageTable`；`Interp` 构造、继承、卸载清理；
+- [ ] `crates/rtcl-vm/src/interp/call.rs`、`frame_model.rs`、`vars.rs`、`mod.rs`：`CallFrame` 读取页表统一 API；`const_pool`/`CmdSite` 页表 key；
+- [ ] `crates/rtcl-oo/src/oo/dispatch.rs`、`model.rs`、`mod.rs`：代码页/字符串页/方法缓存页迁移与清理；
+- [ ] `crates/rtcl-vm/src/interp/components.rs`、`runtime.rs`、`runtime_modules.rs`：缓存/共享运行时向页/句柄迁移。
+
+### 8.2 调用栈与帧（P0/P1）
+
+- [ ] 新增帧描述/栈页模块（建议 `crates/rtcl-vm/src/interp/frame_stack.rs` 或等价）：
+  - 帧头寄存器布局、帧体布局、栈页分配/增长/溢出错误；
+  - 调用/返回/尾调用/异常展开原语；
+  - 与 `ByteCodeUnit` 帧元数据（locals/参数/站点/调试）对接；
+- [ ] 迁移 `CallFrame` 元数据与 `VmState` 临时区；保留兼容过渡层时确保唯一权威并写清临时状态；
+- [ ] 协程：`crates/rtcl-vm/src/interp/commands/coro.rs`、`interp/mod.rs`、`vm_exec.rs` 的 floor/chain/suspend 路径改帧页快照；补挂起/恢复/嵌套测试；
+- [ ] OO active：`crates/rtcl-oo/src/oo/model.rs`、`dispatch.rs`、`lifecycle.rs` 的 `ActiveMethod` 迁帧扩展/栈页；
+- [ ] 文档：补充帧布局对照（Wasm 线性栈 / x86-64 RBP,RSP / RISC-V fp,sp,ra）到 `specs/`。
+
+### 8.3 OO 状态删除与模块边界（P0/P1）
+
+- [ ] `crates/rtcl-oo/src/oo/model.rs`：移除 `OoState` 的 `interner`/`objects`/`active`/`caches`/`proc_memos` 字段；定义对象/方法/链的页内模型与句柄；
+- [ ] `crates/rtcl-oo/src/oo/mod.rs`：移除 `borrow_state`/`borrow_state_mut`、`RefCell<OoState>` 模块状态安装；模块装载只注册 ByteCode/数据表；补卸载/重装测试；
+- [ ] `crates/rtcl-oo/src/oo/dispatch.rs`：`memoised_proc_def`/`prepare_head_args` 从页表/页条目取缓存；对象命令/方法分派去 Rust 回调，补 emitters/ByteCode 单元；
+- [ ] `crates/rtcl-oo/src/oo/lifecycle.rs`、`defwords.rs`、`info.rs`、`resolve.rs`：所有对象/类/方法/变量/链访问改页句柄；删除/复制/重命名/析构路径清理页条目与缓存；
+- [ ] `crates/rtcl-oo/src/lib.rs`：删除 `oo!`/`oo_mut!` 宏（或仅保留静态查询且无 RefCell）；同步 `README`/spec；
+- [ ] `crates/rtcl-vm/src/interp/runtime_modules.rs`、`ext_registry.rs`：删除动态服务残留（`Service`/`register_dynamic_service`/query service）与 OO 专用钩子；确认 `oo.*` 虚拟命令/内部服务均走 ByteCode 表。
+
+### 8.4 borrow / panic 收敛（P1/P2）
+
+- [ ] `crates/rtcl-vm/src/interp/vars.rs`、`commands/namespace.rs`、`oo/dispatch.rs`、`interp/mod.rs`、`call.rs`：逐批把剩余 `RefCell` borrow 换成页/状态机/`Cell` 或经证据保留；
+- [ ] `crates/rtcl-vm/src/interp/runtime.rs`（`RuntimeShared`）、`interp/mod.rs`（`syms`）→ 页/共享数据页/显式句柄；
+- [ ] `crates/rtcl-vm/src/channel.rs`、`zipfs.rs`、`host_string.rs`、`value.rs`（`LINE_CL_MAP`/FreeList）→ 资源页/分配器页；
+- [ ] `crates/rtcl-jit` / `crates/rtcl-wasm` / `vendor` 保持 strict audit PASS，新增状态不得引入裸 borrow；JIT thread-local（`WASMI_MODULES`/`PROC_POOL`/`ARENA_POOL`/`PENDING_RETIRE`）按上下文页/句柄规划；
+- [ ] 每批运行 `bash tools/panic-surface-audit.sh` 并记录计数；新增 reentrancy/error/abort 回归测试。
+
+### 8.5 验证与文档（P1）
+
+- [ ] 单元/集成测试：页表、帧/栈、协程、OO 状态/生命周期、模块卸载/重入、字符串/资源页；
+- [ ] 门禁脚本与基线更新：本分支验证记录、`GOAL.md` §6 更新；
+- [ ] specs 更新：`specs/OO-BYTECODE-PEEL-2026-12.md`、`specs/BYTECODE-SPEC-2026-12.md`、`specs/P2-INTERP-COMPONENTS.md`、`specs/WASM-ABI-FRAMES-2026-12.md`（帧/页地址约定）；
+- [ ] 完整门禁：judge、sweep、crash-gate、crash-wasm、workspace tests、wasm builds、bench 对比；记录数字。
+
+---
+
+## 9. 验收与验证命令
+
+> 所有构建/测试按项目纪律带内存限制；不与 judge 同时运行重型构建。
+
+```bash
+cd /home/nzinfo/src.note/rtcl
+
+# 1) 编译/类型检查（按需切换 target）
+systemd-run --user --scope -q -p MemoryMax=8G cargo check -p rtcl-vm -p rtcl-oo --lib -j 2
+
+# 2) 核心单元测试（当前基线 977 / 27）
+systemd-run --user --scope -q -p MemoryMax=8G cargo test --release -p rtcl-vm --lib -j 2
+systemd-run --user --scope -q -p MemoryMax=8G cargo test --release -p rtcl-oo --lib -j 2
+
+# 3) 格式与子模块恢复
+cargo fmt --all
+git -C tools/rust-perf-lint checkout -- .
+
+# 4) panic/borrow 审计
+bash tools/panic-surface-audit.sh
+
+# 5) 完整门禁（合并前 / M5）
+bash judge/run.sh
+bash judge/sweep.sh
+bash judge/crash-gate.sh
+bash judge/gates/quick-gates.sh <tag>
+# 视时间运行：
+# bash judge/gates/all-gates.sh <tag>
+
+# 6) wasm 侧
+cd crates/rtcl-wasm && ./build.sh && cd ../..
+node judge/crash-wasm.mjs
+```
+
+验收口径：
+
+- `rtcl-vm` / `rtcl-oo` 单元测试全部通过，且新增测试覆盖对应页/帧/状态迁移；
+- panic-surface-audit strict PASS；剩余计数按阶段下降并记录；
+- `judge/run.sh`、`judge/sweep.sh`（0 分歧）、`judge/crash-gate.sh` 无新增失败；
+- wasm 构建与 crash-wasm 不因页/帧改动回退；
+- 任何行为变更都有 oracle 证据或已裁定 spec，无 ADHOC 特判、无静默 fallback。
+
+---
+
+## 10. 风险与缓解
+
+| 风险 | 表现 | 缓解 |
+|---|---|---|
+| 页生命周期/悬垂地址 | retire/回收后仍被活动帧、ProcDef、协程或缓存引用 | 页 epoch + 活动引用规则；先保留 retired payload，回收前做安全点/引用检查；测试旧帧与新页隔离 |
+| 帧重构改变语义 | 尾调用、异常展开、协程恢复、`info level/frame`、OO `next` 行为偏移 | 用 oracle/probes 钉行为；逐阶段保留对照测试；先迁移只读元数据，再迁移写入路径 |
+| 性能回退 | 页查表/帧地址计算替代直接字段访问 | 页内偏移缓存、帧内缓存 `CodeAddr`/指针（生命周期受控）、基准对比；必要时按代码页/帧描述缓存解析结果 |
+| 借用重构引入静默错误 | `try_borrow().ok()?` 掩盖重入，返回空值/错误命令 | 禁止机械 `try_borrow`; 用所有权转移/状态机/显式错误；新增 reentrancy 测试 |
+| OO 行为细节断裂 | 对象/类/方法/链/变量私有/析构/rename/copy 边界回归 | 保持 `rtcl-oo` 27+ 测试与 oo oracle/probes；每个生命周期操作补回归；迁移前后对账 |
+| 页表与 Wasm/JIT 接口不匹配 | `CodeAddr` 无法表达模块/函数入口或跨页栈 | M1 先定义统一地址/入口模型，避免写死 ByteCode-only API；wasm 侧保留 ABI 对照 |
+| 文档/基线腐烂 | 旧 spec 仍描述 `RefCell<OoState>`/动态服务/Rc key | 每个里程碑同步 GOAL/ARCH-TODO/specs；文档变更同提交 |
+| 分支漂移 | `feat/wasm-world` 继续前进，合并冲突 | 保持小步提交；定期 rebase/merge 并跑核心测试；合并前跑完整门禁 |
+| 范围膨胀 | 同时做所有 TODO/性能/UI | 本 GOAL 只跟踪架构主线；§11 的旧账独立排期，不阻塞核心里程碑 |
+
+---
+
+## 11. 非本主线旧账（供排期参考，不阻塞本 GOAL）
+
+来自 `TODO.md` / `ARCH-TODO.md` 的当前开放项：
+
+- `rtcl-unicode` 类别/大小写表补齐 Unicode 18/Tcl 9.1 全集（`string is alpha` 等）；
+- test-support 约束面：`testobj`/`testlistapi` 等 C 侧测试命令与 `namespace import -force ::tcltest::*` 可见性；
+- acceptance `httpProxy` 环境 ERR（外网不可得）；
+- 性能 backlog：`expr` 编译/缓存、`call_proc` 帧准备缓存（本 GOAL 帧改造可能顺带覆盖）、foreach 路由、dloop/OO 收尾、perf-lint 存量、JIT 暂停路线（`docs/JIT-WASM-GC.md`）、wasm 共享线性内存、stdlib AOT 优化、通道/宿主资源优化；
+- 文档/工具：case 级 burndown、bench 基线重测、`docs/PRODUCTION.md` 对 9.1 重写；
+- 其他：C API 剩余项（`specs/TCL-CAPI-PROTOTYPE-2026-12.md` 末尾）、Tk/nsh/UI、Windows 进程模型、环境 `sysctl kernel.perf_event_paranoid` 等。
+
+---
+
+## 12. 立即下一步（本 GOAL 切入点）
+
+按依赖顺序，下一步建议从这里继续：
+
+1. **M1 起步**：在 `crates/rtcl-vm/src/interp/` 把 `CodePages`/`StringPages` 收敛为统一页表 API；先把 `CodeAddr`/`PageNo`/页类型/epoch/回收规则定死并补单测，同时把 `const_pool` 的指针 key 迁到 `CodeAddr`（或代码页头常量表）。
+2. **清缓存边角**：把 `OoState.proc_memos` 与 `ChainEntry.head_cache` 放入方法缓存页/链数据页；补方法覆盖/删除/对象销毁的清理；移除 `MethodDefId` 原子过渡 id 或把它替换为页内稳定句柄。
+3. **M2 原型**：在不动全部语义的前提下引入帧栈页 + `FrameDesc`，先让解释器 `call_proc`/协程/OO active 共用帧头寄存器与 `CodeAddr`，逐项替换 `CallFrame`/`VmState` 临时状态。
+4. **M3 主体**：逐个把 `OoState.{objects,active,caches,interner}` 迁到页/帧，删除 `RefCell<OoState>`、`oo!`/`oo_mut!` 与剩余动态服务；每完成一个字段跑 `rtcl-oo` + `rtcl-vm` 并提交。
+5. **持续**：每批更新本文件 §6 状态；最终跑完整门禁后合并到 `feat/wasm-world`。
+
+---
+
+## 13. 相关文档索引
+
+| 主题 | 文档 |
+|---|---|
+| 操作规范/构建纪律 | `Agent.md` |
+| 当前交接/环境状态 | `HANDOFF.md` |
+| 架构清欠总账 | `ARCH-TODO.md` |
+| 可执行任务清单 | `TODO.md` |
+| 字节码执行链规范 | `specs/BYTECODE-SPEC-2026-12.md`、`specs/bytecode.allium` |
+| OO ByteCode/寄存器边界 | `specs/OO-BYTECODE-PEEL-2026-12.md`、`specs/oo-bytecode.allium` |
+| 解释器组件化 | `specs/P2-INTERP-COMPONENTS.md` |
+| Wasm 帧/ABI/编译模块 | `specs/WASM-ABI-FRAMES-2026-12.md`、`specs/WASM-COMPILER-MODULE-2026-12.md`、`specs/WASM-WORLD-2026-12.md` |
+| 运行时模块架构 | `specs/RUNTIME-MODULE-ARCH-2026-12.md` |
+| C API 原型/余项 | `specs/TCL-CAPI-PROTOTYPE-2026-12.md` |
+| 语义分歧/裁定 | `specs/DIVERGENCES.md`、`docs/ALIGNMENT-SPEC.md` |
+| 验收/性能 | `docs/ACCEPTANCE.md`、`bench/BASELINE.md`、`docs/JIT-WASM-GC.md` |
+
+---
+
+## 14. 状态更新规则
+
+- 每个里程碑/批次完成后更新：当前分支与 HEAD、已完成提交表、测试/审计数字、剩余风险与阻塞；
+- 数字必须来自实跑命令，不写未经运行验证的估算；
+- 结构变更同时更新对应 spec 与 `ARCH-TODO.md`/`TODO.md` 的条目；本文件保持为“目标与路线”的单一入口。

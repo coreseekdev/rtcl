@@ -1624,6 +1624,7 @@ fn materialize_virtual(
         linked_insert(interp, TBL_MY_COMMANDS, &cand, &owner);
     }
     scalar_flag_set(interp, "has_renamed_my", true);
+    sync_namespace_predicates(interp, ns);
 }
 
 // Materialise a virtual `::oo::ObjN::my` before `rename` resolves it.

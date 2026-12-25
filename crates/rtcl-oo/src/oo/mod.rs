@@ -1375,6 +1375,69 @@ mod tests {
     }
 
     #[test]
+    fn renaming_my_clears_virtual_resolution() {
+        let mut interp = Interp::new();
+        crate::register_and_load(&mut interp).unwrap();
+        let ns = interp
+            .eval("oo::object create obj\ninfo object namespace obj")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert_eq!(
+            interp
+                .module_table_value("ext.virtual.local", &ns, "my")
+                .as_deref(),
+            Some("oo.my")
+        );
+        interp
+            .eval(&format!("rename {ns}::my {ns}::renamed_my"))
+            .unwrap();
+        assert!(interp
+            .module_table_value("ext.virtual.local", &ns, "my")
+            .is_none());
+        assert!(interp
+            .module_table_value("ext.virtual.qualified", &format!("{ns}::my"), "")
+            .is_none());
+        assert_eq!(
+            interp
+                .eval(&format!("info commands {ns}::my"))
+                .unwrap()
+                .as_str(),
+            ""
+        );
+        assert!(interp.eval(&format!("{ns}::my")).is_err());
+    }
+
+    #[test]
+    fn replacing_my_with_proc_detaches_virtual_command() {
+        let mut interp = Interp::new();
+        crate::register_and_load(&mut interp).unwrap();
+        let ns = interp
+            .eval("oo::class create C\nC new\nset o [C new]\ninfo object namespace $o")
+            .unwrap()
+            .as_str()
+            .to_string();
+        interp
+            .eval(&format!("proc {ns}::my {{}} {{return custom}}"))
+            .unwrap();
+        assert_eq!(
+            interp.eval(&format!("{ns}::my")).unwrap().as_str(),
+            "custom"
+        );
+        interp
+            .eval(&format!("rename {ns}::my {ns}::renamed_my"))
+            .unwrap();
+        assert_eq!(
+            interp
+                .eval(&format!("info commands {ns}::my"))
+                .unwrap()
+                .as_str(),
+            ""
+        );
+        assert!(interp.eval(&format!("{ns}::my")).is_err());
+    }
+
+    #[test]
     fn core_without_oo_module_has_no_oo_surface() {
         let mut interp = Interp::new();
         assert!(interp.loaded_runtime_modules().is_empty());
@@ -2385,6 +2448,14 @@ fn h_rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: &Value) {
 fn h_command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
     if oo_obj_contains(interp, qualified) {
         oo_rename(interp, qualified, "")?;
+    }
+    for (suffix, myclass) in [("::my", false), ("::myclass", true)] {
+        if let Some(ns) = qualified.strip_suffix(suffix) {
+            if oo_is_object_ns(interp, ns) {
+                set_detached(interp, ns, myclass);
+                sync_namespace_predicates(interp, ns);
+            }
+        }
     }
     Ok(())
 }

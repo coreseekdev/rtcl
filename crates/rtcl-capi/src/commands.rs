@@ -303,9 +303,8 @@ pub unsafe extern "C" fn Tcl_GetCommandName(
         return b"\0".as_ptr() as *const c_char;
     }
     let id = command as usize;
-    let ptr = TOKENS.with(|m| {
-        m.borrow()
-            .get(&id)
+    let ptr = crate::with_local(&TOKENS, |m| {
+        m.get(&id)
             .map(|info| info.name.as_ptr())
             .unwrap_or(ptr::null())
     });

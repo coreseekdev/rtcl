@@ -252,24 +252,38 @@ thread_local! {
     static BUILTIN_TYPES_DONE: Cell<bool> = const { Cell::new(false) };
 }
 
+pub(crate) fn with_local_mut<T, R>(
+    key: &'static std::thread::LocalKey<RefCell<T>>,
+    f: impl FnOnce(&mut T) -> R,
+) -> R {
+    key.with(|cell| f(&mut cell.borrow_mut()))
+}
+
+pub(crate) fn with_local<T, R>(
+    key: &'static std::thread::LocalKey<RefCell<T>>,
+    f: impl FnOnce(&T) -> R,
+) -> R {
+    key.with(|cell| f(&cell.borrow()))
+}
+
 pub(crate) fn with_commands_mut<R>(
     f: impl FnOnce(&mut HashMap<usize, HashMap<String, CCommandEntry>>) -> R,
 ) -> R {
-    COMMANDS.with(|m| f(&mut m.borrow_mut()))
+    with_local_mut(&COMMANDS, f)
 }
 
 pub(crate) fn with_commands<R>(
     f: impl FnOnce(&HashMap<usize, HashMap<String, CCommandEntry>>) -> R,
 ) -> R {
-    COMMANDS.with(|m| f(&m.borrow()))
+    with_local(&COMMANDS, f)
 }
 
 fn with_obj_types_mut<R>(f: impl FnOnce(&mut Vec<*const TclObjType>) -> R) -> R {
-    OBJ_TYPES.with(|v| f(&mut v.borrow_mut()))
+    with_local_mut(&OBJ_TYPES, f)
 }
 
 fn with_obj_types<R>(f: impl FnOnce(&[*const TclObjType]) -> R) -> R {
-    OBJ_TYPES.with(|v| f(&v.borrow()))
+    with_local(&OBJ_TYPES, |types| f(types.as_slice()))
 }
 
 #[derive(Clone, Copy)]

@@ -599,8 +599,7 @@ pub(crate) unsafe fn teardown(interp: *mut TclInterp) {
         return;
     }
     let key = inner_key(interp);
-    let ptrs: Vec<*mut TclChannel> = CH_CACHE.with(|m| {
-        let mut map = m.borrow_mut();
+    let ptrs: Vec<*mut TclChannel> = crate::with_local_mut(&CH_CACHE, |map| {
         let keep: Vec<(String, *mut TclChannel)> = map
             .iter()
             .filter(|((k, _), _)| *k == key)

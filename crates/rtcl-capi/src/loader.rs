@@ -236,7 +236,7 @@ fn result_string(interp: *mut TclInterp) -> String {
 
 /// 卸载前删除本库注册的命令（避免 dlclose 后悬空函数指针）。
 unsafe fn delete_owned_commands(key: usize, commands: &[String]) {
-    let tcl_ptr = crate::INTERP_BY_INNER.with(|m| m.borrow().get(&key).copied());
+    let tcl_ptr = crate::with_local(&crate::INTERP_BY_INNER, |m| m.get(&key).copied());
     let Some(tcl_ptr) = tcl_ptr else { return };
     for name in commands {
         if let Ok(c) = CString::new(name.as_str()) {
@@ -251,10 +251,10 @@ pub(crate) unsafe fn teardown(interp: *mut TclInterp) {
         return;
     }
     let key = inner_key(interp);
-    let paths = PER_INTERP.with(|m| m.borrow_mut().remove(&key));
+    let paths = crate::with_local_mut(&PER_INTERP, |m| m.remove(&key));
     let Some(paths) = paths else { return };
     for path in paths {
-        if let Some(entry) = LOADED.with(|m| m.borrow_mut().remove(&(key, path))) {
+        if let Some(entry) = crate::with_local_mut(&LOADED, |m| m.remove(&(key, path))) {
             delete_owned_commands(key, &entry.commands);
             sys::close(entry.handle);
         }

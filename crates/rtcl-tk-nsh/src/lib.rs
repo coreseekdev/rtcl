@@ -64,15 +64,26 @@ const ON_ACCENT: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0xffffff);
 #[cfg(target_os = "windows")]
 mod win32;
 
+fn with_refcell_mut<C, R>(cell: &RefCell<C>, f: impl FnOnce(&mut C) -> R) -> R {
+    f(&mut cell.borrow_mut())
+}
+
+fn with_thread_mut<C, R>(
+    key: &'static std::thread::LocalKey<RefCell<C>>,
+    f: impl FnOnce(&mut C) -> R,
+) -> R {
+    key.with(|cell| with_refcell_mut(cell, f))
+}
+
 fn slot_with<R, T>(slot: &Rc<RefCell<Option<T>>>, f: impl FnOnce(&mut Option<T>) -> R) -> R {
-    f(&mut slot.borrow_mut())
+    with_refcell_mut(slot, f)
 }
 
 fn with_map_mut<K: Ord, V, R>(
     map: &'static std::thread::LocalKey<RefCell<BTreeMap<K, V>>>,
     f: impl FnOnce(&mut BTreeMap<K, V>) -> R,
 ) -> R {
-    map.with(|m| f(&mut m.borrow_mut()))
+    with_thread_mut(map, f)
 }
 
 fn with_wysiwyg_mut<R>(f: impl FnOnce(&mut BTreeMap<String, WysiwygEntry>) -> R) -> R {
@@ -629,8 +640,7 @@ thread_local! {
 }
 
 fn revision_signal() -> Signal<u64> {
-    REVISION.with(|r| {
-        let mut slot = r.borrow_mut();
+    with_thread_mut(&REVISION, |slot| {
         if slot.is_none() {
             *slot = Some(signal(0u64));
         }

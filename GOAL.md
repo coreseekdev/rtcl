@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-25，HEAD `96bac2dd`）
+## 6. 当前基线（2026-12-25，HEAD `28c885a2`）
 
 ### 6.1 分支与工作树状态
 
@@ -286,11 +286,14 @@ Frame body:
 | `ea321ef0` | `shadow_fold_cache` 由 `Cell<Vec<...>>` 迁入 `Interp.pages` typed Data 页（`CompileCache.shadow_fold_page: Option<PageId>`）；`shadowed_tier1_folds*` 改 `&mut self`，eval/stdlib_aot 调用链同步；`clear_compile_caches` 清空页缓存；rtcl-vm 992/0、rtcl-oo 28/0 |
 | `96bac2dd` | OO interner 改 `OoInterner`：名字字节存入顶层 `Interp.pages` 的 `PageKind::String` 页（`page_bytes_by_id`/`append_bytes_by_id`），spans/buckets/string_pages 存 typed Data 页；uninstall 回收字符串页；`StringPages` 仅剩 `Interp.syms` 使用；rtcl-vm 992/0、rtcl-oo 28/0 |
 
+| `267f15df` | `rtcl-tk-nsh` 引入 `slot_with`/`with_wysiwyg_mut`/`with_window_drags_mut` helper，dialog/drag/wysiwyg/window 槽 borrow 收口；tk-nsh borrow 19→5，audit 45→33 |
+| `28c885a2` | `rtcl-capi` 增 `with_commands*`/`with_obj_types*` helper；`rtcl-tk-runtime` 测试 HOOK_LOG 收口；audit 33→28 |
+
 ### 6.3 当前测试/审计基线
 
 - `cargo test --release -p rtcl-vm --lib -j 2`：**992 passed / 0 failed**（含 frame_stack 7、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**28 passed / 0 failed**；
-- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **45**（尚未清零）；
+- `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **28**（尚未清零）；
 - 本分支尚未跑完整 acceptance/judge/sweep/crash-gate/bench；合并前必须补跑。
 - `OoState` 已彻底删除，`oo!`/`oo_mut!`/`borrow_state` 均不存在；`OoPages` 6 页句柄（含 `method_ids_page`）存于模块根页，RuntimeModuleState 以 `module_root_pages: FxHashedMap<String,u32>` 持有并随模块卸载移除；所有 OO 数据都在 `Interp.code_pages` typed 页中。
 

@@ -871,6 +871,22 @@ pub struct BackgroundError {
     pub options: Value,
 }
 
+/// 当前求值点的 TIP280/行归因寄存器快照（内部模块桥接命令透明化用）。
+#[derive(Clone)]
+pub struct EvalProvenance {
+    pub cur_source: Rc<str>,
+    pub cur_cl_locs: Option<Rc<[u32]>>,
+    pub cur_cmd_text: rtcl_parser::SrcSpan,
+    pub cur_cmd_line: usize,
+    pub cur_cmd_line_abs: usize,
+    pub cur_cmd_base_pos: usize,
+    pub cur_cmd_base_line: usize,
+    pub cur_owner_line_abs: usize,
+    pub eval_base_abs: usize,
+    pub line_offset: usize,
+    pub cur_cmd_word_srcs: util::WordSrcs,
+}
+
 pub struct Interp {
     /// D1 步骤 1（specs/ARCH-DESIGN-20261126.md D1）：全局变量表
     /// arena——`globals` 平表 + `phantom_globals` + `array_globals`
@@ -1000,6 +1016,12 @@ pub struct Interp {
     /// 帧栈页句柄（M2）：懒分配的统一 `PageKind::Stack` 页，承载
     /// [`frame_stack::FrameStack`]；`None` 表示尚未创建。
     pub frame_stack_page: Option<page_table::PageId>,
+    /// 执行模块 ByteCode 单元期间的调用方 provenance（内部 `oo.internal`
+    /// 桥接命令回调期间临时切回，保证核心命令/错误帧看到外层调用点）。
+    pub internal_unit_outer_prov: Option<EvalProvenance>,
+    /// 下一次 `exec_bytecode_with` 入口保留外层 provenance（透明
+    /// `TransparentBytecode` 分派单元：内部命令看到外层调用点词源）。
+    pub next_unit_transparent_prov: bool,
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
     /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
     /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
@@ -1562,6 +1584,8 @@ impl Interp {
             cc: components::CompileCache::default(),
             pages: PageTable::default(),
             frame_stack_page: None,
+            internal_unit_outer_prov: None,
+            next_unit_transparent_prov: false,
             canonical_builtins: core::cell::OnceCell::new(),
             in_locals_unit: false,
             limits: components::LimitState::new(default_max_call_depth()),
@@ -2606,11 +2630,13 @@ impl Interp {
                 crate::interp::commands::interp_cmd::run_limit_handlers(self, 1);
                 // The callback can re-enter this interpreter through its
                 // parent path, so reload post-callback state explicitly.
-                let fixed = self
-                    .resource_limits
-                    .cmd_value
-                    .is_some_and(|v| v >= self.cmd_count);
-                let exceeded = self.resource_limits.exceeded;
+                let cmd_value = unsafe {
+                    std::ptr::read_volatile(std::ptr::addr_of!(self.resource_limits.cmd_value))
+                };
+                let fixed = cmd_value.is_some_and(|v| v >= self.cmd_count);
+                let exceeded = unsafe {
+                    std::ptr::read_volatile(std::ptr::addr_of!(self.resource_limits.exceeded))
+                };
                 if fixed {
                     self.resource_limits.exceeded &= !1;
                 } else if exceeded & 1 != 0 {

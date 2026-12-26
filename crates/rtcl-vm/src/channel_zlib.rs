@@ -80,6 +80,8 @@ pub struct ZlibTransformChannel {
     /// ——miniz 无预置字典支持，DIVERGENCES 在案）。
     dict_echo: String,
     // ── 读侧 ──
+    /// push 时从旧通道配置缓冲接管的原始字节（必须先于内层读取喂引擎）。
+    pending_in: Vec<u8>,
     /// 已解压未排水的字节（fill_buf 从这里出）。
     out: Vec<u8>,
     out_pos: usize,
@@ -129,6 +131,7 @@ impl ZlibTransformChannel {
             engine,
             is_gunzip: mode == ZMode::DecGzip,
             dict_echo,
+            pending_in: Vec::new(),
             out: Vec::new(),
             out_pos: 0,
             inner_eof: false,
@@ -218,13 +221,20 @@ impl ZlibTransformChannel {
     /// 从内层拉一块喂引擎、排水进 out。
     fn pull_once(&mut self) -> std::result::Result<bool, PullError> {
         let mut buf = [0u8; PULL_CHUNK];
-        let n = self.inner.read_bytes(&mut buf).map_err(|e| {
-            if e.kind() == io::ErrorKind::WouldBlock {
-                PullError::WouldBlock
-            } else {
-                PullError::Fatal(e.to_string())
-            }
-        })?;
+        let n = if !self.pending_in.is_empty() {
+            let take = PULL_CHUNK.min(self.pending_in.len());
+            buf[..take].copy_from_slice(&self.pending_in[..take]);
+            self.pending_in.drain(..take);
+            take
+        } else {
+            self.inner.read_bytes(&mut buf).map_err(|e| {
+                if e.kind() == io::ErrorKind::WouldBlock {
+                    PullError::WouldBlock
+                } else {
+                    PullError::Fatal(e.to_string())
+                }
+            })?
+        };
         if n == 0 {
             self.inner_eof = self.inner.eof();
             return if self.inner_eof {
@@ -605,6 +615,19 @@ impl Channel for ZlibTransformChannel {
 
     // ── 变换栈缝 ──
 
+    fn prepend_pushed_input(&mut self, data: Vec<u8>) {
+        if data.is_empty() {
+            return;
+        }
+        if self.pending_in.is_empty() {
+            self.pending_in = data;
+        } else {
+            let mut joined = data;
+            joined.extend_from_slice(&self.pending_in);
+            self.pending_in = joined;
+        }
+    }
+
     fn unwrap_transform(&mut self) -> Option<Box<dyn Channel>> {
         // 解包前定稿：滞留压缩输出写回内层（oracle：pop 对未 flush 数据
         // 隐式定稿——pop-unflushed 钉形）。定稿失败不阻塞解包（pop 的
@@ -683,5 +706,31 @@ impl Channel for ZlibTransformChannel {
             },
             _ => ZlibSetOutcome::Bad,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channel::MemoryInputPipe;
+    use crate::interp::commands::zlib::{PutFlush, ZMode, ZStreamState};
+
+    #[test]
+    fn zlib_push_transform_takes_pending_config_input() {
+        let payload = b"hello world\n".repeat(100);
+        let mut comp = ZStreamState::new(ZMode::CompGzip, 6, None, None);
+        assert!(comp.put(&payload, PutFlush::Finish).is_ok());
+        let gz = comp.take_output();
+        let split = gz.len() / 2;
+        let inner = MemoryInputPipe::new(gz[split..].to_vec());
+        let mut ch = ZlibTransformChannel::new(
+            Box::new(inner),
+            ZStreamState::new(ZMode::DecGzip, 0, None, None),
+            ZMode::DecGzip,
+            String::new(),
+            crate::channel::Buffering::Full,
+        );
+        ch.prepend_pushed_input(gz[..split].to_vec());
+        assert_eq!(ch.read_all().unwrap().as_bytes(), payload.as_slice());
     }
 }

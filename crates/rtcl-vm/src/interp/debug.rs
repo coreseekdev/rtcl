@@ -592,6 +592,7 @@ impl Interp {
             //   （fresh 错误语义，oracle f2d 臂一）。
             let saved_info = self.error_state.take_info();
             let saved_fresh = self.error_state.take_err_fresh();
+            let saved_raised = self.error_state.err_code_raised();
             let saved_subst = self.error_state.take_err_from_subst();
             let saved_pending = self.error_state.take_pending_top();
             let saved_chain = self.error_state.take_pending_chain();
@@ -628,6 +629,7 @@ impl Interp {
                 Ok(v) => {
                     self.error_state.set_err_info(saved_info);
                     self.error_state.set_err_fresh(saved_fresh);
+                    self.error_state.set_err_code_raised(saved_raised);
                     Some(v)
                 }
             };

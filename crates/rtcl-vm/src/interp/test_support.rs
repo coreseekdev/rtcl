@@ -88,14 +88,13 @@ pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.replace_current_namespace(interp.ns_root),
         );
         let r = eval(interp, cl);
-        (
-            interp.frames,
-            interp.ns.ns_stack,
-            interp.ns.ns_frame_ids,
-            interp.ns.ns_level0,
-            interp.phys_call_frame,
-            interp.current_namespace,
-        ) = saved;
+        let (frames, ns_stack, ns_frame_ids, ns_level0, phys, saved_ns) = saved;
+        interp.frames = frames;
+        interp.ns.ns_stack = ns_stack;
+        interp.ns.ns_frame_ids = ns_frame_ids;
+        interp.ns.ns_level0 = ns_level0;
+        interp.phys_call_frame = phys;
+        interp.replace_current_namespace(saved_ns);
         return r;
     }
     eval(interp, cl)

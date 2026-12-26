@@ -54,12 +54,18 @@ impl Interp {
                 crate::error::ErrorCode::NotFound,
             ));
         };
-        let (code, seed) = match entry {
-            ExtRegistryEntry::Bytecode(code) => (code, true),
-            ExtRegistryEntry::TransparentBytecode(code) => (code, false),
+        let (code, seed, transparent) = match entry {
+            ExtRegistryEntry::Bytecode(code) => (code, true, false),
+            ExtRegistryEntry::TransparentBytecode(code) => (code, false, true),
         };
         let namespace = self.current_ns_name();
-        self.exec_bytecode_unit_with_args(&code, args, &namespace, seed)
+        let saved_transparent = self.next_unit_transparent_prov;
+        if transparent {
+            self.next_unit_transparent_prov = true;
+        }
+        let out = self.exec_bytecode_unit_with_args(&code, args, &namespace, seed);
+        self.next_unit_transparent_prov = saved_transparent;
+        out
     }
 }
 

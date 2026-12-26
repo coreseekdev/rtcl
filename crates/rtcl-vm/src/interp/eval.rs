@@ -66,6 +66,35 @@ fn object_or_builtin_fn(interp: &Interp, key: &str) -> Option<crate::command::Co
 }
 
 impl Interp {
+    pub(crate) fn save_eval_provenance(&self) -> super::EvalProvenance {
+        super::EvalProvenance {
+            cur_source: Rc::clone(&self.cur_source),
+            cur_cl_locs: self.cur_cl_locs.clone(),
+            cur_cmd_text: self.cur_cmd_text,
+            cur_cmd_line: self.cur_cmd_line,
+            cur_cmd_line_abs: self.cur_cmd_line_abs,
+            cur_cmd_base_pos: self.cur_cmd_base_pos,
+            cur_cmd_base_line: self.cur_cmd_base_line,
+            cur_owner_line_abs: self.cur_owner_line_abs,
+            eval_base_abs: self.eval_base_abs,
+            line_offset: self.line_offset,
+            cur_cmd_word_srcs: self.cur_cmd_word_srcs,
+        }
+    }
+
+    pub(crate) fn restore_eval_provenance(&mut self, p: &super::EvalProvenance) {
+        self.cur_source = Rc::clone(&p.cur_source);
+        self.cur_cl_locs = p.cur_cl_locs.clone();
+        self.cur_cmd_text = p.cur_cmd_text;
+        self.cur_cmd_line = p.cur_cmd_line;
+        self.cur_cmd_line_abs = p.cur_cmd_line_abs;
+        self.cur_cmd_base_pos = p.cur_cmd_base_pos;
+        self.cur_cmd_base_line = p.cur_cmd_base_line;
+        self.cur_owner_line_abs = p.cur_owner_line_abs;
+        self.eval_base_abs = p.eval_base_abs;
+        self.line_offset = p.line_offset;
+        self.cur_cmd_word_srcs = p.cur_cmd_word_srcs;
+    }
     /// Literal heads that currently resolve to `::tcl::mathop` under this
     /// interpreter's namespace path/imports.  The compiler receives this
     /// per-unit set for the REVERSE mathop fold; definitions that shadow an
@@ -1186,7 +1215,25 @@ impl Interp {
         if !depth_free {
             self.limits.call_depth += 1;
         }
-        let mut result = f(self, args);
+        if internal {
+            self.cmd_count = self.cmd_count.saturating_sub(1);
+        }
+        let mut result = if internal {
+            let saved_regs = self.detach_module_registers();
+            let r = if let Some(outer) = self.internal_unit_outer_prov.clone() {
+                let local = self.save_eval_provenance();
+                self.restore_eval_provenance(&outer);
+                let r = f(self, args);
+                self.restore_eval_provenance(&local);
+                r
+            } else {
+                f(self, args)
+            };
+            self.restore_module_registers(&saved_regs);
+            r
+        } else {
+            f(self, args)
+        };
         if !depth_free {
             self.limits.call_depth -= 1;
         }
@@ -1216,7 +1263,8 @@ impl Interp {
                 return Err(le);
             }
         }
-        if internal && matches!(result, Err(ref e) if !e.is_control_flow() && !e.is_suspend()) {
+        let internal_error = matches!(result, Err(ref e) if self.err_is_error(e));
+        if internal && internal_error {
             self.error_state.set_err_skip_log(true);
         }
         result

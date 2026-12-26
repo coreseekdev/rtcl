@@ -1806,6 +1806,37 @@ mod tests {
     }
 
     #[test]
+    fn namespace_eval_hides_internal_module_registers() {
+        let mut interp = Interp::new();
+        crate::register_and_load(&mut interp).unwrap();
+        let globals = interp
+            .eval("namespace eval probe_ns { info globals }")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert!(
+            !globals
+                .split_whitespace()
+                .any(|g| g.starts_with("rtcl_module_")),
+            "module registers leaked into namespace eval: {globals}"
+        );
+    }
+
+    #[test]
+    fn destroy_unset_trace_sees_object_namespace_gone() {
+        let mut interp = Interp::new();
+        crate::register_and_load(&mut interp).unwrap();
+        let res = interp
+            .eval(
+                "set result {}; oo::class create foo { self export createWithNamespace; method dummy {} {} }; oo::define foo { variable x; constructor {} { trace add variable x unset [list apply {{self ns args} { global result; lappend result [namespace exists $ns] }} [self] [self namespace]] } }; [foo createWithNamespace bar oo-11.8] destroy; set result",
+            )
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert_eq!(res.trim(), "0");
+    }
+
+    #[test]
     fn renamemethod_reports_self_and_target_conflicts() {
         let mut interp = new_interp();
         interp

@@ -1149,17 +1149,47 @@ impl Interp {
         Some(crate::interp::vm_exec::exec_bytecode(self, &unit))
     }
 
-    fn restore_module_registers(&mut self, regs: &[(&'static str, Option<Value>)]) {
+    pub(crate) fn restore_module_registers(&mut self, regs: &[(&'static str, Option<Value>)]) {
         for (name, previous) in regs {
+            let key = name.trim_start_matches(':');
             match previous {
                 Some(v) => {
-                    let _ = self.set_var(name, v.clone());
+                    self.global_insert(key.to_string(), v.clone());
                 }
                 None => {
-                    let _ = self.unset_var(name);
+                    self.global_remove(key);
                 }
             }
         }
+    }
+
+    pub(crate) fn detach_module_registers(&mut self) -> [(&'static str, Option<Value>); 4] {
+        const ARGS_REG: &'static str = "::rtcl_module_args";
+        const NS_REG: &'static str = "::rtcl_module_ns";
+        const CMD_REG: &'static str = "::rtcl_module_command";
+        const FRAME_REG: &'static str = "::rtcl_module_frame_depth";
+        let regs = [
+            (
+                ARGS_REG,
+                self.global_get(ARGS_REG.trim_start_matches(':')).cloned(),
+            ),
+            (
+                NS_REG,
+                self.global_get(NS_REG.trim_start_matches(':')).cloned(),
+            ),
+            (
+                CMD_REG,
+                self.global_get(CMD_REG.trim_start_matches(':')).cloned(),
+            ),
+            (
+                FRAME_REG,
+                self.global_get(FRAME_REG.trim_start_matches(':')).cloned(),
+            ),
+        ];
+        for (name, _) in &regs {
+            self.global_remove(name.trim_start_matches(':'));
+        }
+        regs
     }
 
     /// Execute a module bytecode unit with the input register file:
@@ -1193,12 +1223,7 @@ impl Interp {
         const NS_REG: &'static str = "::rtcl_module_ns";
         const CMD_REG: &'static str = "::rtcl_module_command";
         const FRAME_REG: &'static str = "::rtcl_module_frame_depth";
-        let previous = [
-            (ARGS_REG, self.get_var(ARGS_REG).ok().cloned()),
-            (NS_REG, self.get_var(NS_REG).ok().cloned()),
-            (CMD_REG, self.get_var(CMD_REG).ok().cloned()),
-            (FRAME_REG, self.get_var(FRAME_REG).ok().cloned()),
-        ];
+        let previous = self.detach_module_registers();
         let command = args.first().map(Value::as_str).unwrap_or("");
         let values = [
             (ARGS_REG, Value::from_list(args)),
@@ -1207,16 +1232,17 @@ impl Interp {
             (FRAME_REG, Value::from_int(self.frames.len() as i64)),
         ];
         for (reg, value) in values {
-            if let Err(e) = self.set_var(reg, value) {
-                self.restore_module_registers(&previous);
-                return Err(e);
-            }
+            self.global_insert(reg.trim_start_matches(':').to_string(), value);
         }
+        let saved_outer = self
+            .internal_unit_outer_prov
+            .replace(self.save_eval_provenance());
         let out = if seed && !args.is_empty() {
             crate::interp::vm_exec::exec_bytecode_seeded(self, unit, args)
         } else {
             crate::interp::vm_exec::exec_bytecode(self, unit)
         };
+        self.internal_unit_outer_prov = saved_outer;
         self.restore_module_registers(&previous);
         out
     }

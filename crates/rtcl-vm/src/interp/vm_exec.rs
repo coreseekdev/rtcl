@@ -1511,24 +1511,52 @@ fn exec_bytecode_with(
     // it defer their enclosing-command frame via err_pending_top, and the
     // site lines are absolute already (entry_offset + site.line).
     let entry_offset = interp.line_offset;
-    let saved_source = std::mem::replace(&mut interp.cur_source, Rc::clone(&code.source));
-    let saved_cl_locs = std::mem::replace(&mut interp.cur_cl_locs, code.cl_locs.clone());
-    let saved_text = std::mem::replace(
-        &mut interp.cur_cmd_text,
-        rtcl_parser::SrcSpan { start: 0, end: 0 },
-    );
-    let saved_line = std::mem::replace(&mut interp.cur_cmd_line, 0);
-    let saved_line_abs = std::mem::replace(&mut interp.cur_cmd_line_abs, 0);
-    let saved_base_pos = std::mem::replace(&mut interp.cur_cmd_base_pos, 0);
-    let saved_base_line = std::mem::replace(&mut interp.cur_cmd_base_line, 0);
-    let saved_srcs = std::mem::replace(
-        &mut interp.cur_cmd_word_srcs,
-        super::util::WordSrcs::empty(),
-    );
+    let keep_prov = interp.next_unit_transparent_prov;
+    interp.next_unit_transparent_prov = false;
+    let (
+        saved_source,
+        saved_cl_locs,
+        saved_text,
+        saved_line,
+        saved_line_abs,
+        saved_base_pos,
+        saved_base_line,
+        saved_srcs,
+    ) = if keep_prov {
+        (
+            Rc::clone(&interp.cur_source),
+            interp.cur_cl_locs.clone(),
+            interp.cur_cmd_text,
+            interp.cur_cmd_line,
+            interp.cur_cmd_line_abs,
+            interp.cur_cmd_base_pos,
+            interp.cur_cmd_base_line,
+            interp.cur_cmd_word_srcs,
+        )
+    } else {
+        (
+            std::mem::replace(&mut interp.cur_source, Rc::clone(&code.source)),
+            std::mem::replace(&mut interp.cur_cl_locs, code.cl_locs.clone()),
+            std::mem::replace(
+                &mut interp.cur_cmd_text,
+                rtcl_parser::SrcSpan { start: 0, end: 0 },
+            ),
+            std::mem::replace(&mut interp.cur_cmd_line, 0),
+            std::mem::replace(&mut interp.cur_cmd_line_abs, 0),
+            std::mem::replace(&mut interp.cur_cmd_base_pos, 0),
+            std::mem::replace(&mut interp.cur_cmd_base_line, 0),
+            std::mem::replace(
+                &mut interp.cur_cmd_word_srcs,
+                super::util::WordSrcs::empty(),
+            ),
+        )
+    };
     // The unit "acts at" this offset: nested evals (EvalScript →
     // `Interp::eval`) must see the same base the tree-walk would have
     // left installed (e.g. a `while` body rebased by cmd_while).
-    interp.line_offset = entry_offset;
+    if !keep_prov {
+        interp.line_offset = entry_offset;
+    }
 
     // 顶层 slot 单元（C2'）：ts 建立（守卫集 = 全语义分岔条件；任一
     // 命中 → 槽 op 走 fallback 名路径 = C1 行为，正确不加速）。作用域

@@ -240,6 +240,11 @@ pub trait Channel {
 
     // ── 变换栈缝（task/pushchan：zlib push 活通道变换）──
 
+    /// 变换层压栈时接管旧层已预读进配置缓冲的原始字节（zlib push 在
+    /// 已有 read-ahead 的通道上：压实体必须接在新变换的输入侧，不能
+    /// 随 clear_read_state 丢弃）。默认不支持（丢弃）。
+    fn prepend_pushed_input(&mut self, _data: Vec<u8>) {}
+
     /// `chan pop` 解包缝：变换包装（zlib push 的
     /// [`ZlibTransformChannel`]）返回 Some(内层通道)——解包前把滞留的
     /// 压缩输出定稿写回内层（oracle：pop 对未 flush 数据隐式定稿），
@@ -4518,8 +4523,12 @@ impl ChannelTable {
     pub fn install_transformed(&mut self, id: &str, channel: Box<dyn Channel>) {
         if let Some(rc) = self.channels.get(id) {
             rc.with_unit_mut(|unit| {
+                let pending = std::mem::take(&mut unit.cfg.read_bytes);
                 unit.ch = channel;
                 unit.cfg.clear_read_state();
+                if !pending.is_empty() {
+                    unit.ch.prepend_pushed_input(pending);
+                }
             });
         }
         self.track(id.to_string());

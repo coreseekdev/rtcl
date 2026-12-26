@@ -113,14 +113,20 @@ pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
 pub(super) fn purge_ns_storage(interp: &mut Interp, ns: &str, keep_ns: bool) {
     let var_prefix = format!("{}::", ns.trim_start_matches(':'));
     interp.materialize_frame_links(&var_prefix);
-    if !keep_ns {
+    let dying_inserted = if !keep_ns {
         ns_owner_remove(interp, ns);
         interp.ns.namespaces.remove(ns);
         with_joined_str(ns, ":: oo ", |k| {
             interp.ns.namespaces.remove(k);
         });
-    }
+        !interp.ns.ns_dying.contains(ns) && interp.ns.ns_dying.insert(ns.to_string())
+    } else {
+        false
+    };
     interp.global_purge_prefix(&var_prefix);
+    if dying_inserted {
+        interp.ns.ns_dying.remove(ns);
+    }
 }
 #[inline]
 pub(super) fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_gen: bool) {

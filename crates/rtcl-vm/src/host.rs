@@ -888,7 +888,7 @@ pub trait HostFs: Send {
 /// 多 VFS 同时挂载表：按绝对路径前缀最长匹配路由到各叶子，等价 Linux mount
 /// 命名空间（`/`、`/llm`、`/tmp` 可并存；`/` 可为空表合成目录）。
 pub struct MountTable {
-    mounts: std::cell::Cell<Vec<MountSlot>>,
+    mounts: std::cell::RefCell<Vec<MountSlot>>,
     cwd: std::cell::Cell<String>,
 }
 
@@ -902,7 +902,7 @@ impl MountTable {
     /// duplicate prefixes are rejected; root `"/"` is optional).
     pub fn new(mounts: Vec<(String, Box<dyn HostFs>)>) -> Result<Self, String> {
         let table = Self {
-            mounts: std::cell::Cell::new(Vec::new()),
+            mounts: std::cell::RefCell::new(Vec::new()),
             cwd: std::cell::Cell::new("/".to_string()),
         };
         for (prefix, fs) in mounts {
@@ -911,16 +911,19 @@ impl MountTable {
         Ok(table)
     }
 
-    fn with_mounts<R>(&self, f: impl FnOnce(&mut Vec<MountSlot>) -> R) -> R {
-        let mut mounts = self.mounts.take();
-        let out = f(&mut mounts);
-        self.mounts.set(mounts);
-        out
+    /// Read-only borrow for routing; leaf calls stay under this borrow so a
+    /// re-entrant read sees the intact table (no `take`/empty window).
+    fn with_mounts<R>(&self, f: impl FnOnce(&Vec<MountSlot>) -> R) -> R {
+        f(&self.mounts.borrow())
+    }
+
+    fn with_mounts_mut<R>(&self, f: impl FnOnce(&mut Vec<MountSlot>) -> R) -> R {
+        f(&mut self.mounts.borrow_mut())
     }
 
     fn mount(&self, prefix: &str, fs: Box<dyn HostFs>) -> Result<(), String> {
         let prefix = Self::norm_prefix(prefix)?;
-        self.with_mounts(|mounts| {
+        self.with_mounts_mut(|mounts| {
             if mounts.iter().any(|s| s.prefix == prefix) {
                 return Err(format!("mount point already mounted: {prefix}"));
             }
@@ -932,10 +935,30 @@ impl MountTable {
 
     fn umount(&self, prefix: &str) -> Option<Box<dyn HostFs>> {
         let prefix = Self::norm_prefix(prefix).ok()?;
-        self.with_mounts(|mounts| {
+        let removed = self.with_mounts_mut(|mounts| {
             let idx = mounts.iter().position(|s| s.prefix == prefix)?;
             Some(mounts.remove(idx).fs)
-        })
+        })?;
+        let cwd = self.cwd.take();
+        let under = prefix == "/" || cwd == prefix || cwd.starts_with(&format!("{}/", prefix));
+        let next = if under {
+            self.with_mounts(|mounts| {
+                let mut best: Option<String> = None;
+                for slot in mounts.iter() {
+                    let hit = slot.prefix == "/"
+                        || cwd == slot.prefix
+                        || cwd.starts_with(&format!("{}/", slot.prefix));
+                    if hit && best.as_ref().is_none_or(|b| slot.prefix.len() > b.len()) {
+                        best = Some(slot.prefix.clone());
+                    }
+                }
+                best.unwrap_or_else(|| "/".to_string())
+            })
+        } else {
+            cwd.clone()
+        };
+        self.cwd.set(next);
+        Some(removed)
     }
 
     fn mounts(&self) -> Vec<String> {
@@ -1500,6 +1523,9 @@ impl VfsFile for NativeVfsFile {
 #[cfg(feature = "std")]
 pub struct NativeFs {
     cwd: std::cell::Cell<std::path::PathBuf>,
+    /// Optional chroot-like root for a leaf mounted below `/`. `None`
+    /// preserves tclsh's standalone absolute-path semantics.
+    root: Option<std::path::PathBuf>,
 }
 
 #[cfg(feature = "std")]
@@ -1508,10 +1534,45 @@ impl NativeFs {
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
         Self {
             cwd: std::cell::Cell::new(cwd),
+            root: None,
+        }
+    }
+
+    /// Native leaf rooted at `dir`: absolute leaf paths (`/rel`) resolve
+    /// below `dir`; `..` is clamped at the root, never the host's `/`.
+    pub fn with_root(dir: impl AsRef<std::path::Path>) -> Self {
+        let root =
+            std::fs::canonicalize(dir.as_ref()).unwrap_or_else(|_| dir.as_ref().to_path_buf());
+        Self {
+            cwd: std::cell::Cell::new(root.clone()),
+            root: Some(root),
         }
     }
 
     fn resolve(&self, path: &str) -> std::path::PathBuf {
+        if let Some(root) = &self.root {
+            let cwd = self.cwd.take();
+            let mut out = if path.starts_with('/') {
+                root.clone()
+            } else {
+                cwd.clone()
+            };
+            self.cwd.set(cwd);
+            for component in std::path::Path::new(path.trim_start_matches('/')).components() {
+                match component {
+                    std::path::Component::Normal(seg) => out.push(seg),
+                    std::path::Component::ParentDir => {
+                        if out != *root {
+                            out.pop();
+                        }
+                    }
+                    std::path::Component::CurDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_) => {}
+                }
+            }
+            return out;
+        }
         if path.is_empty() {
             return std::path::PathBuf::new();
         }
@@ -1672,6 +1733,14 @@ impl HostFs for NativeFs {
             ));
         }
         let canon = std::fs::canonicalize(&target)?;
+        if let Some(root) = &self.root {
+            if !canon.starts_with(root) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "path escapes the NativeFs root",
+                ));
+            }
+        }
         self.cwd.set(canon);
         Ok(())
     }
@@ -4134,6 +4203,31 @@ mod net_tests {
     }
 
     #[test]
+    fn native_fs_with_root_keeps_leaf_paths_below_root() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("rtcl-native-root-{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let leaf = NativeFs::with_root(&root);
+        let table = MountTable::new(vec![("/mnt".to_string(), Box::new(leaf))]).unwrap();
+        table.write_file_bytes("/mnt/a", b"one").unwrap();
+        table.cd("/mnt").unwrap();
+        table.write_file_bytes("b", b"two").unwrap();
+        assert!(root.join("a").exists());
+        assert!(root.join("b").exists());
+        let direct = NativeFs::with_root(&root);
+        direct.write_file_bytes("../escape", b"x").unwrap();
+        assert!(
+            root.join("escape").exists(),
+            ".. is clamped at the leaf root"
+        );
+        assert_eq!(table.read_file("/mnt/a").unwrap(), "one");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn mount_table_multiple_vfs_prefixes() {
         use super::vfs_tests::MockVfs;
         let a = MockVfs::new();
@@ -4163,6 +4257,11 @@ mod net_tests {
         assert!(table.delete("/a").is_err());
         assert_eq!(table.mounts(), vec!["/a".to_string(), "/b".to_string()]);
         assert!(table.umount("/a").is_some());
+        assert_eq!(
+            table.pwd(),
+            "/",
+            "umount falls virtual cwd back to a live prefix"
+        );
         assert!(!table.exists("/a/x"));
         assert_eq!(table.read_file("/b/x").unwrap(), "two");
         // Interp accepts multiple mounts simultaneously.

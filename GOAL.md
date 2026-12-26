@@ -1,7 +1,7 @@
 # rtcl GOAL：OO 去状态化、统一页表与调用栈架构
 
 > 文档版本：2026-12-25  
-> 当前开发分支：`refactor/delete-oo-state`（HEAD `73ff8276`，已推送）  
+> 当前开发分支：`refactor/delete-oo-state`（HEAD `7b617f00`，已推送）  
 > 主线基线：`feat/wasm-world`（`13d40751`）  
 > 对照项目：Tcl 9.1.0（oracle `.refer/tcl910/inst/bin/tclsh9.1`）  
 > 主构建目标：`wasm32-unknown-unknown`，同时保持 native 测试/门禁可用  
@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-26，HEAD `73ff8276`）
+## 6. 当前基线（2026-12-26，HEAD `7b617f00`）
 
 ### 6.1 分支与工作树状态
 
@@ -312,10 +312,11 @@ Frame body:
 | `53055013` | M2 帧栈页接入：`Interp` 增 `frame_stack_page: Option<PageId>`，FrameStack 懒分配于统一页表 `PageKind::Stack` typed 页，新增 `frame_stack_page`/`ensure_frame_stack_page`/`with_frame_stack`/`with_frame_stack_mut`/`release_frame_stack_page`（retire→release→recycle）及单测；`specs/WASM-ABI-FRAMES-2026-12.md` §4 同步；rtcl-vm 1004/0（frame_stack 14）、rtcl-oo 34/0、judge 97/0、probes 全绿、workspace 78 targets RC=0 |
 | `d5089c89` | acceptance 回归收口：`EvalProvenance` 快照/恢复 + 内部模块桥接回调临时切回外层调用点（修 info-24.0/30.2/33.x 归因）；`TransparentBytecode` 分派单元保留外层 provenance（修 oo-22.7/22.8）；内部虚拟命令不计 `cmd_count`（修 info-3.x）、错误 skip-log 覆盖 `ControlFlow::Error`（修 namespace-25.x errorInfo 泄露）；trace 回调保存/恢复 `err_code_raised`（修 namespace-8.7）；`testevalex global` 逐字段恢复（修 basic-49.1）；OO 命名空间 teardown 先入 `ns_dying` 再清变量（修 oo-11.8，unset trace 见 namespace gone）；内部回调期间隐藏 `::rtcl_module_*` 全局寄存窗口（修 namespace-old-7.4/7.7）；`zlib push` 保留旧层配置缓冲原始字节并注入新变换输入（修 http11 gzip/deflate channel，新增 `channel_zlib` 单测）；limit 回调后 `cmd_value`/`exceeded` volatile 重读（修 release interp-34.4–34.7）；新增 3 个回归测试；rtcl-vm 1005/0、rtcl-oo 36/0、judge 97/0、probes 630/0；acceptance 目标套件直跑全 0 failed（basic/info/namespace/namespace-old/oo/http11/interp；unicodeNormalize 单机 160s 80728/0，acceptance 150s 窗口超时属环境） |
 | `73ff8276` | M2 帧栈操作数增长：`FrameDesc::growable`/`FRAME_FLAG_GROWABLE` 支持仅预保留局部槽的按需操作数帧（`push_operand` 栈顶追加并受 `max_words` 上限原子拒绝、`return_frame` 对可增长调用者追加返回槽、`tailcall_frame` 重建同槽新帧清空旧操作数区）；保留静态 `max_stack` 帧语义；新增 2 个 growable 单测；`WASM-ABI-FRAMES` §4 同步；rtcl-vm 1007/0（frame_stack 16） |
+| `7b617f00` | M2 帧栈收口补丁：可增长调用者 `return_frame` 容量按子帧弹出后的 `caller.sp` 判定（避免已满帧被子帧占位误拒）+ 单测；同步 `BYTECODE-SPEC` §7、`OO-BYTECODE-PEEL` §0.2、`P2-INTERP-COMPONENTS` §4；rtcl-vm 1008/0（frame_stack 17）；`cargo test --workspace --no-fail-fast -j 1` 全绿 |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**1007 passed / 0 failed**（含 frame_stack 16、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1、errorCode 引用/跨 interp 派生 2、模块卸载 epoch bump 1、zlib push 缓冲注入 1、growable 操作数帧 2）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**1008 passed / 0 failed**（含 frame_stack 17、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1、errorCode 引用/跨 interp 派生 2、模块卸载 epoch bump 1、zlib push 缓冲注入 1、growable 操作数帧 3）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**36 passed / 0 failed**（含 `renaming_my_hides_my_command`、`extension_info_hook_preserves_caller_site_provenance`、`internal_extension_steps_stay_out_of_exec_traces`、`namespace_eval_hides_internal_module_registers`、`destroy_unset_trace_sees_object_namespace_gone`）；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **14**（尚未清零）；
 - `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；
@@ -332,7 +333,7 @@ Frame body:
 2. `const_pool` 页装 proc/lambda/OO 方法已改 `CodeAddr` 页键，`CmdSites` 已迁 typed Data 页（`PageId`）；eval/boot/module 非页装单元仍走指针池过渡（`const_pool` + `Rc<ByteCode>` keepalive）；`shadow_fold_cache` 已迁 typed Data 页；compile caches 其余仍以 `Cell`/指针地址存储；JIT 仍以 `Rc<ByteCode>`/指针身份交互。
 3. `OoState` 类型已删除，OO 句柄经模块根页；余项：缓存键仍为 `MethodDefId`/HashMap 句柄，模块根页清理仅对 OO 接入，OO 内部服务/虚拟命令（`oo.internal`）仍依赖 Rust 回调；`my`/`myclass` 已实体化为对象命名空间内真实 builtin 命令（`materialize_my_commands`）；`oo.internal` 已标记为内部桥接（错误归因透明）；对象命令分派已改为无帧 `TransparentBytecode` 单元，不再经 `object_dispatch` 回调递归。
 4. `StringPages` 仍内嵌独立 `PageTable`（仅 `Interp.syms`/`SymStore` 使用，共享 `Rc<RefCell<StringPages>>`）；OO interner 名字已迁顶层 `Interp.pages` 的 `PageKind::String` 页；`host_string`/Value 字符串/外部资源尚未资源页化。
-5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具压/弹帧、参数/返回窗口、尾调用、展开、快照原语与单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。
+5. `Interp.frames: Vec<Box<CallFrame>>` + 帧池、`VmState` 操作数/临时区、协程 floor/chain 仍未统一为帧页/寄存器模型；`frame_stack` 已具压/弹帧、参数/返回窗口、尾调用、展开、快照、按需增长操作数帧（`FrameDesc::growable`）与 17 个单测但尚未接入 `call_proc`/协程；`MethodDefId` 已改为 OO 模块页内序列。
 6. 符号表 borrow 热点已收敛至 14 个审计站点（`SymStore` 2、`ChanCell` 2、`ZipStateCell` 2、`FakePool` 1、eventloop 1、`rtcl-capi` 2、`rtcl-tk-nsh` 3、`rtcl-tk-runtime` 1），全部位于受控封装内部；核心符号表 borrow 已封装。
 7. 本分支已跑 `judge/run.sh` 97/0、`sweep` 0 分歧、`crash-gate` 127/7（基线 `13d40751` 为 119/15；残留 `b03_alias_loop`/`b09_json_decode`/`b10_json_encode`/`d14_wait`）、`quick-gates` 其余项无新增失败（vm-embedded 6/perf-lint policy 为既有项）、`cargo test --workspace` 78 targets 全绿、wasm crash gate 52/52 PASS；acceptance/bench 对比尚未跑。
 

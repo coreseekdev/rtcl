@@ -103,6 +103,11 @@ pub trait HostClock: Send {
     fn now_ms(&self) -> f64;
     /// 同步睡眠。浏览器宿主返回 `Err`（Worker 内阻塞会饿死事件投递）。
     fn sleep_ms(&self, ms: u64) -> Result<(), String>;
+    /// Whether this host can block in `vwait` while waiting for timers/
+    /// channels. Browser hosts return false and must use event-driven waits.
+    fn can_block_wait(&self) -> bool {
+        true
+    }
 }
 
 /// std 原生时钟：`Instant` 计时 + `thread::sleep`。

@@ -581,6 +581,26 @@ mod rtcl_handle {
             }
         }
 
+        /// Milliseconds until the next timer, or `None` when no timed event
+        /// is queued. Hosts use this with `pumpEvents` to drive `after`.
+        #[wasm_bindgen(js_name = nextTimerMs)]
+        pub fn next_timer_ms(&self) -> Option<f64> {
+            self.interp.next_event_delay_ms().map(|ms| ms as f64)
+        }
+
+        /// Pump all currently-ready events; callback errors are returned to
+        /// JS instead of being swallowed.
+        #[wasm_bindgen(js_name = pumpEvents)]
+        pub fn pump_events(&mut self) -> Result<(), JsValue> {
+            reject_reentrant("event pump")?;
+            let errors = self.interp.pump_events();
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(JsValue::from_str(&errors.join("\n")))
+            }
+        }
+
         /// Current interpreter compiled-code epoch (Tier1 fold generation).
         /// Module hot replacement bumps this (see `worldBumpEpoch`), which
         /// invalidates cached bytecode/JIT call sites.

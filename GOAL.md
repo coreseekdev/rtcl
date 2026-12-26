@@ -573,7 +573,7 @@ node judge/crash-wasm.mjs
 | #7 | `HostFs` 9 个查询默认实现 + `set_times` Unsupported 默认 | **已修（2026-12-26）**：查询默认由 `stat_full` 派生、`set_times` 默认 Unsupported；减少 `WtVfs`/`AgentNamespaceFs` 叶子样板并统一 stat 语义，先于 #6/#9。 |
 | #6 | `fork_child_with_vfs` 子解释器 VFS/zipfs 隔离 + safe 防逃逸骨架/白名单 | 依赖 #7；与 #9 的 agent namespace 注入配套 |
 | #5 | `exec` 收敛 `HostExec` 单一咽喉（cwd、`HostFdFs`→`host_fs`、`NativeHostExec`、`ScopedHostExec`、重定向 VFS 化） | 依赖 #3/#7；#9 M2 的 `ws run`/agent `run` 前置 |
-| #8 | `vwait` 非 `net`/wasm 空转防护 + `can_block_wait` 抽象 | 与 #9 M3 的 VFS 事件流回调解耦并行 |
+| #8 | `vwait` 非 `net`/wasm 空转防护 + `can_block_wait` 抽象 | **已修（2026-12-26）**：`HostClock::can_block_wait`（JsClock=false）、vwait 无 poll 路径时阻塞前报错、无计时器 idle 零进展报错；wasm 导出 `nextTimerMs`/`pumpEvents` 供事件驱动推进。与 #9 M3 的 VFS 事件流回调解耦并行 |
 | #9 | 内嵌分层 Git Worktree VFS（`rtcl-wtfs`）、`.git` gitfile、`.build` 指针、OS 投影、`ws::*`/agent 隔离 | 依赖 #3/#4/#5/#6/#7；#8 可选；按 M1（进程内 VFS）→M2（HostExec/.build）→M3（FUSE/COW/事件）落地 |
 
 ### acceptance 约束兼容路线（2026-12-26 更新）

@@ -20,4 +20,8 @@ impl HostClock for JsClock {
              use `after ms script` and the event loop instead"
             .to_string())
     }
+
+    fn can_block_wait(&self) -> bool {
+        false
+    }
 }

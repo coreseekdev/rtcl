@@ -535,6 +535,16 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 队列的最早到期——oracle notifier maxBlockTime 律）。时限
                 // 在席：睡眠截到 deadline（limitDiff 律——到点回轮检查）。
                 let next_fire = eventloop::next_fire_ms(interp);
+                let can_poll = cfg!(all(feature = "net", unix)) && watchable;
+                if !interp.host.clock.can_block_wait()
+                    && !can_poll
+                    && (next_fire.is_some() || watchable)
+                {
+                    bail!(
+                        "vwait: synchronous waiting is not available in this host; \
+                         use `fileevent` callbacks or `after ms script`"
+                    );
+                }
                 let next_fire = if limit_pending {
                     let dl = interp
                         .resource_limits
@@ -581,8 +591,17 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             }
                             continue;
                         }
-                        // Only idle events — process them
-                        eventloop::process_events(interp, true, None, false)?;
+                        // Only idle events — process them. If nothing was
+                        // processed, the waiting set is not actually driven
+                        // here (e.g. wasm/no-net fileevent): fail instead of
+                        // spinning with zero progress.
+                        let idle = eventloop::process_events(interp, true, None, false)?;
+                        if idle == 0 {
+                            bail!(
+                                "vwait: no event source can make progress; \
+                                 use `fileevent` callbacks or `after ms script`"
+                            );
+                        }
                     }
                 }
             }
@@ -949,6 +968,34 @@ mod tests {
         test_after_timed_fires_on_update,
         test_after_multiple_events_order
     );
+
+    #[cfg(feature = "std")]
+    struct NoBlockClock;
+
+    #[cfg(feature = "std")]
+    impl crate::host::HostClock for NoBlockClock {
+        fn now_ms(&self) -> f64 {
+            0.0
+        }
+        fn sleep_ms(&self, _ms: u64) -> Result<(), String> {
+            Err("blocking is disabled".to_string())
+        }
+        fn can_block_wait(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn vwait_rejects_blocking_wait_on_nonblocking_host() {
+        let mut i = Interp::new();
+        i.set_clock(Box::new(NoBlockClock));
+        let msg = i
+            .eval("after 20 {set ::x 1}; vwait x")
+            .expect_err("non-blocking host must fail before sleeping")
+            .to_string();
+        assert!(msg.contains("synchronous waiting"), "{msg}");
+    }
 
     #[test]
     fn test_post_event_and_pump() {

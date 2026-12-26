@@ -161,9 +161,11 @@ ui::define Button {
 1. **脚本跑到底**：Tcl 脚本不得长时间运行；长活交给 JS（fetch/
    轮询/流式），完成事件回灌。
 2. **`vwait` 只等内部事件**：Worker 里 `postMessage` 只在 Worker
-   空闲时投递，`vwait` 自旋会饿死外部事件投递 → **禁止 vwait
-   等待 DOM 事件**（`after` 定时器可以）。`ui::confirm` 等模态
-   交互必须用 `-command` 回调形式，而不是 vwait 等返回值。
+   空闲时投递；浏览器/非阻塞宿主不能同步睡眠，`vwait` 在无法
+   poll/阻塞时立即报错（不再自旋饿死事件投递）→ **禁止 vwait
+   等待 DOM 事件**。`after` 定时器由宿主按 `nextTimerMs` +
+   `pumpEvents` 事件驱动推进；`ui::confirm` 等模态交互必须用
+   `-command` 回调形式，而不是 vwait 等返回值。
    （v2 候选：SharedArrayBuffer + `Atomics.wait` 可实现真阻塞，
    需 cross-origin isolation，暂不投入。）
 3. **不问 DOM**：布局交给 CSS；widget 状态以模型为准。

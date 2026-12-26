@@ -1200,10 +1200,9 @@ fn remove_command(child: &mut Interp, name: &str) {
 /// `env`, the platform's identity and the library paths are gone; and so
 /// are the standard channels.  `clock` is safe to call but not as it is
 /// built, so it becomes an alias to the master's — as in tclsh.
-fn make_safe(child: &mut Interp) {
-    // X11/N7.3（oracle safe 词表钉形）：auto_* 族与 unknown 在 safe
-    // 解释器**不存在**（boot 不装 auto 装载面）——摘除而非隐藏
-    // （原形 hide 进 interp hidden 清单，oracle HID 无此名）。
+fn safe_escape_guard(child: &mut Interp) {
+    // X11/N7.3：auto_* 族与 unknown 在 safe 解释器不存在；摘除以防止
+    // unknown 的 auto-exec 回退。
     const REMOVED: [&str; 6] = [
         "auto_execok",
         "auto_import",
@@ -1215,35 +1214,8 @@ fn make_safe(child: &mut Interp) {
     for name in REMOVED.into_iter().chain(["::unknown"]) {
         remove_command(child, name);
     }
-    for name in SAFE_HIDDEN.split_whitespace() {
-        if REMOVED.contains(&name) {
-            continue;
-        }
-        // X11 余段（oracle HID 76 钉形 2026-12-08）：`tcl:*` 内部命令 =
-        // rtcl 无此注册架构——**虚拟隐藏注册**（hidden_cmds 条目即
-        // interp hidden 清单面；invokehidden 之 = invalid command，
-        // tclsh 之外部可见面等价）。
-        if name.starts_with("tcl:") {
-            child
-                .sub
-                .hidden_cmds
-                .insert(name.to_string(), HiddenCmd::Virtual);
-            continue;
-        }
-        let _ = child.hide_command_truly(name, name);
-    }
-    // X11/N7.3（oracle safe VIS 钉形 2026-12-07）：history/tclLog 不在
-    // safe 词表（不是隐藏——**不存在**：交互面专属，safe boot 不建）。
-    // history 是 proc（history.tcl boot 装载）+ tclLog 是内建——双表摘。
-    for name in ["history", "::history", "tclLog", "::tclLog"] {
-        remove_command(child, name);
-    }
     child.sub.is_safe = true;
-    // init.tcl:90 语义（safe 分支）：boot 后才翻 safe 的 slave 不会重跑
-    // init.tcl——这里补 `exec` 不可见 → `auto_noexec 1`（oracle：safe
-    // slave 的 unknown 直接报 invalid command，不闯 auto_execs 路径——
-    // auto_load 族已隐藏，闯入即 self-referential recursion，
-    // crash-probe d21 s-exec 钉形）。
+    // init.tcl:90 safe 分支：exec 不可见 → auto_noexec 1。
     let _ = child.eval("if {[namespace which -command exec] eq \"\"} {set auto_noexec 1}");
     let _ = child.eval(
         "catch {unset env}; catch {unset tcl_platform(os)}; catch {unset tcl_platform(osVersion)}; \
@@ -1253,10 +1225,36 @@ fn make_safe(child: &mut Interp) {
     for name in ["stdin", "stdout", "stderr"] {
         child.channels.take(name);
     }
+}
+
+fn safe_command_mask(child: &mut Interp) {
+    for name in SAFE_HIDDEN.split_whitespace() {
+        if matches!(
+            name,
+            "auto_execok"
+                | "auto_import"
+                | "auto_load"
+                | "auto_load_index"
+                | "auto_qualify"
+                | "unknown"
+        ) {
+            continue;
+        }
+        if name.starts_with("tcl:") {
+            child
+                .sub
+                .hidden_cmds
+                .insert(name.to_string(), HiddenCmd::Virtual);
+            continue;
+        }
+        let _ = child.hide_command_truly(name, name);
+    }
+    // history/tclLog 在 safe 词表不是隐藏而是不存在。
+    for name in ["history", "::history", "tclLog", "::tclLog"] {
+        remove_command(child, name);
+    }
     if child.has_command("clock") {
         let name = "clock".to_string();
-        // X11/N7.3：真身先隐藏（oracle HID 列 clock——别名/真身双形：
-        // info commands 列别名 clock、interp hidden 列真身 clock）。
         let _ = child.hide_command_truly(&name, &name);
         child.sub.cross_aliases.insert(
             name.clone(),
@@ -1270,11 +1268,6 @@ fn make_safe(child: &mut Interp) {
         child.note_new_command(&name);
         child.invalidate(InvalidationReason::TableMutated);
     }
-    // N1（safe-15.1 钉形 2026-12-14，tclBasic.c TclHideUnsafeCommands
-    // 的 BadEnsembleSubcommand 机制）：非 safe ensemble 的 unsafe 子命
-    // 令，可见 `tcl::<ens>::<sub>` 键装 backstop 内建——直呼/invokehidden
-    // 皆 `not allowed to invoke subcommand <sub> of <ens>` +
-    // TCL SAFE SUBCOMMAND（真身仍走 tcl:<单冒号> 隐藏 token 面）。
     for line in BAD_ENSEMBLE_SUBS.lines() {
         let mut words = line.split_whitespace();
         let Some(ens) = words.next() else {
@@ -1288,16 +1281,26 @@ fn make_safe(child: &mut Interp) {
             child.note_new_command(&name);
         }
     }
-    // N1（safe-6.1 钉形 2026-12-14）：oracle 的 fresh safe child 全局面
-    // = tcl_interactive/tcl_patchLevel/tcl_platform/tcl_version 四项——
-    // boot 侧泄漏（auto_noexec/auto_path/errorCode/errorInfo）按
-    // TclCreateInterp 的新生态摘除。**置末**：上方的 catch-eval（unset
-    // env/tcl_platform(os) 族失败项）本身物化 ::errorCode/::errorInfo
-    // （oracle catch 同形），须在其后再摘；Safe Base 的 auto_path 由
-    // SyncAccessPath 事后设（oracle 同形）。exec 族已摘，auto_noexec
-    // 面 crash-probe d21 s-exec 钉形不依赖。
     let _ = child.eval("catch {unset -nocomplain auto_noexec auto_path errorCode errorInfo}");
     child.invalidate(InvalidationReason::TableMutated);
+}
+
+fn make_safe(child: &mut Interp) {
+    safe_escape_guard(child);
+    safe_command_mask(child);
+}
+
+impl Interp {
+    /// Safe escape skeleton only: no standard safe command hiding. Hosts
+    /// use this together with an explicit file-command whitelist.
+    pub fn apply_safe_escape_guard(&mut self) {
+        safe_escape_guard(self);
+    }
+
+    /// Standard tclsh `-safe` command mask (hide/remove unsafe surface).
+    pub fn apply_safe_command_mask(&mut self) {
+        safe_command_mask(self);
+    }
 }
 
 /// oracle 9.1 的非 safe ensemble unsafe 子命令面（tclCmdAH.c
@@ -2928,6 +2931,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ec.as_str(), "TCL WRONGARGS");
+    }
+
+    #[test]
+    fn safe_guard_can_precede_host_whitelist_mask() {
+        let parent = crate::interp::Interp::new();
+        let mut child = crate::interp::Interp::fork_child(&parent);
+        child.apply_safe_escape_guard();
+        assert_eq!(
+            child.eval("llength [info commands open]").unwrap().as_str(),
+            "1",
+            "guard alone leaves file commands visible for host whitelisting"
+        );
+        assert_eq!(
+            child
+                .eval("catch {interp create evil} m; llength [info commands open]")
+                .unwrap()
+                .as_str(),
+            "1"
+        );
+        assert_eq!(
+            child.eval("catch {interp create evil}").unwrap().as_str(),
+            "1",
+            "safe guard still blocks non-safe child creation"
+        );
+        child.apply_safe_command_mask();
+        assert_eq!(
+            child.eval("llength [info commands open]").unwrap().as_str(),
+            "0",
+            "standard mask hides file commands"
+        );
     }
 
     const CASES: &str = include_str!("data/interp_test_cases.txt");

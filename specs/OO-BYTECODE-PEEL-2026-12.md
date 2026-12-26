@@ -93,7 +93,8 @@
   迁到 `RuntimeModuleBytecode` 或等价数据表装载路径。
 - `OoPages.active_page` 仍是 OO 独立 typed Data 页，尚未并入 `FrameStack`
   帧扩展区；`CallFrame.frames`/`VmState`/协程 floor/chain 尚未切到统一
-  帧页模型。
+  帧页模型；`FrameStack` 已增按需增长操作数帧（`FrameDesc::growable`）
+  及 17 个单测，为无静态 `max_stack` 的 ByteCode 帧接入准备。
 - `channel`/`zipfs`/`host_string` 测试等仍有收口后的少量 RefCell 站点；
   `RuntimeShared.syms` 仍经共享 `Rc<RefCell<StringPages>>`。
 

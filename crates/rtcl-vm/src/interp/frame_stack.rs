@@ -381,7 +381,7 @@ impl FrameStack {
         let caller_desc = self.descs[caller_idx];
         let base = caller.fp as usize + caller_desc.locals as usize;
         if caller_desc.is_growable() {
-            if self.words.len() >= self.max_words {
+            if caller.sp as usize >= self.max_words {
                 return Err(FrameStackError::Overflow);
             }
         } else {
@@ -1087,5 +1087,23 @@ mod growable_tests {
             stack.pop_operand(),
             Err(FrameStackError::Underflow)
         ));
+    }
+    #[test]
+    fn return_to_growable_caller_uses_post_pop_capacity() {
+        let pc = CodeAddr::new(1, 0);
+        let mut stack = FrameStack::with_limit(3);
+        stack
+            .push_frame(FrameDesc::growable(0, 1, 0), pc, 1, 0)
+            .unwrap();
+        stack.push_operand(Value::from_int(1)).unwrap();
+        stack
+            .push_frame(FrameDesc::growable(0, 1, 0), pc, 2, 0)
+            .unwrap();
+        assert_eq!(stack.words_len(), 3);
+        stack.return_frame(Value::from_int(2)).unwrap();
+        assert_eq!(stack.depth(), 1);
+        assert_eq!(stack.words_len(), 3);
+        assert_eq!(stack.operands_at(0).unwrap().len(), 2);
+        assert_eq!(stack.pop_operand().unwrap().as_int(), Some(2));
     }
 }

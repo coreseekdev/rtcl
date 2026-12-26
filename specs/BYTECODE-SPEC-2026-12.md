@@ -316,7 +316,7 @@ dict 呈现，键同名）：
 - 代码页多入口：`Page.entries` + `install_bytecode_entries`/`install_wasm_entries`、`bytecode_entry`/`wasm_entry`；`exec_bytecode_at` 按入口 pc 起始执行；`replace_*`/`retire` 校验入口表。
 - 字面量池：页装 proc 体/lambda/OO 方法常量缓存按 `CodeAddr` 存入 `const_pool_pages`（`exec_bytecode_at` 使用），重编译替换前 `const_pool_evict_at` 失效旧常量；eval/boot/module 非页装单元保留指针池过渡。
 - 符号表：`SymStore` 封装 `Rc<RefCell<StringPages>>`，`Interp.syms`/`RuntimeShared.syms`/`CallFrame`/`vars.rs` 经 `lookup`/`intern`/`get_owned`/`with_pages` 访问，调用方不再持有 RefCell guard；audit 由 243 降至 14（strict PASS），剩余站点全部位于受控封装内部。
-- 帧栈原型：`interp/frame_stack.rs` 提供 `FrameDesc`/`FrameHeader`/`FrameStack`（push/pop、`push_call`/参数窗、`return_frame` 返回窗、tailcall、unwind、snapshot、Stack typed 页），尚未接入 `CallFrame`/协程/OO active；布局对照见 `specs/WASM-ABI-FRAMES-2026-12.md` §4。
+- 帧栈原型：`interp/frame_stack.rs` 提供 `FrameDesc`/`FrameHeader`/`FrameStack`（push/pop、`push_call`/参数窗、`return_frame` 返回窗、tailcall、unwind、snapshot、Stack typed 页、按需增长操作数区 Growable 帧 `FrameDesc::growable`/`FRAME_FLAG_GROWABLE`，返回槽容量按子帧弹出后计算），尚未接入 `CallFrame`/协程/OO active；布局对照见 `specs/WASM-ABI-FRAMES-2026-12.md` §4。
 - `CmdSites` 已迁 typed Data 页（`PageId` 句柄），`shadow_fold_cache` 已迁 typed Data 页；`oo.internal` 标记为内部虚拟命令（错误归因透明，不写入 cmd cache，不重写 wrong-args 头、不落 trampoline errorInfo 帧）。
-- 门禁（2026-12-25）：judge 97/0、sweep 0 分歧、crash-gate 121/13（基线 `13d40751` 119/15，无新增失败）、wasm crash gate 52/52 PASS、workspace 测试全绿、rtcl-vm 996/0、rtcl-oo 28/0。
+- 门禁（2026-12-26）：judge 97/0、sweep 0 分歧、probes 630/0、crash-gate 127/7（基线 `13d40751` 119/15；残留 4 项既有基线）、wasm crash gate 52/52 PASS、workspace 测试全绿、rtcl-vm 1007+/0、rtcl-oo 36/0；acceptance 目标回归已修复（basic/info/namespace/namespace-old/oo/http11/interp 直跑 0 failed；unicodeNormalize 单机 160s 80728/0，acceptance 150s 窗口超时属环境，httpProxy 外网 ERR 属既有环境项）。
 - 未完成项：`oo.internal` 仍为内部虚拟命令 Rust 回调（`my`/`myclass` 已实体化为对象命名空间 builtin 命令）；`RuntimeModuleDef` native install/uninstall 未替换；`Interp.frames` 仍为 `Vec<Box<CallFrame>>`；`tk-nsh`/`capi` 等 14 个受控 borrow 站点待页表化。

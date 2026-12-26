@@ -1,7 +1,7 @@
 # rtcl GOAL：OO 去状态化、统一页表与调用栈架构
 
 > 文档版本：2026-12-25  
-> 当前开发分支：`refactor/delete-oo-state`（HEAD `7b617f00`，已推送）  
+> 当前开发分支：`refactor/delete-oo-state`（HEAD `675f7b05`，已推送）  
 > 主线基线：`feat/wasm-world`（`13d40751`）  
 > 对照项目：Tcl 9.1.0（oracle `.refer/tcl910/inst/bin/tclsh9.1`）  
 > 主构建目标：`wasm32-unknown-unknown`，同时保持 native 测试/门禁可用  
@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-26，HEAD `7b617f00`）
+## 6. 当前基线（2026-12-26，HEAD `675f7b05`）
 
 ### 6.1 分支与工作树状态
 
@@ -313,6 +313,7 @@ Frame body:
 | `d5089c89` | acceptance 回归收口：`EvalProvenance` 快照/恢复 + 内部模块桥接回调临时切回外层调用点（修 info-24.0/30.2/33.x 归因）；`TransparentBytecode` 分派单元保留外层 provenance（修 oo-22.7/22.8）；内部虚拟命令不计 `cmd_count`（修 info-3.x）、错误 skip-log 覆盖 `ControlFlow::Error`（修 namespace-25.x errorInfo 泄露）；trace 回调保存/恢复 `err_code_raised`（修 namespace-8.7）；`testevalex global` 逐字段恢复（修 basic-49.1）；OO 命名空间 teardown 先入 `ns_dying` 再清变量（修 oo-11.8，unset trace 见 namespace gone）；内部回调期间隐藏 `::rtcl_module_*` 全局寄存窗口（修 namespace-old-7.4/7.7）；`zlib push` 保留旧层配置缓冲原始字节并注入新变换输入（修 http11 gzip/deflate channel，新增 `channel_zlib` 单测）；limit 回调后 `cmd_value`/`exceeded` volatile 重读（修 release interp-34.4–34.7）；新增 3 个回归测试；rtcl-vm 1005/0、rtcl-oo 36/0、judge 97/0、probes 630/0；acceptance 目标套件直跑全 0 failed（basic/info/namespace/namespace-old/oo/http11/interp；unicodeNormalize 单机 160s 80728/0，acceptance 150s 窗口超时属环境） |
 | `73ff8276` | M2 帧栈操作数增长：`FrameDesc::growable`/`FRAME_FLAG_GROWABLE` 支持仅预保留局部槽的按需操作数帧（`push_operand` 栈顶追加并受 `max_words` 上限原子拒绝、`return_frame` 对可增长调用者追加返回槽、`tailcall_frame` 重建同槽新帧清空旧操作数区）；保留静态 `max_stack` 帧语义；新增 2 个 growable 单测；`WASM-ABI-FRAMES` §4 同步；rtcl-vm 1007/0（frame_stack 16） |
 | `7b617f00` | M2 帧栈收口补丁：可增长调用者 `return_frame` 容量按子帧弹出后的 `caller.sp` 判定（避免已满帧被子帧占位误拒）+ 单测；同步 `BYTECODE-SPEC` §7、`OO-BYTECODE-PEEL` §0.2、`P2-INTERP-COMPONENTS` §4；rtcl-vm 1008/0（frame_stack 17）；`cargo test --workspace --no-fail-fast -j 1` 全绿 |
+| `675f7b05` | M2 命名空间求值帧栈合并：`NsState.ns_frames: Vec<NsEvalFrame>` 统一 `ns_stack`/`ns_frame_ids`/`ns_level0`/`ns_call_text` 四平行向量（`NsEvalFrame { namespace, frame_id, level0, call_text }`，`push_ns_frame`/`pop_ns_frame`/`ns_depth`）；namespace eval/define body、uplevel 裁剪、协程 floor、package/event 全局快照、test_support 隔离、info/debug/TIP280 视图全部切单栈；同步 3 个 spec；rtcl-vm 1008/0、rtcl-oo 36/0、judge 97/0、probes 630/0、namespace-old 126/0、coroutine 79/3/0、namespace 310/1（已知 55.2 豁免） |
 
 ### 6.3 当前测试/审计基线
 

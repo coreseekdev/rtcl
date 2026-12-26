@@ -92,6 +92,7 @@
 
 - `Interp.syms` 类型由 `Rc<RefCell<StringPages>>` 改为 `SymStore` 封装，外部只经 `lookup`/`intern`/`get_owned`/`eq`/`starts_with`/`with_pages` 访问；`RuntimeShared.syms` 同步为 `SymStore`。
 - `CompileCache` 新增 `const_pool_pages: HashMap<CodeAddr, ConstPoolEntry>`；`Interp.pages` 统一页表提供 `PageId` 代际句柄、`Page.entries` 多入口与 `recycle_released` 槽位复用。
+- `NsState` 的 ns-eval 四平行向量已合并为 `ns_frames: Vec<NsEvalFrame>`（名/frame_id/level0/call_text 同帧，push/pop/split_off/save-restore 单栈）。
 - `Interp.frames`/`VmState`/协程帧仍待迁入 `frame_stack` 页模型；`CallFrame` 槽与元数据暂保留在 `Vec<Box<CallFrame>>`；`frame_stack` 已增 `push_call`/`param_window`/`return_frame`/`caller`/`frame_at` 原语、按需增长操作数帧（`FrameDesc::growable`/`FRAME_FLAG_GROWABLE`）与 17 个单测。
 - `oo.internal` 已登记为内部虚拟命令（`register_internal_virtual_command`）：错误归因透明、不缓存；`my`/`myclass` 已改为对象命名空间内实体 builtin 命令（`materialize_my_commands`，随对象命名空间生命周期增删/重命名），不再有 `oo.my`/`oo.myclass` 虚拟命令。
 - `CmdSites`/`shadow_fold_cache` 已迁 typed Data 页（`PageId` 句柄），`Interp.pages` 统一页表；剩余 borrow 站点 14 个（均在受控封装内部）。

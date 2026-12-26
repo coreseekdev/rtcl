@@ -1439,6 +1439,14 @@ impl Default for Interp {
 /// Host services are attached before stdlib boot.  The mount table is fixed
 /// for the interpreter's lifetime: runtime mount-table modification is not
 /// supported.
+/// Construction-time host services for an isolated child interpreter
+/// (`fork_child_with_vfs`): the child boots against `host_fs` only.
+pub struct ChildFsOptions {
+    pub host_fs: Rc<dyn crate::host::HostFs>,
+    pub inherit_zipfs: bool,
+    pub auto_path: Option<Vec<String>>,
+}
+
 #[derive(Default)]
 pub struct InterpOptions {
     /// VFS instances mounted by absolute prefix (Linux mount semantics:
@@ -1683,8 +1691,27 @@ impl Interp {
     /// and the startup blueprint (`Rc<ProcDef>`/`Rc<ByteCode>` templates)
     /// while keeping all mutable interpreter state child-local.
     pub fn fork_child(parent: &Interp) -> Self {
+        Self::fork_child_with_vfs(
+            parent,
+            ChildFsOptions {
+                host_fs: Rc::clone(&parent.host.host_fs),
+                inherit_zipfs: true,
+                auto_path: None,
+            },
+        )
+    }
+
+    /// Fork a child with a construction-time host VFS injection.  The
+    /// parent's VFS is never visible to the child's boot; `inherit_zipfs =
+    /// false` also clears the parent's zipfs mounts.
+    pub fn fork_child_with_vfs(parent: &Interp, opts: ChildFsOptions) -> Self {
         let mut child = Self::new_bare_with_shared(Rc::clone(&parent.shared), None);
         child.inherit_from(parent);
+        child.host.host_fs = opts.host_fs;
+        if !opts.inherit_zipfs {
+            child.zipfs = crate::zipfs::ZipFs::default();
+            child.zip_cwd = None;
+        }
         if let Some(bp) = parent.shared.boot() {
             bp.apply(&mut child);
         } else {
@@ -1700,6 +1727,10 @@ impl Interp {
         child.runtime_modules = parent.runtime_modules.clone_for_child();
         for name in parent.loaded_runtime_modules() {
             let _ = child.load_runtime_module(&name);
+        }
+        if let Some(paths) = opts.auto_path {
+            let vals: Vec<Value> = paths.iter().map(|p| Value::from_str(p)).collect();
+            child.global_insert("auto_path".to_string(), Value::from_list(&vals));
         }
         child
     }
@@ -3930,6 +3961,44 @@ mod tests {
             r.expect_err("nested eval must share its own interp budget")
         );
         assert!(msg.contains("step budget"), "{msg}");
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn fork_child_with_vfs_isolates_boot_and_autopath() {
+        use crate::host::NativeFs;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let a = std::env::temp_dir().join(format!("rtcl-child-parent-{stamp}"));
+        let b = std::env::temp_dir().join(format!("rtcl-child-isolated-{stamp}"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("parent.txt"), "p").unwrap();
+        std::fs::write(b.join("child.txt"), "c").unwrap();
+        let mut parent = Interp::new();
+        parent.set_host_vfs(Rc::from(
+            Box::new(NativeFs::with_root(&a)) as Box<dyn crate::host::HostFs>
+        ));
+        let mut child = Interp::fork_child_with_vfs(
+            &parent,
+            ChildFsOptions {
+                host_fs: Rc::from(Box::new(NativeFs::with_root(&b)) as Box<dyn crate::host::HostFs>),
+                inherit_zipfs: false,
+                auto_path: Some(vec!["/isolated-lib".to_string()]),
+            },
+        );
+        assert_eq!(child.eval("file exists parent.txt").unwrap().as_str(), "0");
+        assert_eq!(child.eval("file exists child.txt").unwrap().as_str(), "1");
+        assert_eq!(
+            child.eval("set auto_path").unwrap().as_str(),
+            "/isolated-lib"
+        );
+        assert_eq!(parent.eval("file exists parent.txt").unwrap().as_str(), "1");
+        assert_eq!(parent.eval("file exists child.txt").unwrap().as_str(), "0");
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
     }
 
     #[test]

@@ -571,7 +571,7 @@ node judge/crash-wasm.mjs
 | #3 | `MountTable` 三边界缺陷（NativeFs 非根 rel、umount 后 cwd、get_leaf take 重入） | **已修（2026-12-26）**：`with_mounts` 改 RefCell 只读借用（叶子重入不再看到空表）+ `umount` 后虚拟 cwd 回退最近现存前缀 + `NativeFs::with_root` 非根 leaf 的 root-relative/clamp 语义；测试 `mount_table_multiple_vfs_prefixes`、`native_fs_with_root_keeps_leaf_paths_below_root`。为 #9 的 `AgentNamespaceFs`/双投影提供正确基座。 |
 | #4 | `InterpLimits.steps` 父子/兄弟共享计数器隔离 | **已修（2026-12-26）**：`steps` 改 `Cell<u64>` per-Interp，inherit_from 不再 Rc::clone，set_max_steps 仅清自身；新增兄弟/父子隔离与嵌套 eval 累计测试。为 #9 多 agent 预算隔离前置。 |
 | #7 | `HostFs` 9 个查询默认实现 + `set_times` Unsupported 默认 | **已修（2026-12-26）**：查询默认由 `stat_full` 派生、`set_times` 默认 Unsupported；减少 `WtVfs`/`AgentNamespaceFs` 叶子样板并统一 stat 语义，先于 #6/#9。 |
-| #6 | `fork_child_with_vfs` 子解释器 VFS/zipfs 隔离 + safe 防逃逸骨架/白名单 | 依赖 #7；与 #9 的 agent namespace 注入配套 |
+| #6 | `fork_child_with_vfs` 子解释器 VFS/zipfs 隔离 + safe 防逃逸骨架/白名单 | **部分已修（2026-12-26）**：新增 `ChildFsOptions`/`fork_child_with_vfs`（构造期注入 host_fs、`inherit_zipfs=false` 清 zipfs、auto_path 收敛；测试父子 VFS/auto_path 隔离）；safe guard/白名单拆分仍待。依赖 #7；与 #9 的 agent namespace 注入配套 |
 | #5 | `exec` 收敛 `HostExec` 单一咽喉（cwd、`HostFdFs`→`host_fs`、`NativeHostExec`、`ScopedHostExec`、重定向 VFS 化） | 依赖 #3/#7；#9 M2 的 `ws run`/agent `run` 前置 |
 | #8 | `vwait` 非 `net`/wasm 空转防护 + `can_block_wait` 抽象 | **已修（2026-12-26）**：`HostClock::can_block_wait`（JsClock=false）、vwait 无 poll 路径时阻塞前报错、无计时器 idle 零进展报错；wasm 导出 `nextTimerMs`/`pumpEvents` 供事件驱动推进。与 #9 M3 的 VFS 事件流回调解耦并行 |
 | #9 | 内嵌分层 Git Worktree VFS（`rtcl-wtfs`）、`.git` gitfile、`.build` 指针、OS 投影、`ws::*`/agent 隔离 | 依赖 #3/#4/#5/#6/#7；#8 可选；按 M1（进程内 VFS）→M2（HostExec/.build）→M3（FUSE/COW/事件）落地 |

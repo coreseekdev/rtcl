@@ -208,7 +208,7 @@ impl Interp {
     }
 
     fn eval_precompiled_inner(&mut self, code: &Rc<rtcl_parser::ByteCode>) -> Result<Value> {
-        let pushed_root = self.cmd_frames.is_empty();
+        let pushed_root = self.cmd_frames_is_empty();
         if pushed_root {
             if !self.script_name.is_empty() {
                 let f = Rc::from(self.script_name.as_str());
@@ -230,7 +230,7 @@ impl Interp {
     }
 
     fn eval_with_cl_inner(&mut self, script: &str, cl_locs: Option<Rc<[u32]>>) -> Result<Value> {
-        let pushed_root = self.cmd_frames.is_empty();
+        let pushed_root = self.cmd_frames_is_empty();
         if pushed_root {
             if !self.script_name.is_empty() {
                 let f = Rc::from(self.script_name.as_str());

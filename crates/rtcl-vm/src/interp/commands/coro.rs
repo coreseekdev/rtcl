@@ -362,7 +362,7 @@ fn run_coro_entry(
     let floor = coro_floor_take(interp);
     interp.coro.coro_ctx = Some(CoroCtx {
         name: name.to_string(),
-        cmd_base: interp.cmd_frames.len(),
+        cmd_base: interp.cmd_frame_count(),
         resumer_ns: interp.current_namespace,
         pending: None,
     });
@@ -389,11 +389,7 @@ fn boundary_ctx(
 /// `cmd_base` 之上的 CmdFrame 弹出（协程终态——回放压回的帧随帧链
 /// 终止离栈；oo-22.3-6/X15）。返回被弹出的帧（coroprobe 原样归还记录）。
 fn drain_cmd_above(interp: &mut Interp, cmd_base: usize) -> Vec<crate::interp::tip280::CmdFrame> {
-    let above = interp.cmd_frames.len().saturating_sub(cmd_base);
-    interp
-        .cmd_frames
-        .drain(interp.cmd_frames.len() - above..)
-        .collect()
+    interp.cmd_frames_drain_above(cmd_base)
 }
 
 /// Common suspend/completion/error collector for the entry run:
@@ -431,11 +427,7 @@ fn park_suspend(
 ) -> Result<Value> {
     let pending = ctx.pending;
     let parked = interp.coro.coro_suspend_park.take();
-    let above = interp.cmd_frames.len().saturating_sub(ctx.cmd_base);
-    let mut frozen_cf = interp
-        .cmd_frames
-        .drain(interp.cmd_frames.len() - above..)
-        .collect::<Vec<_>>();
+    let mut frozen_cf = interp.cmd_frames_drain_above(ctx.cmd_base);
     if let Some(mut p) = parked {
         p.reverse();
         frozen_cf.extend(p);
@@ -788,10 +780,8 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
         )
     };
     crate::interp::extensions::coro_resume(interp, frames_base, ext_moved);
-    let cmd_base = interp.cmd_frames.len();
-    for cf in frozen_cf {
-        interp.cmd_frames.push(cf);
-    }
+    let cmd_base = interp.cmd_frame_count();
+    interp.cmd_frames_push_many(frozen_cf);
     // 回放语境 ns：栈顶帧的 ns（proc 帧——call_proc 推进器维护的语境）；
     // 无帧回放（frameless 单元挂起）→ 创建语境 ns（body_ns）。
     interp.set_current_namespace(interp.frames.last().and_then(|f| f.ns).unwrap_or(body_ns));
@@ -853,7 +843,7 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
             {
                 return finish_coro_run(interp, name, floor, Some(ctx), false, Ok(Value::empty()));
             }
-            let ctx = Some((interp.cmd_frames.len(), interp.ns_root));
+            let ctx = Some((interp.cmd_frame_count(), interp.ns_root));
             return finish_coro_run(interp, name, floor, ctx, false, Ok(Value::empty()));
         };
         let (code, mut state) = match entry {
@@ -1168,7 +1158,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 执行——resumer 的帧/ns 作用域/深度位/CmdFrame 基线整体离栈
     // （coroutine-9.9 的 info level 2 / info frame 3 = 协程链 + probe
     // 自身帧，resumer 栈面不入计数）。
-    let saved_cmd_frames = std::mem::take(&mut interp.cmd_frames);
+    let saved_cmd_frames = interp.cmd_frames_take();
     let saved_depth = interp.limits.call_depth;
     interp.limits.call_depth = saved_depth + depth;
     let frames_base = interp.frames.len();
@@ -1177,9 +1167,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         f.bind_var_table(i);
     }
     crate::interp::extensions::coro_resume(interp, frames_base, ext_moved);
-    for cf in frozen_cf {
-        interp.cmd_frames.push(cf);
-    }
+    interp.cmd_frames_push_many(frozen_cf);
     // 协程语境 = 运行中协程（info coroutine = 协程名——tclsh 的
     // COR_IS_SUSPENDED 探针语境同形）+ 栈顶帧的 ns（帧推进器维护）。
     interp.coro.coro_ctx = Some(CoroCtx {
@@ -1201,7 +1189,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp.coro.coro_ctx = None;
     interp.limits.call_depth = saved_depth;
     interp.set_current_namespace(saved_ns);
-    interp.cmd_frames = saved_cmd_frames;
+    interp.cmd_frames_restore(saved_cmd_frames);
     if let Some(rec) = interp.coro.coroutines.get_mut(&name) {
         rec.frames = restored;
         rec.ext_state = ext_back;

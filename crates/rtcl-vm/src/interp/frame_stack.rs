@@ -964,6 +964,30 @@ mod tests {
     }
 
     #[test]
+    fn cmd_frames_use_unified_stack_page() {
+        let mut interp = Interp::new();
+        assert_eq!(interp.cmd_frame_count(), 0);
+        interp.push_cmd_frame(crate::interp::tip280::CmdFrameKind::Eval, None, 1);
+        interp.push_cmd_frame(crate::interp::tip280::CmdFrameKind::Eval, None, 2);
+        assert_eq!(interp.cmd_frame_count(), 2);
+        let page = interp.cmd_frames_page.expect("cmd frame page allocated");
+        assert!(interp
+            .pages
+            .typed_by_id::<Vec<crate::interp::tip280::CmdFrame>>(page)
+            .is_some());
+        let saved = interp.cmd_frames_take();
+        assert_eq!(interp.cmd_frame_count(), 0);
+        interp.cmd_frames_restore(saved);
+        assert_eq!(interp.cmd_frame_count(), 2);
+        let drained = interp.cmd_frames_drain_above(1);
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].base_line, 2);
+        assert_eq!(interp.cmd_frame_count(), 1);
+        assert_eq!(interp.cmd_frame_pop().map(|f| f.base_line), Some(1));
+        assert!(interp.cmd_frames_is_empty());
+    }
+
+    #[test]
     fn namespace_eval_frames_use_unified_stack_page() {
         let mut interp = Interp::new();
         assert_eq!(interp.ns_frame_count(), 0);

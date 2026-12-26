@@ -113,22 +113,10 @@ impl Interp {
         /// command site onto the previous top frame (if any).
         #[inline]
         fn push_cmd_frame_with(s, kind: CmdFrameKind, file: Option<Rc<str>>, base_line: usize, saved_cmd_val: Option<Value>) -> () {
-            if let Some(top) = s
-                .cmd_frames
-                .last_mut()
-                .filter(|t| t.saved_cmd_val.is_none())
-            {
-                top.saved_line = s.cur_cmd_line_abs.max(1);
-                if !top
-                    .saved_cmd_src
-                    .as_ref()
-                    .is_some_and(|r| Rc::ptr_eq(r, &s.cur_source))
-                {
-                    top.saved_cmd_src = Some(Rc::clone(&s.cur_source));
-                }
-                top.saved_cmd_span = s.cur_cmd_text;
-            }
-            s.cmd_frames.push(CmdFrame {
+            let saved_line = s.cur_cmd_line_abs.max(1);
+            let cur_source = Rc::clone(&s.cur_source);
+            let cur_text = s.cur_cmd_text;
+            let frame = CmdFrame {
                 kind,
                 file,
                 base_line: base_line.max(1),
@@ -139,7 +127,22 @@ impl Interp {
                 call_frame_id: s.phys_call_frame.0,
                 proc_name: s.phys_call_frame.1.clone(),
                 lambda_term: s.phys_call_frame.2.clone(),
-            });
+            };
+            let page = s.ensure_cmd_frames_page();
+            if let Some(frames) = s.pages.typed_mut_by_id::<Vec<CmdFrame>>(page) {
+                if let Some(top) = frames.last_mut().filter(|t| t.saved_cmd_val.is_none()) {
+                    top.saved_line = saved_line;
+                    if !top
+                        .saved_cmd_src
+                        .as_ref()
+                        .is_some_and(|r| Rc::ptr_eq(r, &cur_source))
+                    {
+                        top.saved_cmd_src = Some(cur_source);
+                    }
+                    top.saved_cmd_span = cur_text;
+                }
+                frames.push(frame);
+            }
         }
     }
 
@@ -161,12 +164,11 @@ impl Interp {
         }
         #[inline]
         pub fn pop_cmd_frame(s) -> () {
+            let popped = s.cmd_frame_pop();
             if let Some(park) = s.coro.coro_suspend_park.as_mut() {
-                if let Some(f) = s.cmd_frames.pop() {
+                if let Some(f) = popped {
                     park.push(f);
                 }
-            } else {
-                s.cmd_frames.pop();
             }
         }
     }
@@ -191,10 +193,10 @@ impl Interp {
             if !s.in_file_script || s.file_body_depth != 0 {
                 return false;
             }
-            let Some(top) = s.cmd_frames.last() else {
-                return false;
+            let (kind, file) = match s.cmd_frame_top() {
+                Some(top) => (top.kind, top.file.clone()),
+                None => return false,
             };
-            let (kind, file) = (top.kind, top.file.clone());
             s.push_cmd_frame(kind, file, 1);
             s.file_body_depth += 1;
             true
@@ -210,7 +212,7 @@ impl Interp {
         pub fn rebind_top_cmd_frame(s, kind: CmdFrameKind, file: Option<Rc<str>>, base_line: usize, proc_name: Option<Rc<str>>, lambda_term: Option<Rc<str>>) -> () {
             s.phys_call_frame.1 = proc_name.clone();
             s.phys_call_frame.2 = lambda_term.clone();
-            if let Some(top) = s.cmd_frames.last_mut() {
+            if let Some(top) = s.cmd_frame_top_mut() {
                 top.kind = kind;
                 top.file = file;
                 top.base_line = base_line.max(1);
@@ -361,7 +363,7 @@ impl Interp {
 
     #[inline(never)]
     fn enter_arg_locs_slow(&mut self, args: &[Value]) -> EnteredArgLocs {
-        let source_ctx = self.cmd_frames.last().and_then(|top| {
+        let source_ctx = self.cmd_frame_top().and_then(|top| {
             (top.kind == CmdFrameKind::Source && top.saved_cmd_val.is_none())
                 .then(|| top.file.clone().map(|f| (f, top.base_line)))
                 .flatten()
@@ -450,8 +452,7 @@ impl Interp {
     ref_methods! {
         pub fn resolve_script_provenance(s, word_idx: usize, val: &Value, total_args: usize) -> (CmdFrameKind, Option<Rc<str>>, usize) {
             if let Some(top) = s
-                .cmd_frames
-                .last()
+                .cmd_frame_top()
                 .filter(|t| t.kind == CmdFrameKind::Source && t.saved_cmd_val.is_none())
             {
                 if let Some((wl, _)) = s.literal_word_line_and_span(word_idx, val.as_str(), total_args) {

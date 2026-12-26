@@ -295,14 +295,14 @@ impl<'a> DebugView<'a> {
 
     /// `info frame` 层数（裸形计数；无命令帧时按 1 = 顶层伪帧）。
     pub fn frame_count(&self) -> usize {
-        self.interp.cmd_frames.len().max(1)
+        self.interp.cmd_frame_count().max(1)
     }
 
     /// 第 `pos`（1-based）条命令帧的只读寄存器；无活动命令帧时返回 None
     /// （命令视图报 `type precompiled`）。
     pub fn frame(&self, pos: usize) -> Option<DebugFrameRegister> {
         let top_level = self.frame_count();
-        let cf_ref = self.interp.cmd_frames.get(pos - 1)?;
+        let cf_ref = self.interp.cmd_frame_get(pos - 1)?;
         let (rel_line, cmd_text) = if pos == top_level {
             if let Some(val) = cf_ref.saved_cmd_val.as_ref() {
                 (1usize, Some(val.as_str().to_string()))

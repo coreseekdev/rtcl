@@ -1247,8 +1247,9 @@ pub struct Interp {
     /// TIP #280 physical active CallFrame (`iPtr->framePtr` in Tcl 9.1 — NOT
     /// popped by `uplevel`): `(frame_id, proc_name, lambda_term)`.
     pub phys_call_frame: (u64, Option<Rc<str>>, Option<Rc<str>>),
-    /// TIP #280 command-frame stack (`iPtr->cmdFramePtr` in Tcl 9.1).
-    pub cmd_frames: Vec<tip280::CmdFrame>,
+    /// TIP #280 command-frame stack 页句柄（统一 `PageTable` 的
+    /// `PageKind::Stack` typed 页，载荷 `Vec<tip280::CmdFrame>`）。
+    pub cmd_frames_page: Option<page_table::PageId>,
     /// Number of synthetic file-context body frames currently open.  Only
     /// the outermost inline/dispatched body of a top-level file command is
     /// a distinct `info frame` level; nested constructs share that unit.
@@ -1565,7 +1566,7 @@ impl Interp {
             frame_level0_empty: false,
             next_frame_id: 1,
             phys_call_frame: (0, None, None),
-            cmd_frames: Vec::new(),
+            cmd_frames_page: None,
             file_body_depth: 0,
             num_levels: 0,
             line_la: HashMap::default(),
@@ -2785,6 +2786,117 @@ impl Interp {
             }
         }
         self.ns_frames().iter().any(|f| f.namespace == qualified)
+    }
+
+    /// TIP #280 CmdFrame 栈视图（统一页表 Stack 页）。
+    #[inline]
+    pub fn cmd_frames(&self) -> &[tip280::CmdFrame] {
+        let Some(page) = self.cmd_frames_page else {
+            return &[];
+        };
+        self.pages
+            .typed_by_id::<Vec<tip280::CmdFrame>>(page)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    #[inline]
+    pub fn cmd_frame_count(&self) -> usize {
+        self.cmd_frames().len()
+    }
+
+    #[inline]
+    pub fn cmd_frame_top(&self) -> Option<&tip280::CmdFrame> {
+        self.cmd_frames().last()
+    }
+
+    #[inline]
+    pub fn cmd_frame_get(&self, idx: usize) -> Option<&tip280::CmdFrame> {
+        self.cmd_frames().get(idx)
+    }
+
+    #[inline]
+    pub fn cmd_frames_is_empty(&self) -> bool {
+        self.cmd_frames().is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn ensure_cmd_frames_page(&mut self) -> page_table::PageId {
+        if let Some(page) = self.cmd_frames_page {
+            return page;
+        }
+        let page = self
+            .pages
+            .alloc_typed_page_id(page_table::PageKind::Stack, Vec::<tip280::CmdFrame>::new());
+        self.cmd_frames_page = Some(page);
+        page
+    }
+
+    pub fn cmd_frames_push(&mut self, frame: tip280::CmdFrame) {
+        let page = self.ensure_cmd_frames_page();
+        if let Some(frames) = self.pages.typed_mut_by_id::<Vec<tip280::CmdFrame>>(page) {
+            frames.push(frame);
+        }
+    }
+
+    pub fn cmd_frames_push_many(&mut self, frames_in: Vec<tip280::CmdFrame>) {
+        if frames_in.is_empty() {
+            return;
+        }
+        let page = self.ensure_cmd_frames_page();
+        if let Some(frames) = self.pages.typed_mut_by_id::<Vec<tip280::CmdFrame>>(page) {
+            frames.extend(frames_in);
+        }
+    }
+
+    pub fn cmd_frame_pop(&mut self) -> Option<tip280::CmdFrame> {
+        let page = self.cmd_frames_page?;
+        self.pages
+            .typed_mut_by_id::<Vec<tip280::CmdFrame>>(page)?
+            .pop()
+    }
+
+    pub fn cmd_frame_top_mut(&mut self) -> Option<&mut tip280::CmdFrame> {
+        let page = self.cmd_frames_page?;
+        self.pages
+            .typed_mut_by_id::<Vec<tip280::CmdFrame>>(page)?
+            .last_mut()
+    }
+
+    pub fn cmd_frames_take(&mut self) -> Vec<tip280::CmdFrame> {
+        let Some(page) = self.cmd_frames_page else {
+            return Vec::new();
+        };
+        self.pages
+            .typed_mut_by_id::<Vec<tip280::CmdFrame>>(page)
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    pub fn cmd_frames_restore(&mut self, frames: Vec<tip280::CmdFrame>) {
+        if frames.is_empty() {
+            if let Some(page) = self.cmd_frames_page {
+                if let Some(slot) = self.pages.typed_mut_by_id::<Vec<tip280::CmdFrame>>(page) {
+                    *slot = frames;
+                }
+            }
+            return;
+        }
+        let page = self.ensure_cmd_frames_page();
+        if let Some(slot) = self.pages.typed_mut_by_id::<Vec<tip280::CmdFrame>>(page) {
+            *slot = frames;
+        }
+    }
+
+    pub fn cmd_frames_drain_above(&mut self, base: usize) -> Vec<tip280::CmdFrame> {
+        let Some(page) = self.cmd_frames_page else {
+            return Vec::new();
+        };
+        let Some(frames) = self.pages.typed_mut_by_id::<Vec<tip280::CmdFrame>>(page) else {
+            return Vec::new();
+        };
+        let keep = base.min(frames.len());
+        frames.drain(keep..).collect()
     }
 
     /// 当前活动的 namespace eval / define-body 帧栈视图（统一页表 Stack 页）。

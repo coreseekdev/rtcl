@@ -106,7 +106,7 @@ pub fn body_provenance(
     body_val: &Value,
     total_args: usize,
 ) -> (Option<Rc<str>>, usize, bool) {
-    if let Some(top) = interp.cmd_frames.last() {
+    if let Some(top) = interp.cmd_frame_top() {
         if top.kind == CmdFrameKind::Source && top.saved_cmd_val.is_none() {
             if let Some((wl, _)) =
                 interp.literal_word_line_and_span(word_idx, body_val.as_str(), total_args)

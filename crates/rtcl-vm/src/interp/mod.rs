@@ -2107,7 +2107,6 @@ impl Interp {
             self.host.clock = Rc::clone(&parent.host.clock);
             self.host.host_fs = Rc::clone(&parent.host.host_fs);
         }
-        self.limits.steps = Rc::clone(&parent.limits.steps);
         self.limits.max_steps = parent.limits.max_steps;
         self.limits.max_call_depth = parent.limits.max_call_depth;
         // Native-stack gauge budget is a property of the hosting thread:
@@ -2124,7 +2123,7 @@ impl Interp {
     pub fn set_max_steps(&mut self, max: Option<u64>) {
         self.limits.steps.set(0);
         self.limits.max_steps = max;
-        // The children share the counter; they get the new bound too.
+        // Children keep independent step counters; propagate only the bound.
         for child in self.sub.child_interps.values_mut().flatten() {
             child.limits.max_steps = max;
         }
@@ -3879,6 +3878,58 @@ mod tests {
             "proc f {n} { if {$n <= 0} { return 0 }; expr {[f [expr {$n - 1}]] + 1} }\nf 500",
         );
         assert!(r.is_err(), "runaway recursion must trip budget");
+    }
+
+    #[test]
+    fn step_budget_is_isolated_between_parent_and_siblings() {
+        let mut parent = Interp::new();
+        parent.set_max_steps(Some(100));
+        parent.charge_step().unwrap();
+        let mut a = Interp::new();
+        let mut b = Interp::new();
+        a.inherit_from(&parent);
+        b.inherit_from(&parent);
+        assert_eq!(a.limits.steps.get(), 0, "child starts with its own counter");
+        assert_eq!(b.limits.steps.get(), 0);
+        assert_eq!(parent.limits.steps.get(), 1);
+
+        a.set_max_steps(Some(2));
+        assert_eq!(
+            parent.limits.steps.get(),
+            1,
+            "arming a child must not clear the parent counter"
+        );
+        b.set_max_steps(Some(2));
+        assert_eq!(b.limits.steps.get(), 0);
+        a.charge_step().unwrap();
+        a.charge_step().unwrap();
+        assert!(a.charge_step().is_err());
+        assert_eq!(b.limits.steps.get(), 0, "sibling budget is independent");
+        assert_eq!(parent.limits.steps.get(), 1);
+
+        b.charge_step().unwrap();
+        assert_eq!(b.limits.steps.get(), 1);
+        b.set_max_steps(Some(5));
+        assert_eq!(
+            a.limits.steps.get(),
+            3,
+            "rearming one does not clear others"
+        );
+        assert_eq!(parent.limits.steps.get(), 1);
+        a.set_max_steps(Some(5));
+        assert_eq!(b.limits.steps.get(), 0);
+    }
+
+    #[test]
+    fn step_budget_counts_nested_eval_in_same_interpreter() {
+        let mut interp = Interp::new();
+        interp.set_max_steps(Some(40));
+        let r = interp.eval("set n 0; while {$n < 100} {incr n; eval {incr n}}");
+        let msg = format!(
+            "{}",
+            r.expect_err("nested eval must share its own interp budget")
+        );
+        assert!(msg.contains("step budget"), "{msg}");
     }
 
     #[test]

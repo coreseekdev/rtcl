@@ -338,9 +338,10 @@ pub struct LimitState {
     pub gauge_budget: usize,
     /// 测量桩（临时，架构分析批）：RTCL_NO_LIMITS 置位时三处层数门全部失效。
     pub no_limit_dbg: bool,
-    /// Eval step budget (A1): commands dispatched since last arm; shared via
-    /// `Rc` across parent/child interpreters.
-    pub steps: Rc<Cell<u64>>,
+    /// Eval step budget (A1): commands dispatched since last arm; each
+    /// interpreter owns its counter (nested eval/commands in one interpreter
+    /// share this cell, independent/sibling interpreters do not).
+    pub steps: Cell<u64>,
     /// `None` = unlimited (default); `Some(n)` = trip past n steps with
     /// `ErrorCode::Timeout`.
     pub max_steps: Option<u64>,
@@ -363,7 +364,7 @@ impl LimitState {
                 1024 * 1024
             },
             no_limit_dbg: std::env::var_os("RTCL_NO_LIMITS").is_some(),
-            steps: Rc::new(Cell::new(0)),
+            steps: Cell::new(0),
             max_steps: None,
         }
     }

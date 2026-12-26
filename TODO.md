@@ -60,6 +60,7 @@
 | 变量与命令可见性 | test-support `info commands`、upvar/autoMkindex read-trace 残段（验收态已无失败） |
 | 编译/表示层 | Unicode 类别表、foreach lexical 路由、ISA Op 表、perf-lint 存量 |
 | 事件泵/引擎布局 | 通道同步空壳→HostExec、JIT 重启、wasm 共享内存 |
+| 多 agent 隔离 | issue #4 `InterpLimits.steps` 已隔离（per-Interp Cell）；#9 的 `rtcl-wtfs` 排队 |
 | Tk/nsh | 渲染/a11y/IME/平台矩阵 |
 
 ## 已完成（一行索引；证据见对应账本）

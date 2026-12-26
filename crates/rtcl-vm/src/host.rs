@@ -185,8 +185,86 @@ pub enum FdMode {
 /// trait**，不是它的扩展：fd 表要的是统一字节流视图，通道栈另有协议面
 /// （编码/行缓冲/EOL 翻译），两层契约不同构、不互相实现。浏览器 wasm
 /// 未来由同一个 JS fs 同时提供两种视图（OPFS worker）。
-pub trait HostFdFs: Send {
+pub trait HostFdFs {
     fn open(&self, path: &str, mode: FdMode) -> Result<Box<dyn HostFd>, String>;
+}
+
+/// `HostFs` → `HostFdFs` adapter: exec redirects share the interpreter's
+/// VFS routing instead of opening the host disk directly.
+pub struct HostFsFdFs {
+    fs: std::rc::Rc<dyn HostFs>,
+}
+
+impl HostFsFdFs {
+    pub fn new(fs: std::rc::Rc<dyn HostFs>) -> Self {
+        Self { fs }
+    }
+}
+
+/// `VfsFile` → `HostFd` adapter used by [`HostFsFdFs`].
+pub struct VfsFileFd {
+    file: Box<dyn VfsFile>,
+}
+
+impl HostFd for VfsFileFd {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, ExecIoError> {
+        self.file
+            .read(buf)
+            .map_err(|e| ExecIoError::Other(e.to_string()))
+    }
+    fn write(&mut self, buf: &[u8]) -> Result<usize, ExecIoError> {
+        self.file
+            .write(buf)
+            .map_err(|e| ExecIoError::Other(e.to_string()))
+    }
+    fn close(&mut self) -> Result<(), String> {
+        self.file.close().map_err(|e| e.to_string())
+    }
+    fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {
+        // Regular VFS files are always ready; virtual leaves may implement
+        // their own polling through a HostFd cap.
+        Ok(())
+    }
+}
+
+impl HostFdFs for HostFsFdFs {
+    fn open(&self, path: &str, mode: FdMode) -> Result<Box<dyn HostFd>, String> {
+        let (mode_str, spec) = match mode {
+            FdMode::Read => (
+                "r",
+                VfsOpenSpec {
+                    read: true,
+                    ..Default::default()
+                },
+            ),
+            FdMode::Write => (
+                "w",
+                VfsOpenSpec {
+                    write: true,
+                    create: true,
+                    truncate: true,
+                    ..Default::default()
+                },
+            ),
+            FdMode::Append => (
+                "a",
+                VfsOpenSpec {
+                    write: true,
+                    append: true,
+                    create: true,
+                    ..Default::default()
+                },
+            ),
+        };
+        let file = self
+            .fs
+            .open(path, mode_str, &spec, 0o666)
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(VfsFileFd { file }))
+    }
 }
 
 /// 一个待执行命令：`argv[0]` 含程序名；PATH 解析由宿主负责。
@@ -4226,6 +4304,28 @@ mod net_tests {
             .expect("child mock socket");
         assert_eq!(r.as_str(), "hello");
         assert_eq!(connects.lock().unwrap().len(), 2);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn host_fs_fd_fs_routes_redirects_through_leaf() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("rtcl-fd-fs-{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let fs = std::rc::Rc::new(NativeFs::with_root(&root));
+        let fdfs = HostFsFdFs::new(fs);
+        let mut out = fdfs.open("/redirected.txt", FdMode::Write).unwrap();
+        assert_eq!(out.write(b"vfs").unwrap(), 3);
+        out.close().unwrap();
+        assert_eq!(std::fs::read(root.join("redirected.txt")).unwrap(), b"vfs");
+        let mut inp = fdfs.open("/redirected.txt", FdMode::Read).unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(inp.read(&mut buf).unwrap(), 3);
+        assert_eq!(&buf[..3], b"vfs");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

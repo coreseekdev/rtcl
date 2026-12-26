@@ -1095,7 +1095,12 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let host = interp
         .host_exec()
         .ok_or_else(|| exec_err_str("exec: host exec unavailable"))?;
-    let fs = interp.fd_fs();
+    let fallback_fs = crate::host::HostFsFdFs::new(std::rc::Rc::clone(&interp.host.host_fs));
+    let fd_fs: &dyn crate::host::HostFdFs = match interp.fd_fs() {
+        Some(fs) => fs,
+        None => &fallback_fs,
+    };
+    let fs = Some(fd_fs);
     let n = stages.len();
     let mut stage_in: Option<Box<dyn HostFd>> = None;
     let mut handles: Vec<Box<dyn HostProcess>> = Vec::with_capacity(n);

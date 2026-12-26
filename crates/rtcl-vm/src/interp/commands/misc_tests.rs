@@ -637,6 +637,73 @@ fn test_info_commands_ns_pattern() {
     assert_eq!(r, "::test_ns_basic::p");
 }
 
+#[test]
+fn test_info_commands_exact_name_fast_path() {
+    let mut interp = Interp::new();
+    assert_eq!(interp.eval("info commands set").unwrap().as_str(), "set");
+    assert_eq!(
+        interp.eval("info commands ::set").unwrap().as_str(),
+        "::set"
+    );
+    assert_eq!(
+        interp
+            .eval("info commands no_such_cmd_xyz")
+            .unwrap()
+            .as_str(),
+        ""
+    );
+    let r = interp
+        .eval("namespace eval test_ns_basic {proc p {} {}}; info commands test_ns_basic::p")
+        .unwrap();
+    assert_eq!(r.as_str(), "::test_ns_basic::p");
+    let r = interp
+        .eval("namespace eval test_ns_exact2 {namespace path ::test_ns_basic; info commands p}")
+        .unwrap();
+    assert_eq!(r.as_str(), "p");
+    let r = interp
+        .eval("namespace eval test_ns_exact3 {namespace path ::test_ns_basic; info procs p}")
+        .unwrap();
+    assert_eq!(r.as_str(), "p");
+}
+
+#[test]
+fn test_subst_backslash_only_fast_path() {
+    let mut interp = Interp::new();
+    assert_eq!(
+        interp
+            .eval(r#"subst -novariables -nocommands {\U41\n}"#)
+            .unwrap()
+            .as_str(),
+        "A\n"
+    );
+    assert_eq!(
+        interp.eval(r#"subst -backslashes {\n}"#).unwrap().as_str(),
+        "\n"
+    );
+    assert_eq!(
+        interp
+            .eval(r#"subst -nocommands -novariables -nobackslashes {\n}"#)
+            .unwrap()
+            .as_str(),
+        r"\n"
+    );
+    assert_eq!(
+        interp
+            .eval(r#"subst -novariables -nocommands {$x [set y]}"#)
+            .unwrap()
+            .as_str(),
+        r"$x [set y]"
+    );
+    interp.eval("set x 1").unwrap();
+    assert_eq!(
+        interp
+            .eval(r#"subst -nocommands {$x [set y]}"#)
+            .unwrap()
+            .as_str(),
+        r"1 [set y]"
+    );
+}
+
 // ── expr nan literal (tclsh 8.6.17) ──────────────────────────
 
 #[test]

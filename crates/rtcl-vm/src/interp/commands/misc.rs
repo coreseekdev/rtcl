@@ -644,9 +644,10 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             &input, form,
         )));
     }
-    Ok(Value::from_str(&rtcl_unicode::normalize::normalize(
-        text, form,
-    )))
+    match rtcl_unicode::normalize::normalize_cow(text, form) {
+        std::borrow::Cow::Borrowed(_) => Ok(args[i].clone()),
+        std::borrow::Cow::Owned(out) => Ok(Value::from_str(&out)),
+    }
 }
 
 /// `zipfs`——9.1 的 ZipFS 归档/挂载 ensemble (tclZipfs.c 对位).
@@ -1623,6 +1624,14 @@ fn list_commands_in(
         },
     };
 
+    let aug_has_tail = match simple.as_deref() {
+        Some(t) if builtins && !t.is_empty() && !t.contains(['*', '?', '[', '\\']) => {
+            crate::interp::extensions::command_name_augment(interp, &eff)
+                .iter()
+                .any(|x| x == t)
+        }
+        _ => false,
+    };
     // 表序枚举（ARCH-TODO §5 step-2 / B1-a，2026-12-06）：统一命令表
     // 的每命名空间序表直接给出尾名的 Tcl 迭代序（桶 0..N 链头→尾）
     // ——旧 command_order 账本 + dedup-to-last + tcl_order 重放退役。
@@ -1664,6 +1673,60 @@ fn list_commands_in(
             }
         }
     };
+    // 精确名（无 glob 元字符）快速面：直接查命令表，避免为 `info commands
+    // memory` 这类固定名单枚举整张命令表；顺序遵循 eff → ns path →
+    // synthetic → global 合并。
+    if let Some(tail) = simple.as_deref() {
+        if !tail.is_empty() && !tail.contains(['*', '?', '[', '\\']) {
+            let render_hit = |full: &str| -> Value {
+                if specific {
+                    if full.starts_with("::") {
+                        Value::from_str(full)
+                    } else {
+                        Value::from_str(&format!("::{}", full))
+                    }
+                } else {
+                    Value::from_str(tail)
+                }
+            };
+            let hit_ns = |ns: &str| -> Option<Value> {
+                let full = if ns == "::" {
+                    format!("::{}", tail)
+                } else {
+                    format!("{}::{}", ns, tail)
+                };
+                listed_kind(&full).then(|| render_hit(&full))
+            };
+            if let Some(v) = hit_ns(&eff) {
+                return Ok(Value::from_list(&[v]));
+            }
+            if !specific {
+                if let Some(paths) = interp.ns.ns_command_path.get(&eff) {
+                    for ns in paths {
+                        if ns != &eff {
+                            if let Some(v) = hit_ns(ns) {
+                                return Ok(Value::from_list(&[v]));
+                            }
+                        }
+                    }
+                }
+            }
+            if builtins && aug_has_tail {
+                let full = if eff == "::" {
+                    format!("::{}", tail)
+                } else {
+                    format!("{}::{}", eff, tail)
+                };
+                return Ok(Value::from_list(&[render_hit(&full)]));
+            }
+            if !specific && merge_globals && eff != "::" {
+                if let Some(v) = hit_ns("::") {
+                    return Ok(Value::from_list(&[v]));
+                }
+            }
+            return Ok(Value::from_list(&[]));
+        }
+    }
     push_table(&eff, &mut eff_keys);
     // `namespace path` entries are visible to `info commands`/`info procs`
     // after the current namespace's own table (tclsh's path walk in
@@ -2887,6 +2950,29 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let template_idx = args.len() - 1;
     let template_val = &args[template_idx];
     let template = template_val.as_str();
+    // Literal / backslash-only `subst` 不编译临时字节码单元：这是
+    // `subst -novariables -nocommands` 的高频形态（字符串构建、测试
+    // 数据解码），逐字符走与编译期同一 `decode_backslash_chars` 单源。
+    if nobackslashes && novariables && nocommands {
+        return Ok(Value::from_str(template));
+    }
+    if novariables && nocommands {
+        let chars: Vec<char> = template.chars().collect();
+        let mut out = String::with_capacity(template.len());
+        let mut i = 0usize;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '\\' && i + 1 < chars.len() {
+                let (esc, used) = rtcl_parser::decode_backslash_chars(&chars[i + 1..]);
+                out.push(esc);
+                i += 1 + used;
+            } else {
+                out.push(c);
+                i += 1;
+            }
+        }
+        return Ok(Value::from_str(&out));
+    }
     let template_cl = template_val.cl_locs();
     let word_line = interp
         .literal_word_line_and_span(template_idx, template, args.len())

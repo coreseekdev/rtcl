@@ -3,6 +3,7 @@
 //! 9.1 钉形验证）；Hangul 按标准算法式分解/组合。
 
 use crate::normalize_tables::{ccc, compose as compose_pair, decompose_nfd, decompose_nfkd};
+use std::borrow::Cow;
 
 /// Hangul 常数（UAX #15）。
 const S_BASE: u32 = 0xAC00;
@@ -135,10 +136,11 @@ fn compose(s: Vec<char>) -> String {
     out.into_iter().collect()
 }
 
-/// 归一化入口：`unicode tonf<N>` 四形态。
-pub fn normalize(s: &str, form: NormalizeForm) -> String {
+/// 归一化入口：`unicode tonf<N>` 四形态。已是目标形（或 ASCII）时借用原串，
+/// 避免调用方再复制一份；`normalize` 保留 owned 兼容面。
+pub fn normalize_cow<'a>(s: &'a str, form: NormalizeForm) -> Cow<'a, str> {
     if s.is_ascii() {
-        return s.to_string();
+        return Cow::Borrowed(s);
     }
     // Single code point with no decomposition for the requested form is
     // already canonical/compatibility-normalized (Hangul excluded).
@@ -155,17 +157,22 @@ pub fn normalize(s: &str, form: NormalizeForm) -> String {
                     }
                 };
                 if !decomposed {
-                    return s.to_string();
+                    return Cow::Borrowed(s);
                 }
             }
         }
     }
     let compat = matches!(form, NormalizeForm::Nfkc | NormalizeForm::Nfkd);
     let decomposed = decompose(s, compat);
-    match form {
+    let out = match form {
         NormalizeForm::Nfc | NormalizeForm::Nfkc => compose(decomposed),
         NormalizeForm::Nfd | NormalizeForm::Nfkd => decomposed.into_iter().collect(),
-    }
+    };
+    Cow::Owned(out)
+}
+
+pub fn normalize(s: &str, form: NormalizeForm) -> String {
+    normalize_cow(s, form).into_owned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +195,24 @@ fn decompose(s: &str, compat: bool) -> Vec<char> {
 #[cfg(test)]
 mod tests {
     use super::{normalize, NormalizeForm as F};
+
+    #[test]
+    fn identity_is_borrowed() {
+        for (src, form) in [
+            ("hello", F::Nfc),
+            ("\u{4e00}", F::Nfc),
+            ("\u{4e00}", F::Nfkd),
+        ] {
+            assert!(matches!(
+                super::normalize_cow(src, form),
+                std::borrow::Cow::Borrowed(_)
+            ));
+        }
+        assert!(matches!(
+            super::normalize_cow("\u{e9}", F::Nfc),
+            std::borrow::Cow::Owned(_)
+        ));
+    }
 
     #[test]
     fn oracle_pins() {

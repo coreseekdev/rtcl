@@ -103,10 +103,12 @@
   `sp` 为操作数栈顶下一空位；`pc` 使用统一代码页地址 `CodeAddr`；
   `return_pc` 记录调用者返回地址（根帧为 `CodeAddr::INVALID`，压帧取自
   调用者当前 `pc`，尾调用保留原返回地址，`return_pc`/`set_return_pc` 可读写）。
-- `Interp.frame_stack_page: Option<PageId>`：帧栈懒分配在统一页表的
-  `PageKind::Stack` typed 页中（`Interp::ensure_frame_stack_page` /
+- `Interp.frame_stack_page: Option<PageId>`：帧栈在解释器构造时绑定到
+  统一页表的 `PageKind::Stack` typed 页中（`Interp::ensure_frame_stack_page` /
   `with_frame_stack` / `with_frame_stack_mut` / `release_frame_stack_page`，
-  回收走 retire→release→recycle），为后续 `call_proc`/协程/OO active 接入
+  回收走 retire→release→recycle）；活动 `CallFrame` 列表已由该页的
+  `FrameStack.call_frames` 拥有，`Interp.frames` 是页内 `FrameList` 视图
+  （协程 drain/replace 仍在同一页完成），为后续 VmState/协程/OO active 接入
   提供页句柄。
 - `FrameDesc` 也可标记 `FRAME_FLAG_GROWABLE`（`FrameDesc::growable(params, locals, flags)`）：
   可增长操作数帧只预保留局部槽、`max_stack` 视为按需增长，`push_operand`

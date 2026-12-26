@@ -1596,13 +1596,13 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value], ns_ctx: Option<String>) ->
         interp.replace_current_namespace(ns_sym)
     });
     let saved_frames = if ns_ctx.is_some() {
-        Some(std::mem::take(&mut interp.frames))
+        Some(interp.frames.take_vec())
     } else {
         None
     };
     let r = invoke_hidden_inner(interp, args);
     if let Some(frames) = saved_frames {
-        interp.frames = frames;
+        interp.frames.replace_vec(frames);
     }
     if let Some(saved) = saved_ns {
         interp.set_current_namespace(saved);

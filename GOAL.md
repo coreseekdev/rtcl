@@ -317,6 +317,7 @@ Frame body:
 | `7b733a69` | M2 命名空间帧栈页化：`NsState.ns_frames_page: Option<PageId>` 承载于统一 `PageTable` 的 `PageKind::Stack` typed 页（载荷 `Vec<NsEvalFrame>`），删除 `NsState` 内联帧 Vec；新增 `Interp::{ns_frames,ns_frame_count,ns_last_frame,ns_push_frame,ns_pop_frame,ns_take_frames,ns_restore_frames,ns_split_off_frames,ns_extend_frames,ns_frame_namespace,ns_replace_frame_namespace}` 页 API 并迁移 namespace/proc/coro/package/event/test_support/debug/TIP280/OO define 全链路；新增 Stack 页帧栈单测；rtcl-vm 1009/0（frame_stack 18）、rtcl-oo 36/0、judge 97/0、probes 630/0、namespace-old 126/0、coroutine 79/3/0、namespace 310/1（已知 55.2 豁免） |
 | `38602ad9` | M2 TIP280 CmdFrame 栈页化：`Interp.cmd_frames_page: Option<PageId>` 迁入统一 `PageTable` 的 `PageKind::Stack` typed 页（载荷 `Vec<tip280::CmdFrame>`），删除 `Interp.cmd_frames` 内联 Vec；新增 `Interp::{cmd_frames,cmd_frame_count,cmd_frame_top,cmd_frame_get,cmd_frames_is_empty,cmd_frames_push,cmd_frames_push_many,cmd_frame_pop,cmd_frame_top_mut,cmd_frames_take,cmd_frames_restore,cmd_frames_drain_above}` 页 API；迁移 tip280 push/pop/rebind、debug `info frame`、eval root 判定、uplevel body provenance、协程 CmdFrame 冻结/回放；新增 Stack 页 CmdFrame 单测；rtcl-vm 1010/0（frame_stack 19）、rtcl-oo 36/0、judge 97/0、probes 630/0、basic 70/77/0、info 283/5/0、coroutine 79/3/0、namespace-old 126/0、namespace 310/1（已知 55.2 豁免） |
 | `858bf54f` | M2/M3 OO active 栈页化：`OoPages.active_page` 从 Data 页改统一 `PageKind::Stack` typed 页载荷 `ActiveMethodStack`（Deref/DerefMut 到 `Vec<ActiveMethod>` 保持既有序栈操作）；`active_stack`/`active_stack_mut`、coro_take/restore、uninstall 同步；新增 `active_method_stack_lives_in_stack_page` 单测；rtcl-vm 1010/0、rtcl-oo 37/0、judge 97/0、probes 630/0 |
+| 2026-12-26 | M2 活动 `CallFrame` 页化：`FrameStack` 新增 page-owned `call_frames: Vec<Box<CallFrame>>`，`Interp.frames` 改为 `FrameList` 页内视图；初始帧栈页 eager bind，release 时解绑；coro/event/package/test_support 的 take/assignment 改为同页 take/replace；新增页面绑定回归；rtcl-vm 1020/0、rtcl-oo 37/0 |
 
 ### 6.3 当前测试/审计基线
 
@@ -377,7 +378,7 @@ Frame body:
 
 任务：
 - [ ] 在 rtcl-vm 增加帧描述/栈页模型：`FrameDesc`（locals 数、最大操作数栈深、参数映射、异常处理/调试表位置）、帧头寄存器（`fp/sp/pc/caller/ns/return/result/error/flags`）、参数/返回窗口；
-- [ ] `CallFrame` 的现有字段分类迁入帧头/帧体/元数据，逐步去除 `Vec<Box<CallFrame>>`/`frame_pool` 对帧布局的隐式定义；
+- [~] `CallFrame` 的现有字段分类迁入帧头/帧体/元数据，逐步去除 `Vec<Box<CallFrame>>`/`frame_pool` 对帧布局的隐式定义；2026-12-26：活动 `CallFrame` 列表已由 `FrameStack` 页拥有（`Interp.frames` 为页内视图，协程 drain/replace 走同一页），VMS/协程寄存器合并仍进行中；
 - [ ] `VmState` 的操作数栈、循环/foreach/bodies/catch 临时区与帧体统一：调用/返回/尾调用/错误展开只改 `fp/sp/pc/CodeAddr`；
 - [ ] 协程挂起/恢复改为帧栈页快照 + 帧链/寄存器保存，替代或收敛 `coro_chain`/coro floor/`RustLoopResume` 旁路；
 - [ ] `OoState.active: Vec<ActiveMethod>` 迁入帧扩展区/寄存器/栈页元数据，移除与 `Interp.frames` 的平行同步；

@@ -107,13 +107,15 @@ pub struct FrameError {
     pub message: String,
 }
 
-#[derive(Debug, Clone)]
 pub struct FrameStack {
     words: Vec<Value>,
     frames: Vec<FrameHeader>,
     descs: Vec<FrameDesc>,
     regs: Vec<FrameRegisters>,
     max_words: usize,
+    /// Active Tcl call frames. This is the page-owned storage behind
+    /// `Interp.frames`; the interpreter's `FrameList` is a view into it.
+    call_frames: Vec<Box<super::CallFrame>>,
 }
 
 impl Default for FrameStack {
@@ -138,6 +140,7 @@ impl FrameStack {
             descs: Vec::new(),
             regs: Vec::new(),
             max_words,
+            call_frames: Vec::new(),
         }
     }
 
@@ -149,6 +152,16 @@ impl FrameStack {
     #[inline]
     pub fn depth(&self) -> usize {
         self.frames.len()
+    }
+
+    #[inline]
+    pub fn call_frames(&self) -> &Vec<Box<super::CallFrame>> {
+        &self.call_frames
+    }
+
+    #[inline]
+    pub fn call_frames_mut(&mut self) -> &mut Vec<Box<super::CallFrame>> {
+        &mut self.call_frames
     }
 
     #[inline]
@@ -566,7 +579,14 @@ impl FrameStack {
 
     #[inline]
     pub fn snapshot(&self) -> FrameStack {
-        self.clone()
+        FrameStack {
+            words: self.words.clone(),
+            frames: self.frames.clone(),
+            descs: self.descs.clone(),
+            regs: self.regs.clone(),
+            max_words: self.max_words,
+            call_frames: Vec::new(),
+        }
     }
 
     pub fn restore(&mut self, snapshot: &FrameStack) -> Result<(), FrameStackError> {
@@ -600,6 +620,12 @@ impl Interp {
             .pages
             .alloc_typed_page_id(PageKind::Stack, FrameStack::new());
         self.frame_stack_page = Some(page);
+        let ptr = self
+            .pages
+            .typed_mut_by_id::<FrameStack>(page)
+            .map(|fs| fs.call_frames_mut() as *mut Vec<Box<super::CallFrame>>)
+            .expect("new frame stack page payload");
+        self.frames = super::FrameList::new(ptr);
         page
     }
 
@@ -622,6 +648,7 @@ impl Interp {
         let retired = self.pages.retire_page(page_no);
         self.pages.release_retired(page_no);
         self.pages.recycle_released(page_no);
+        self.frames = super::FrameList::default();
         retired
     }
 }
@@ -1025,10 +1052,16 @@ mod tests {
     }
 
     #[test]
-    fn interp_frame_stack_uses_lazy_typed_stack_page() {
+    fn interp_frame_stack_page_binds_active_frames() {
         let mut interp = Interp::new();
-        assert!(interp.frame_stack_page().is_none());
-        assert!(interp.with_frame_stack(|s| s.depth()).is_none());
+        let initial = interp
+            .frame_stack_page()
+            .expect("active frames bind a stack page");
+        assert_eq!(
+            interp.pages.page_kind(initial.page_no()),
+            Some(PageKind::Stack)
+        );
+        assert_eq!(interp.with_frame_stack(|s| s.depth()), Some(0));
         interp
             .with_frame_stack_mut(|stack| {
                 stack

@@ -297,7 +297,7 @@ pub struct CoroFloor {
 
 fn coro_floor_take(interp: &mut Interp) -> CoroFloor {
     CoroFloor {
-        frames: std::mem::take(&mut interp.frames),
+        frames: interp.frames.take_vec(),
         ns_frames: interp.ns_take_frames(),
         depth: std::mem::take(&mut interp.limits.call_depth),
         ext_state: crate::interp::extensions::coro_take(interp),
@@ -306,7 +306,7 @@ fn coro_floor_take(interp: &mut Interp) -> CoroFloor {
 }
 
 fn coro_floor_restore(interp: &mut Interp, floor: CoroFloor) {
-    interp.frames = floor.frames;
+    interp.frames.replace_vec(floor.frames);
     interp.ns_restore_frames(floor.ns_frames);
     interp.limits.call_depth = floor.depth;
     crate::interp::extensions::coro_restore(interp, floor.ext_state);
@@ -434,7 +434,7 @@ fn park_suspend(
     }
     let ext_moved = boundary_ctx(interp, 0, ctx.resumer_ns);
     if chain.is_empty() && !allow_empty_chain {
-        let dead = std::mem::take(&mut interp.frames);
+        let dead = interp.frames.take_vec();
         interp.limits.call_depth = 0;
         interp.coro.coro_ctx = None;
         coro_floor_restore(interp, floor);
@@ -442,7 +442,7 @@ fn park_suspend(
         destroy_record(interp, name);
         bail!(@s Generic, "yield cannot suspend across an eval boundary");
     }
-    let mut coro_frames = std::mem::take(&mut interp.frames);
+    let mut coro_frames = interp.frames.take_vec();
     if promote {
         // mem_epoch park 守卫（census 提升规则——floor 坐标下全栈 = 协程帧链）：
         // 帧链 slots/level0 判别提升。
@@ -519,7 +519,7 @@ fn collect_suspend(
             // Body completed or errored: the coroutine is gone, its command
             // deleted (tclsh coro-2.7).
             interp.coro.coro_suspend_park = None;
-            let dead = std::mem::take(&mut interp.frames);
+            let dead = interp.frames.take_vec();
             interp.limits.call_depth = 0;
             if let Some(ctx) = ctx {
                 drain_cmd_above(interp, ctx.cmd_base);
@@ -974,7 +974,7 @@ fn finish_coro_run(
     if let Some((cmd_base, resumer_ns)) = ctx {
         drain_cmd_above(interp, cmd_base);
         let _ = boundary_ctx(interp, 0, resumer_ns);
-        dead = std::mem::take(&mut interp.frames);
+        dead = interp.frames.take_vec();
         interp.limits.call_depth = 0;
     }
     interp.coro.coro_ctx = None;

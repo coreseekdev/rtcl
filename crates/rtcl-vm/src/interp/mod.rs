@@ -468,6 +468,71 @@ impl Level0View {
     }
 }
 
+/// Page-owned active Tcl call-frame list. The page's `FrameStack` owns the
+/// vector; this is the field-syntax view used by existing readers/writers.
+/// Single-threaded by the `Interp` contract; the page lives for the
+/// interpreter lifetime (reset only after `release_frame_stack_page`).
+pub struct FrameList {
+    ptr: *mut Vec<Box<CallFrame>>,
+}
+
+impl Default for FrameList {
+    fn default() -> Self {
+        Self {
+            ptr: std::ptr::null_mut(),
+        }
+    }
+}
+
+impl FrameList {
+    fn new(ptr: *mut Vec<Box<CallFrame>>) -> Self {
+        Self { ptr }
+    }
+
+    fn is_bound(&self) -> bool {
+        !self.ptr.is_null()
+    }
+
+    fn take_vec(&mut self) -> Vec<Box<CallFrame>> {
+        std::mem::take(&mut **self)
+    }
+
+    fn replace_vec(&mut self, v: Vec<Box<CallFrame>>) {
+        **self = v;
+    }
+}
+
+impl std::ops::Deref for FrameList {
+    type Target = Vec<Box<CallFrame>>;
+    fn deref(&self) -> &Self::Target {
+        assert!(self.is_bound(), "FrameList used before frame page bind");
+        unsafe { &*self.ptr }
+    }
+}
+
+impl std::ops::DerefMut for FrameList {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        assert!(self.is_bound(), "FrameList used before frame page bind");
+        unsafe { &mut *self.ptr }
+    }
+}
+
+impl<'a> IntoIterator for &'a FrameList {
+    type Item = &'a Box<CallFrame>;
+    type IntoIter = std::slice::Iter<'a, Box<CallFrame>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut FrameList {
+    type Item = &'a mut Box<CallFrame>;
+    type IntoIter = std::slice::IterMut<'a, Box<CallFrame>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
 /// A procedure call frame.
 #[derive(Debug, Clone, Default)]
 pub struct CallFrame {
@@ -927,7 +992,7 @@ pub struct Interp {
     // (the pool rides them per call); clippy's size heuristic disagrees.
     #[allow(clippy::vec_box)]
     // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
-    pub frames: Vec<Box<CallFrame>>,
+    pub frames: FrameList,
     /// Recycled call frames: proc return pushes its (emptied) frame here
     /// and the next call pops it, keeping the locals-map allocation and
     /// its capacity across calls (tclsh keeps one frame arena per
@@ -1580,7 +1645,7 @@ impl Interp {
             line_la: HashMap::default(),
             cmd_count: 0,
             pending_exit: None,
-            frames: Vec::new(),
+            frames: FrameList::default(),
             frame_pool: Vec::new(),
             vm_pool: vm_exec::VmPool::new(),
             cmd: cmd_table::CommandTable::new(),
@@ -1664,6 +1729,7 @@ impl Interp {
         }
         #[cfg(not(feature = "std"))]
         let _ = host_fs;
+        interp.ensure_frame_stack_page();
         #[cfg(all(feature = "std", feature = "net"))]
         interp.channels.set_host_net(Rc::clone(&interp.host.net));
         // 内建 provide（oracle 9.1.0 启动面，`package names` 6 项——

@@ -95,6 +95,6 @@
 - OO active 方法栈页改为 `PageKind::Stack` typed 页 `ActiveMethodStack`（`Deref` 到 `Vec<ActiveMethod>`），新增 `active_method_stack_lives_in_stack_page` 测试；仍未并入 `FrameStack` 帧扩展区。
 - `Interp.cmd_frames`（TIP #280 CmdFrame 栈）已迁入统一 `PageKind::Stack` 页（`cmd_frames_page`），`cmd_frame_*` 页 API 访问；debug/eval/tip280/协程冻结回放全部迁移。
 - `NsState` 的 ns-eval 四平行向量已合并为 `ns_frames_page` 统一 `PageKind::Stack` 页上的 `Vec<NsEvalFrame>`（名/frame_id/level0/call_text 同帧，push/pop/split_off/save-restore 单栈，`Interp::ns_*` 页 API 访问）。
-- `Interp.frames`/`VmState`/协程帧仍待迁入 `frame_stack` 页模型；`CallFrame` 槽与元数据暂保留在 `Vec<Box<CallFrame>>`；`frame_stack` 已增 `push_call`/`param_window`/`return_frame`/`caller`/`frame_at` 原语、按需增长操作数帧（`FrameDesc::growable`/`FRAME_FLAG_GROWABLE`）与 17 个单测。
+- 活动 `CallFrame` 列表已由 `frame_stack` 页的 `FrameStack.call_frames` 拥有，`Interp.frames` 为页内 `FrameList` 视图（协程 drain/replace 同页）；`VmState`/协程寄存器/OO active 仍未完全并入；`frame_stack` 已增 `push_call`/`param_window`/`return_frame`/`caller`/`frame_at` 原语、按需增长操作数帧（`FrameDesc::growable`/`FRAME_FLAG_GROWABLE`）与 17 个单测。
 - `oo.internal` 已登记为内部虚拟命令（`register_internal_virtual_command`）：错误归因透明、不缓存；`my`/`myclass` 已改为对象命名空间内实体 builtin 命令（`materialize_my_commands`，随对象命名空间生命周期增删/重命名），不再有 `oo.my`/`oo.myclass` 虚拟命令。
 - `CmdSites`/`shadow_fold_cache` 已迁 typed Data 页（`PageId` 句柄），`Interp.pages` 统一页表；剩余 borrow 站点 14 个（均在受控封装内部）。

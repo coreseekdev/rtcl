@@ -786,7 +786,7 @@ pub fn fire_event_script(
     // （`proc foo { set x untouched; after 100 {set x after}; update }`
     // 的回调写 ::x、foo 局部不受染——rtcl 原形在调用方帧求值染局部）。
     // 帧 + ns 作用域全弹出（保存/恢复跨 update/vwait 泵）。
-    let saved_frames = std::mem::take(&mut interp.frames);
+    let saved_frames = interp.frames.take_vec();
     let saved_ns_frames = interp.ns_take_frames();
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
     let root_sym = interp.sym_intern("::");
@@ -800,7 +800,7 @@ pub fn fire_event_script(
     interp.pop_cmd_frame();
     // 作用域恢复先于错误落账（帧/ns 已回——errorInfo 的帧归因与调用
     // 方一致）。
-    interp.frames = saved_frames;
+    interp.frames.replace_vec(saved_frames);
     interp.ns_restore_frames(saved_ns_frames);
     interp.phys_call_frame = saved_phys;
     interp.set_current_namespace(saved_ns);

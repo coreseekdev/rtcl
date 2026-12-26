@@ -1603,6 +1603,7 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value], ns_ctx: Option<String>) ->
     let r = invoke_hidden_inner(interp, args);
     if let Some(frames) = saved_frames {
         interp.frames.replace_vec(frames);
+        interp.sync_frame_stack_depth();
     }
     if let Some(saved) = saved_ns {
         interp.set_current_namespace(saved);

@@ -150,6 +150,7 @@ impl Interp {
         frame.frame_id = fid;
         frame.ns_depth = self.ns_frame_count();
         self.frames.push(frame);
+        self.sync_frame_stack_depth();
         // D1 步骤 2：帧表身份随栈位刷新（池化帧可换深度复用）。
         let frame_idx = self.frames.len() - 1;
 
@@ -854,6 +855,7 @@ impl Interp {
         self.drop_frame_global_links(self.frames.len() - 1);
         let popped_idx = self.frames.len() - 1;
         let mut popped = self.frames.pop().unwrap();
+        self.sync_frame_stack_depth();
         // Frame-scoped `array default` entries die with the frame (their
         // stamp keys embed the frame index; a recycled frame must not
         // inherit them).

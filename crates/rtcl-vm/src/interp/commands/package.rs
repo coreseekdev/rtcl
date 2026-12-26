@@ -908,6 +908,7 @@ fn append_script_frame(interp: &mut Interp, frame: &str) {
 /// (`::`, empty call frames — matching Tcl 9.1 `TCL_EVAL_GLOBAL` in `tclPkg.c`).
 fn eval_global_pkg(interp: &mut Interp, script: &str) -> Result<Value> {
     let (saved_frames, saved_ns_frames) = (interp.frames.take_vec(), interp.ns_take_frames());
+    interp.sync_frame_stack_depth();
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
     let saved_ns = interp.replace_current_namespace(interp.ns_root);
     let r = interp.eval(script);
@@ -915,6 +916,7 @@ fn eval_global_pkg(interp: &mut Interp, script: &str) -> Result<Value> {
     interp.phys_call_frame = saved_phys;
     interp.ns_restore_frames(saved_ns_frames);
     interp.frames.replace_vec(saved_frames);
+    interp.sync_frame_stack_depth();
     r
 }
 

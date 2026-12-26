@@ -378,7 +378,7 @@ Frame body:
 
 任务：
 - [ ] 在 rtcl-vm 增加帧描述/栈页模型：`FrameDesc`（locals 数、最大操作数栈深、参数映射、异常处理/调试表位置）、帧头寄存器（`fp/sp/pc/caller/ns/return/result/error/flags`）、参数/返回窗口；
-- [~] `CallFrame` 的现有字段分类迁入帧头/帧体/元数据，逐步去除 `Vec<Box<CallFrame>>`/`frame_pool` 对帧布局的隐式定义；2026-12-26：活动 `CallFrame` 列表已由 `FrameStack` 页拥有（`Interp.frames` 为页内视图，协程 drain/replace 走同一页），VMS/协程寄存器合并仍进行中；
+- [~] `CallFrame` 的现有字段分类迁入帧头/帧体/元数据，逐步去除 `Vec<Box<CallFrame>>`/`frame_pool` 对帧布局的隐式定义；2026-12-26：活动 `CallFrame` 列表已由 `FrameStack` 页拥有（`Interp.frames` 为页内视图，协程 drain/replace 走同一页），且活跃调用 push/pop 同步 FrameStack 头/desc（growable），VmState/协程寄存器合并仍进行中；
 - [ ] `VmState` 的操作数栈、循环/foreach/bodies/catch 临时区与帧体统一：调用/返回/尾调用/错误展开只改 `fp/sp/pc/CodeAddr`；
 - [ ] 协程挂起/恢复改为帧栈页快照 + 帧链/寄存器保存，替代或收敛 `coro_chain`/coro floor/`RustLoopResume` 旁路；
 - [ ] `OoState.active: Vec<ActiveMethod>` 迁入帧扩展区/寄存器/栈页元数据，移除与 `Interp.frames` 的平行同步；

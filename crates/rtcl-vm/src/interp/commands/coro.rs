@@ -307,6 +307,7 @@ fn coro_floor_take(interp: &mut Interp) -> CoroFloor {
 
 fn coro_floor_restore(interp: &mut Interp, floor: CoroFloor) {
     interp.frames.replace_vec(floor.frames);
+    interp.sync_frame_stack_depth();
     interp.ns_restore_frames(floor.ns_frames);
     interp.limits.call_depth = floor.depth;
     crate::interp::extensions::coro_restore(interp, floor.ext_state);
@@ -435,6 +436,7 @@ fn park_suspend(
     let ext_moved = boundary_ctx(interp, 0, ctx.resumer_ns);
     if chain.is_empty() && !allow_empty_chain {
         let dead = interp.frames.take_vec();
+        interp.sync_frame_stack_depth();
         interp.limits.call_depth = 0;
         interp.coro.coro_ctx = None;
         coro_floor_restore(interp, floor);
@@ -443,6 +445,7 @@ fn park_suspend(
         bail!(@s Generic, "yield cannot suspend across an eval boundary");
     }
     let mut coro_frames = interp.frames.take_vec();
+    interp.sync_frame_stack_depth();
     if promote {
         // mem_epoch park 守卫（census 提升规则——floor 坐标下全栈 = 协程帧链）：
         // 帧链 slots/level0 判别提升。
@@ -975,6 +978,7 @@ fn finish_coro_run(
         drain_cmd_above(interp, cmd_base);
         let _ = boundary_ctx(interp, 0, resumer_ns);
         dead = interp.frames.take_vec();
+        interp.sync_frame_stack_depth();
         interp.limits.call_depth = 0;
     }
     interp.coro.coro_ctx = None;
@@ -1163,6 +1167,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp.limits.call_depth = saved_depth + depth;
     let frames_base = interp.frames.len();
     interp.frames.extend(frames);
+    interp.sync_frame_stack_depth();
     for (i, f) in interp.frames.iter_mut().enumerate().skip(frames_base) {
         f.bind_var_table(i);
     }

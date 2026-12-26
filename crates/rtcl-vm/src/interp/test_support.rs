@@ -88,6 +88,7 @@ pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let r = eval(interp, cl);
         let (frames, ns_frames, phys, saved_ns) = saved;
         interp.frames.replace_vec(frames);
+        interp.sync_frame_stack_depth();
         interp.ns_restore_frames(ns_frames);
         interp.phys_call_frame = phys;
         interp.replace_current_namespace(saved_ns);

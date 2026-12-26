@@ -639,6 +639,38 @@ impl Interp {
         self.pages.typed_mut_by_id::<FrameStack>(page).map(f)
     }
 
+    /// Keep the FrameStack header chain aligned with the active call-frame
+    /// list. Called at call push/pop and coroutine frame take/restore; the
+    /// frame bodies use growable descriptors until VmState operands are
+    /// attached to them.
+    pub fn sync_frame_stack_depth(&mut self) {
+        let want = self.frames.len();
+        let have = self.with_frame_stack(|s| s.depth()).unwrap_or(0);
+        if want > have {
+            let additions: Vec<(FrameDesc, CodeAddr)> = self.frames[have..]
+                .iter()
+                .map(|f| {
+                    let locals = f.slots.len().min(u16::MAX as usize) as u16;
+                    (
+                        FrameDesc::growable(0, locals, FRAME_FLAG_GROWABLE),
+                        f.compiled.unwrap_or(CodeAddr::INVALID),
+                    )
+                })
+                .collect();
+            self.with_frame_stack_mut(|s| {
+                for (desc, pc) in additions {
+                    let _ = s.push_frame(desc, pc, 0, 0);
+                }
+            });
+        } else if have > want {
+            self.with_frame_stack_mut(|s| {
+                for _ in want..have {
+                    let _ = s.pop_frame();
+                }
+            });
+        }
+    }
+
     /// 回收帧栈页（retire → release → recycle）；返回是否持有过该页。
     pub fn release_frame_stack_page(&mut self) -> bool {
         let Some(page) = self.frame_stack_page.take() else {
@@ -1049,6 +1081,24 @@ mod tests {
             interp.ns_last_frame().map(|f| f.namespace.as_str()),
             Some("::a")
         );
+    }
+
+    #[test]
+    fn active_call_frames_update_frame_stack_headers() {
+        let mut interp = Interp::new();
+        assert_eq!(interp.with_frame_stack(|s| s.depth()), Some(0));
+        interp
+            .frames
+            .push(Box::new(super::super::CallFrame::default()));
+        interp.sync_frame_stack_depth();
+        assert_eq!(interp.with_frame_stack(|s| s.depth()), Some(1));
+        interp.with_frame_stack_mut(|s| {
+            assert_eq!(s.current_desc().unwrap().params, 0);
+            assert!(s.current_desc().unwrap().is_growable());
+        });
+        interp.frames.pop();
+        interp.sync_frame_stack_depth();
+        assert_eq!(interp.with_frame_stack(|s| s.depth()), Some(0));
     }
 
     #[test]

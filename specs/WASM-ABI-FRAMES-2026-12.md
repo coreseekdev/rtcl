@@ -108,8 +108,8 @@
   `with_frame_stack` / `with_frame_stack_mut` / `release_frame_stack_page`，
   回收走 retire→release→recycle）；活动 `CallFrame` 列表已由该页的
   `FrameStack.call_frames` 拥有，`Interp.frames` 是页内 `FrameList` 视图
-  （协程 drain/replace 仍在同一页完成），为后续 VmState/协程/OO active 接入
-  提供页句柄。
+  （协程 drain/replace 仍在同一页完成）；调用 push/pop 同步 FrameStack 头/
+  desc（先用 growable 描述），为后续 VmState/协程/OO active 接入提供页句柄。
 - `FrameDesc` 也可标记 `FRAME_FLAG_GROWABLE`（`FrameDesc::growable(params, locals, flags)`）：
   可增长操作数帧只预保留局部槽、`max_stack` 视为按需增长，`push_operand`
   在栈顶追加（`max_words` 上限，溢出原子拒绝），`return_frame` 对可增长调用者

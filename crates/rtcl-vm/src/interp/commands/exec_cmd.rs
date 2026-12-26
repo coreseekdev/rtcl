@@ -780,6 +780,9 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let is_last = stage_idx == num_stages - 1;
         let mut cmd = Command::new(&stage_args[0]);
         cmd.args(&stage_args[1..]);
+        if let Some(cwd) = interp.host.host_fs.cwd_os_path() {
+            cmd.current_dir(cwd);
+        }
 
         // stdin: the caller's, unless redirected or fed by the previous
         // stage (tclsh leaves a first stage on the caller's stdin).
@@ -1190,6 +1193,7 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let cmd = ExecCommand {
             prog: stage[0].clone(),
             argv: stage.clone(),
+            cwd: Some(interp.host.host_fs.pwd()),
         };
         let p = host.spawn(&cmd, fds, &[]).map_err(exec_err_str)?;
         handles.push(p);
@@ -1505,6 +1509,25 @@ mod tests {
     use crate::interp::Interp;
 
     use crate::interp::commands::io::fixture_tests;
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_uses_host_fs_cwd() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rtcl-exec-cwd-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut interp = Interp::new();
+        let out = interp
+            .eval(&format!("cd {{{}}}; exec pwd", dir.display()))
+            .unwrap();
+        let got = std::fs::canonicalize(out.as_str().trim()).unwrap();
+        let want = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(got, want);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     const CASES: &str = include_str!("data/exec_cases.txt");
     fixture_tests!(

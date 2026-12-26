@@ -194,6 +194,8 @@ pub trait HostFdFs: Send {
 pub struct ExecCommand {
     pub prog: String,
     pub argv: Vec<String>,
+    /// Working directory requested by the interpreter (`None`: host default).
+    pub cwd: Option<String>,
 }
 
 impl ExecCommand {
@@ -201,7 +203,13 @@ impl ExecCommand {
         Self {
             prog: prog.into(),
             argv,
+            cwd: None,
         }
+    }
+
+    pub fn with_cwd(mut self, cwd: Option<String>) -> Self {
+        self.cwd = cwd;
+        self
     }
 }
 
@@ -864,6 +872,13 @@ pub trait HostFs: Send {
     /// Host temporary directory base.
     fn temp_dir(&self) -> String {
         "/tmp".to_string()
+    }
+
+    /// OS working directory for native process spawning, when this leaf
+    /// corresponds directly to the host filesystem. Virtual leaves return
+    /// `None`; a `HostExec` receives the Tcl-level cwd in `ExecCommand`.
+    fn cwd_os_path(&self) -> Option<std::path::PathBuf> {
+        None
     }
     /// Whole-file write helper through the raw VFS handle.
     fn write_file_bytes(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
@@ -1724,6 +1739,12 @@ impl HostFs for NativeFs {
         let out = cwd.to_string_lossy().to_string();
         self.cwd.set(cwd);
         out
+    }
+    fn cwd_os_path(&self) -> Option<std::path::PathBuf> {
+        let cwd = self.cwd.take();
+        let out = cwd.clone();
+        self.cwd.set(cwd);
+        Some(out)
     }
     fn cd(&self, path: &str) -> std::io::Result<()> {
         let target = self.resolve(path);

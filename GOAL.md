@@ -581,7 +581,8 @@ node judge/crash-wasm.mjs
 - 已完成：`teststringbytes`、`testutfnext`、`testutfprev`、`testnumutfchars`、`testgetunichar`、`testfindfirst`、`testfindlast`（test-support 门控）。
   - `utf.test`: 176 passed/223 skipped → **389 passed/10 skipped/0 failed**（余 `teststringobj` 9、`testuniclass` 1）。
   - `encoding.test`: 212 passed/22 skipped → **213 passed/21 skipped/0 failed**（`encoding-15.3` 解锁；余 `testencoding` 16、`perf` 4、`win` 1）。
-- 下一批（按解锁收益/风险排序）：`testencoding`（utfext 2406 主因，需完整 External/Utf profile/prefix/charlimit/state 面）→ `testregexp`（reg 1115，需复用 Spencer flags/about/canmatch/expect）→ `testchannel`（io/chanio/ioCmd/ioTrans ~1000）→ `testlistapi`/`testobj`；`serverNeeded`（httpPipeline 3992，需外部 HTTP/1.1 兼容服务与慢测试分段，不放进 150s/文件 acceptance 主循环）。
+- `serverNeeded` 兼容性冒烟：新增 `judge/gates/server-needed.sh`（`TCLTEST_OPTIONS=-constraints {serverNeeded timeout1s duplicate}` + `-match` 代表性子集：header 1..4、GET/HEAD/POST/pipeline、testEof、timeout1s）实跑 **8 passed/0 failed**（外部 `test-tcl-http.kerlin.org` 可达）；完整 3992 例因每例 cleanup `after 2000ms` 不放进 150s/文件 acceptance 主循环。
+- 下一批（按解锁收益/风险排序）：`testencoding`（utfext 2406 主因，需完整 External/Utf profile/prefix/charlimit/state 面）→ `testregexp`（reg 1115，需复用 Spencer flags/about/canmatch/expect）→ `testchannel`（io/chanio/ioCmd/ioTrans ~1000）→ `testlistapi`/`testobj`；`serverNeeded` 全量慢测另设非阻塞门。
 - C API 非 IR 面：优先用后续 `testencoding`/`testregexp`/`testchannel` 与 `rtcl-capi` 集成 smoke 覆盖，不以 IR/指令格式差异为豁免。
 
 ---

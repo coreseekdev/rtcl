@@ -108,6 +108,11 @@
   `with_frame_stack` / `with_frame_stack_mut` / `release_frame_stack_page`，
   回收走 retire→release→recycle），为后续 `call_proc`/协程/OO active 接入
   提供页句柄。
+- `FrameDesc` 也可标记 `FRAME_FLAG_GROWABLE`（`FrameDesc::growable(params, locals, flags)`）：
+  可增长操作数帧只预保留局部槽、`max_stack` 视为按需增长，`push_operand`
+  在栈顶追加（`max_words` 上限，溢出原子拒绝），`return_frame` 对可增长调用者
+  追加返回值并推进 `sp`，`tailcall_frame` 在同槽重建帧并丢弃旧操作数区。
+  该模式为无静态 `max_stack` 的 ByteCode 帧接入 VM 准备，同时保留静态预保留帧语义。
 - `FrameStack` 操作原语：`push_frame` / `pop_frame`（帧链+局部槽）、
   `push_call`（绑定参数窗口到局部槽前部）、`param_window`/`set_param`
   （参数窗访问）、`return_frame`（弹帧并把返回值推入调用者操作数窗，

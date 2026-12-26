@@ -6,6 +6,11 @@ pub const INVALID_FRAME: u32 = u32::MAX;
 
 pub const NO_HANDLER: u32 = u32::MAX;
 
+/// Growable operand frame flag in [`FrameDesc::flags`] / [`FrameHeader::flags`]:
+/// the frame reserves only its local slots; operands grow on demand at the
+/// stack top up to `FrameStack::max_words`.
+pub const FRAME_FLAG_GROWABLE: u16 = 1;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameDesc {
     pub params: u16,
@@ -44,6 +49,24 @@ impl FrameDesc {
     #[inline]
     pub const fn frame_words(self) -> usize {
         self.locals as usize + self.max_stack as usize
+    }
+
+    #[inline]
+    pub const fn is_growable(self) -> bool {
+        self.flags & FRAME_FLAG_GROWABLE != 0
+    }
+
+    /// A frame that reserves only locals and grows operands dynamically.
+    #[inline]
+    pub const fn growable(params: u16, locals: u16, flags: u16) -> Self {
+        Self {
+            params,
+            locals,
+            max_stack: 0,
+            flags: flags | FRAME_FLAG_GROWABLE,
+            handler_pc: NO_HANDLER,
+            debug_id: 0,
+        }
     }
 
     #[inline]
@@ -167,10 +190,15 @@ impl FrameStack {
         let sp = fp
             .checked_add(u32::from(desc.locals))
             .ok_or(FrameStackError::Overflow)?;
+        let reserved = if desc.is_growable() {
+            desc.locals as usize
+        } else {
+            desc.frame_words()
+        };
         let end = self
             .words
             .len()
-            .checked_add(desc.frame_words())
+            .checked_add(reserved)
             .ok_or(FrameStackError::Overflow)?;
         if end > self.max_words {
             return Err(FrameStackError::Overflow);
@@ -186,7 +214,7 @@ impl FrameStack {
             pc,
             return_pc,
             ns,
-            flags,
+            flags: flags | desc.flags,
         };
         self.words.resize(end, Value::unset());
         self.frames.push(header);
@@ -269,7 +297,10 @@ impl FrameStack {
         let frame = self.frames.get(depth)?;
         let base = (frame.fp as usize).checked_add(desc.locals as usize)?;
         let end = frame.sp as usize;
-        if end < base || end > base.checked_add(desc.max_stack as usize)? {
+        if end < base || end > self.words.len() {
+            return None;
+        }
+        if !desc.is_growable() && end > base.checked_add(desc.max_stack as usize)? {
             return None;
         }
         self.words.get(base..end)
@@ -349,17 +380,30 @@ impl FrameStack {
         let caller = self.frames[caller_idx];
         let caller_desc = self.descs[caller_idx];
         let base = caller.fp as usize + caller_desc.locals as usize;
-        let limit = base + caller_desc.max_stack as usize;
-        if caller.sp as usize >= limit {
-            return Err(FrameStackError::Overflow);
+        if caller_desc.is_growable() {
+            if self.words.len() >= self.max_words {
+                return Err(FrameStackError::Overflow);
+            }
+        } else {
+            let limit = base + caller_desc.max_stack as usize;
+            if caller.sp as usize >= limit {
+                return Err(FrameStackError::Overflow);
+            }
         }
         let header = self.pop_frame()?;
         debug_assert_eq!(header.fp as usize, self.words.len());
-        let slot = self
-            .words
-            .get_mut(caller.sp as usize)
-            .ok_or(FrameStackError::Bounds)?;
-        *slot = value;
+        if caller_desc.is_growable() {
+            if self.words.len() != caller.sp as usize {
+                return Err(FrameStackError::Bounds);
+            }
+            self.words.push(value);
+        } else {
+            let slot = self
+                .words
+                .get_mut(caller.sp as usize)
+                .ok_or(FrameStackError::Bounds)?;
+            *slot = value;
+        }
         self.frames[caller_idx].sp += 1;
         Ok(())
     }
@@ -409,8 +453,18 @@ impl FrameStack {
 
     pub fn push_operand(&mut self, value: Value) -> Result<(), FrameStackError> {
         let desc = self.descs.last().copied().ok_or(FrameStackError::Empty)?;
-        let frame = self.frames.last_mut().ok_or(FrameStackError::Empty)?;
+        let frame = self.frames.last().copied().ok_or(FrameStackError::Empty)?;
         let base = frame.fp as usize + desc.locals as usize;
+        if desc.is_growable() {
+            if frame.sp as usize != self.words.len() || self.words.len() >= self.max_words {
+                return Err(FrameStackError::Overflow);
+            }
+            self.words.push(value);
+            if let Some(top) = self.frames.last_mut() {
+                top.sp += 1;
+            }
+            return Ok(());
+        }
         let limit = base + desc.max_stack as usize;
         if frame.sp as usize >= limit {
             return Err(FrameStackError::Overflow);
@@ -420,7 +474,9 @@ impl FrameStack {
             .get_mut(frame.sp as usize)
             .ok_or(FrameStackError::Bounds)?;
         *slot = value;
-        frame.sp += 1;
+        if let Some(top) = self.frames.last_mut() {
+            top.sp += 1;
+        }
         Ok(())
     }
 
@@ -432,6 +488,12 @@ impl FrameStack {
             return Err(FrameStackError::Underflow);
         }
         frame.sp -= 1;
+        if desc.is_growable() {
+            if self.words.len() != frame.sp as usize + 1 {
+                return Err(FrameStackError::Bounds);
+            }
+            return self.words.pop().ok_or(FrameStackError::Bounds);
+        }
         let slot = self
             .words
             .get_mut(frame.sp as usize)
@@ -456,8 +518,13 @@ impl FrameStack {
         let sp = fp
             .checked_add(u32::from(desc.locals))
             .ok_or(FrameStackError::Overflow)?;
+        let reserved = if desc.is_growable() {
+            desc.locals as usize
+        } else {
+            desc.frame_words()
+        };
         let end = (fp as usize)
-            .checked_add(desc.frame_words())
+            .checked_add(reserved)
             .ok_or(FrameStackError::Overflow)?;
         if end > self.max_words {
             return Err(FrameStackError::Overflow);
@@ -470,7 +537,7 @@ impl FrameStack {
             pc,
             return_pc,
             ns,
-            flags,
+            flags: flags | desc.flags,
         };
         self.words.truncate(fp as usize);
         self.words.resize(end, Value::unset());
@@ -932,5 +999,93 @@ mod tests {
             .unwrap();
         assert_eq!(pages.typed::<FrameStack>(page_no).unwrap().depth(), 1);
         assert!(pages.retire_page(page_no));
+    }
+}
+
+#[cfg(test)]
+mod growable_tests {
+    use super::*;
+
+    #[test]
+    fn growable_frames_grow_operands_and_deliver_return_value() {
+        let pc0 = CodeAddr::new(1, 0);
+        let pc1 = CodeAddr::new(1, 4);
+        let mut stack = FrameStack::with_limit(64);
+        let outer = stack
+            .push_frame(FrameDesc::growable(0, 1, 0), pc0, 1, 0)
+            .unwrap();
+        assert_eq!((outer.fp, outer.sp), (0, 1));
+        assert_eq!(stack.words_len(), 1);
+        stack.set_local(0, Value::from_int(7)).unwrap();
+        stack.push_operand(Value::from_int(10)).unwrap();
+        stack.push_operand(Value::from_int(20)).unwrap();
+        assert_eq!(stack.operands_at(0).map(|s| s.len()), Some(2));
+
+        let inner = stack
+            .push_call(
+                FrameDesc::growable(1, 2, 0),
+                pc1,
+                2,
+                0,
+                &[Value::from_int(5)],
+            )
+            .unwrap();
+        assert_eq!((inner.fp, inner.sp), (3, 5));
+        assert_eq!(stack.words_len(), 5);
+        assert_eq!(stack.local(0).and_then(Value::as_int), Some(5));
+        stack.push_operand(Value::from_int(30)).unwrap();
+        assert_eq!(stack.operands_at(1).map(|s| s.len()), Some(1));
+
+        stack.return_frame(Value::from_int(99)).unwrap();
+        assert_eq!(stack.depth(), 1);
+        assert_eq!(stack.operands_at(0).map(|s| s.len()), Some(3));
+        assert_eq!(
+            stack
+                .operands_at(0)
+                .and_then(|s| s.last())
+                .and_then(Value::as_int),
+            Some(99)
+        );
+        assert_eq!(stack.pop_operand().unwrap().as_int(), Some(99));
+
+        let mut capped = FrameStack::with_limit(4);
+        capped
+            .push_frame(FrameDesc::growable(0, 1, 0), pc0, 1, 0)
+            .unwrap();
+        for n in 1..=3 {
+            capped.push_operand(Value::from_int(n)).unwrap();
+        }
+        assert_eq!(
+            capped.push_operand(Value::from_int(4)),
+            Err(FrameStackError::Overflow)
+        );
+        assert_eq!(capped.words_len(), 4);
+    }
+
+    #[test]
+    fn tailcall_to_growable_frame_resets_operand_area() {
+        let pc0 = CodeAddr::new(1, 0);
+        let pc1 = CodeAddr::new(1, 8);
+        let mut stack = FrameStack::new();
+        let outer = stack
+            .push_frame(FrameDesc::new(0, 1, 2), pc0, 1, 0)
+            .unwrap();
+        stack.set_local(0, Value::from_int(1)).unwrap();
+        stack.push_operand(Value::from_int(2)).unwrap();
+        let grown = stack
+            .tailcall_frame(FrameDesc::growable(0, 1, 0), pc1, 2, 0)
+            .unwrap();
+        assert_eq!((grown.fp, grown.sp), (outer.fp, outer.sp));
+        assert_eq!(stack.words_len(), 1);
+        assert_eq!(stack.operands_at(0).map(|s| s.len()), Some(0));
+        stack.push_operand(Value::from_int(3)).unwrap();
+        stack.push_operand(Value::from_int(4)).unwrap();
+        assert_eq!(stack.operands_at(0).map(|s| s.len()), Some(2));
+        assert_eq!(stack.pop_operand().unwrap().as_int(), Some(4));
+        assert_eq!(stack.pop_operand().unwrap().as_int(), Some(3));
+        assert!(matches!(
+            stack.pop_operand(),
+            Err(FrameStackError::Underflow)
+        ));
     }
 }

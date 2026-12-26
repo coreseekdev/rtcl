@@ -2784,7 +2784,138 @@ impl Interp {
                 }
             }
         }
-        self.ns.ns_frames.iter().any(|f| f.namespace == qualified)
+        self.ns_frames().iter().any(|f| f.namespace == qualified)
+    }
+
+    /// 当前活动的 namespace eval / define-body 帧栈视图（统一页表 Stack 页）。
+    #[inline]
+    pub fn ns_frames(&self) -> &[components::NsEvalFrame] {
+        let Some(page) = self.ns.ns_frames_page else {
+            return &[];
+        };
+        self.pages
+            .typed_by_id::<Vec<components::NsEvalFrame>>(page)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    #[inline]
+    pub fn ns_frame_count(&self) -> usize {
+        self.ns_frames().len()
+    }
+
+    #[inline]
+    pub fn ns_last_frame(&self) -> Option<&components::NsEvalFrame> {
+        self.ns_frames().last()
+    }
+
+    fn ensure_ns_frames_page(&mut self) -> page_table::PageId {
+        if let Some(page) = self.ns.ns_frames_page {
+            return page;
+        }
+        let page = self.pages.alloc_typed_page_id(
+            page_table::PageKind::Stack,
+            Vec::<components::NsEvalFrame>::new(),
+        );
+        self.ns.ns_frames_page = Some(page);
+        page
+    }
+
+    pub fn ns_push_frame(
+        &mut self,
+        namespace: String,
+        frame_id: u64,
+        level0: String,
+        call_text: String,
+    ) {
+        let page = self.ensure_ns_frames_page();
+        if let Some(frames) = self
+            .pages
+            .typed_mut_by_id::<Vec<components::NsEvalFrame>>(page)
+        {
+            frames.push(components::NsEvalFrame {
+                namespace,
+                frame_id,
+                level0,
+                call_text,
+            });
+        }
+    }
+
+    pub fn ns_pop_frame(&mut self) -> Option<components::NsEvalFrame> {
+        let page = self.ns.ns_frames_page?;
+        self.pages
+            .typed_mut_by_id::<Vec<components::NsEvalFrame>>(page)?
+            .pop()
+    }
+
+    pub fn ns_take_frames(&mut self) -> Vec<components::NsEvalFrame> {
+        let Some(page) = self.ns.ns_frames_page else {
+            return Vec::new();
+        };
+        self.pages
+            .typed_mut_by_id::<Vec<components::NsEvalFrame>>(page)
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    pub fn ns_restore_frames(&mut self, frames: Vec<components::NsEvalFrame>) {
+        if frames.is_empty() {
+            if let Some(page) = self.ns.ns_frames_page {
+                if let Some(slot) = self
+                    .pages
+                    .typed_mut_by_id::<Vec<components::NsEvalFrame>>(page)
+                {
+                    *slot = frames;
+                }
+            }
+            return;
+        }
+        let page = self.ensure_ns_frames_page();
+        if let Some(slot) = self
+            .pages
+            .typed_mut_by_id::<Vec<components::NsEvalFrame>>(page)
+        {
+            *slot = frames;
+        }
+    }
+
+    pub fn ns_split_off_frames(&mut self, keep: usize) -> Vec<components::NsEvalFrame> {
+        if self.ns_frame_count() <= keep {
+            return Vec::new();
+        }
+        let page = self.ensure_ns_frames_page();
+        self.pages
+            .typed_mut_by_id::<Vec<components::NsEvalFrame>>(page)
+            .map(|frames| frames.split_off(keep))
+            .unwrap_or_default()
+    }
+
+    pub fn ns_extend_frames(&mut self, frames: Vec<components::NsEvalFrame>) {
+        if frames.is_empty() {
+            return;
+        }
+        let page = self.ensure_ns_frames_page();
+        if let Some(slot) = self
+            .pages
+            .typed_mut_by_id::<Vec<components::NsEvalFrame>>(page)
+        {
+            slot.extend(frames);
+        }
+    }
+
+    #[inline]
+    pub fn ns_frame_namespace(&self, idx: usize) -> Option<String> {
+        self.ns_frames().get(idx).map(|f| f.namespace.clone())
+    }
+
+    pub fn ns_replace_frame_namespace(&mut self, idx: usize, namespace: String) -> Option<String> {
+        let page = self.ns.ns_frames_page?;
+        let frames = self
+            .pages
+            .typed_mut_by_id::<Vec<components::NsEvalFrame>>(page)?;
+        let frame = frames.get_mut(idx)?;
+        Some(std::mem::replace(&mut frame.namespace, namespace))
     }
 
     /// Run deferred namespace teardowns whose last active scope exited.
@@ -2835,8 +2966,8 @@ impl Interp {
     /// namespace incarnation (Tcl's `NS_DYING` check in yieldto).
     pub fn current_ns_dying(&self) -> bool {
         let top_frame_ns_depth = self.frames.last().map(|f| f.ns_depth).unwrap_or(0);
-        if self.ns.ns_frames.len() > top_frame_ns_depth {
-            if let Some(frame) = self.ns.ns_frames.last() {
+        if self.ns_frame_count() > top_frame_ns_depth {
+            if let Some(frame) = self.ns_last_frame() {
                 let recorded = self
                     .ns
                     .ns_frame_epochs

@@ -627,9 +627,10 @@ pub struct NsState {
     /// C1 存活窗口（2026-12-06）：同前缀 ns-eval **重建体**入口自
     /// ns_eval_keep 移交的（键, 值快照）。
     pub ns_eval_keep_rebuild: Vec<(String, Value)>,
-    /// 活动 `namespace eval` / define-body 作用域帧栈（单一权威：名、
-    /// TIP #280 frame id、`info level 0` 文本、CALL 条目调用词同帧）。
-    pub ns_frames: Vec<NsEvalFrame>,
+    /// 活动 `namespace eval` / define-body 作用域帧栈页句柄（统一
+    /// `PageTable` 的 `PageKind::Stack` typed 页，载荷 `Vec<NsEvalFrame>`；
+    /// None = 尚未分配/空栈）。
+    pub ns_frames_page: Option<crate::interp::page_table::PageId>,
 }
 
 /// 一个活动的命名空间求值作用域帧。
@@ -643,34 +644,6 @@ pub struct NsEvalFrame {
     pub level0: String,
     /// CALL 条目的调用词重建文本（非 level0 源文本）。
     pub call_text: String,
-}
-
-impl NsState {
-    #[inline]
-    pub fn push_ns_frame(
-        &mut self,
-        namespace: String,
-        frame_id: u64,
-        level0: String,
-        call_text: String,
-    ) {
-        self.ns_frames.push(NsEvalFrame {
-            namespace,
-            frame_id,
-            level0,
-            call_text,
-        });
-    }
-
-    #[inline]
-    pub fn pop_ns_frame(&mut self) {
-        self.ns_frames.pop();
-    }
-
-    #[inline]
-    pub fn ns_depth(&self) -> usize {
-        self.ns_frames.len()
-    }
 }
 
 impl Default for NsState {
@@ -699,7 +672,7 @@ impl Default for NsState {
             ns_command_path: HashMap::default(),
             ns_eval_keep: Vec::new(),
             ns_eval_keep_rebuild: Vec::new(),
-            ns_frames: Vec::new(),
+            ns_frames_page: None,
         }
     }
 }

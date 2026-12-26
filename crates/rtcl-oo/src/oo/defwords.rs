@@ -68,9 +68,7 @@ pub(super) fn run_define_script(
     let ns_fid = interp.alloc_frame_id();
     let level0_text =
         call_override.unwrap_or_else(|| interp.cur_cmd_text.slice(&interp.cur_source).to_string());
-    interp
-        .ns
-        .push_ns_frame(ns_name.clone(), ns_fid, level0_text.clone(), level0_text);
+    interp.ns_push_frame(ns_name.clone(), ns_fid, level0_text.clone(), level0_text);
     interp.record_ns_frame_epoch(&ns_name, ns_fid);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (ns_fid, None, None));
     if interp.top_slots.is_some() {
@@ -88,7 +86,7 @@ pub(super) fn run_define_script(
     if interp.top_slots.is_some() {
         interp.top_invalidate();
     }
-    interp.ns.pop_ns_frame();
+    interp.ns_pop_frame();
     interp.set_current_namespace(prev);
     interp.finish_deferred_ns_deletes();
     define_depth_pop(interp);

@@ -591,9 +591,7 @@ fn in_ns_body_scope(
     f: impl FnOnce(&mut Interp) -> Result<Value>,
 ) -> Result<Value> {
     let ns_fid = interp.alloc_frame_id();
-    interp
-        .ns
-        .push_ns_frame(qualified.to_string(), ns_fid, level0_text, call_text);
+    interp.ns_push_frame(qualified.to_string(), ns_fid, level0_text, call_text);
     interp.record_ns_frame_epoch(qualified, ns_fid);
     let ns_sym = interp.sym_intern(qualified);
     let prev = interp.replace_current_namespace(ns_sym);
@@ -613,7 +611,7 @@ fn in_ns_body_scope(
         interp.top_invalidate();
     }
     interp.set_current_namespace(prev);
-    interp.ns.pop_ns_frame();
+    interp.ns_pop_frame();
     interp.finish_deferred_ns_deletes();
     result
 }
@@ -778,8 +776,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ns——不只 `variable` 声明的变量；外删遇活体同面 U10）。体退
         // 出的 D-2 前缀清扫收场。
         let live_body = interp
-            .ns
-            .ns_frames
+            .ns_frames()
             .iter()
             .any(|f| f.namespace == qualified || f.namespace.starts_with(&prefix));
         if inside {

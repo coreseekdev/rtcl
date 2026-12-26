@@ -189,7 +189,7 @@ impl Interp {
         }
     }
     pub fn var_frame_idx(&self) -> Option<usize> {
-        scope_frame_idx(&self.frames, self.ns.ns_frames.len())
+        scope_frame_idx(&self.frames, self.ns_frame_count())
     }
     pub fn var_frame(&self) -> Option<&CallFrame> {
         self.var_frame_idx().map(|i| &*self.frames[i])
@@ -2863,7 +2863,7 @@ impl Interp {
         // this function returns a reference into one table or the other,
         // and a method call on the whole interpreter does not borrow that
         // way.
-        let frame = scope_frame_idx(&self.frames, self.ns.ns_frames.len())
+        let frame = scope_frame_idx(&self.frames, self.ns_frame_count())
             .and_then(|i| self.frames.get_mut(i));
         if let Some(frame) = frame {
             if !frame.upvars.is_empty() && frame.upvar_contains(&self.syms, name) {

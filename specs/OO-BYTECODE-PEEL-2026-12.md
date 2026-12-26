@@ -91,7 +91,7 @@
 - `rtcl-oo` 仍以 `RuntimeModuleDef` native install/uninstall 注册模块
   （含 `register_module_bytecode_service("oo.info")`、服务单元表）；后续
   迁到 `RuntimeModuleBytecode` 或等价数据表装载路径。
-- **已收口（2026-12-26）**：OO `run_define_script` 的命名空间求值作用域改走核心 `NsState::push_ns_frame`/`pop_ns_frame` 单帧栈（`NsEvalFrame` 统一 ns 名/frame id/level0/call_text）。
+- **已收口（2026-12-26）**：OO `run_define_script` 的命名空间求值作用域走核心统一 Stack 页帧栈（`Interp::ns_push_frame`/`ns_pop_frame`，页载荷 `Vec<NsEvalFrame>` 统一 ns 名/frame id/level0/call_text）。
 - `OoPages.active_page` 仍是 OO 独立 typed Data 页，尚未并入 `FrameStack`
   帧扩展区；`CallFrame.frames`/`VmState`/协程 floor/chain 尚未切到统一
   帧页模型；`FrameStack` 已增按需增长操作数帧（`FrameDesc::growable`）

@@ -964,6 +964,43 @@ mod tests {
     }
 
     #[test]
+    fn namespace_eval_frames_use_unified_stack_page() {
+        let mut interp = Interp::new();
+        assert_eq!(interp.ns_frame_count(), 0);
+        interp.ns_push_frame(
+            "::a".to_string(),
+            7,
+            "namespace eval a {}".to_string(),
+            "call a".to_string(),
+        );
+        interp.ns_push_frame(
+            "::a::b".to_string(),
+            8,
+            "namespace eval b {}".to_string(),
+            "call b".to_string(),
+        );
+        let page = interp.ns.ns_frames_page.expect("ns frame page allocated");
+        assert!(interp
+            .pages
+            .typed_by_id::<Vec<crate::interp::components::NsEvalFrame>>(page)
+            .is_some());
+        assert_eq!(interp.ns_frame_count(), 2);
+        let saved = interp.ns_take_frames();
+        assert_eq!(interp.ns_frame_count(), 0);
+        interp.ns_restore_frames(saved);
+        assert_eq!(interp.ns_frame_count(), 2);
+        let split = interp.ns_split_off_frames(1);
+        assert_eq!(split.len(), 1);
+        assert_eq!(split[0].namespace, "::a::b");
+        interp.ns_extend_frames(split);
+        assert_eq!(interp.ns_pop_frame().map(|f| f.frame_id), Some(8));
+        assert_eq!(
+            interp.ns_last_frame().map(|f| f.namespace.as_str()),
+            Some("::a")
+        );
+    }
+
+    #[test]
     fn interp_frame_stack_uses_lazy_typed_stack_page() {
         let mut interp = Interp::new();
         assert!(interp.frame_stack_page().is_none());

@@ -768,7 +768,7 @@ pub fn fire_event_script(
     // 的回调写 ::x、foo 局部不受染——rtcl 原形在调用方帧求值染局部）。
     // 帧 + ns 作用域全弹出（保存/恢复跨 update/vwait 泵）。
     let saved_frames = std::mem::take(&mut interp.frames);
-    let saved_ns_frames = std::mem::take(&mut interp.ns.ns_frames);
+    let saved_ns_frames = interp.ns_take_frames();
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
     let root_sym = interp.sym_intern("::");
     let saved_ns = interp.replace_current_namespace(root_sym);
@@ -782,7 +782,7 @@ pub fn fire_event_script(
     // 作用域恢复先于错误落账（帧/ns 已回——errorInfo 的帧归因与调用
     // 方一致）。
     interp.frames = saved_frames;
-    interp.ns.ns_frames = saved_ns_frames;
+    interp.ns_restore_frames(saved_ns_frames);
     interp.phys_call_frame = saved_phys;
     interp.set_current_namespace(saved_ns);
     // X13/timer-5.1：vwait 停止旗检查（旗名在役且已置 = 中段断出）。

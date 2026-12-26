@@ -298,7 +298,7 @@ pub struct CoroFloor {
 fn coro_floor_take(interp: &mut Interp) -> CoroFloor {
     CoroFloor {
         frames: std::mem::take(&mut interp.frames),
-        ns_frames: std::mem::take(&mut interp.ns.ns_frames),
+        ns_frames: interp.ns_take_frames(),
         depth: std::mem::take(&mut interp.limits.call_depth),
         ext_state: crate::interp::extensions::coro_take(interp),
         phys: std::mem::replace(&mut interp.phys_call_frame, (0, None, None)),
@@ -307,7 +307,7 @@ fn coro_floor_take(interp: &mut Interp) -> CoroFloor {
 
 fn coro_floor_restore(interp: &mut Interp, floor: CoroFloor) {
     interp.frames = floor.frames;
-    interp.ns.ns_frames = floor.ns_frames;
+    interp.ns_restore_frames(floor.ns_frames);
     interp.limits.call_depth = floor.depth;
     crate::interp::extensions::coro_restore(interp, floor.ext_state);
     interp.phys_call_frame = floor.phys;

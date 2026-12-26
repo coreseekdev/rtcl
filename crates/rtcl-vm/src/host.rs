@@ -740,15 +740,46 @@ pub trait HostFs: Send {
         spec: &VfsOpenSpec,
         permissions: u32,
     ) -> std::io::Result<Box<dyn VfsFile>>;
-    fn exists(&self, path: &str) -> bool;
-    fn is_file(&self, path: &str) -> bool;
-    fn is_dir(&self, path: &str) -> bool;
-    fn size(&self, path: &str) -> std::io::Result<u64>;
-    fn mtime(&self, path: &str) -> std::io::Result<i64>;
-    fn atime(&self, path: &str) -> std::io::Result<i64>;
-    fn readable(&self, path: &str) -> bool;
-    fn writable(&self, path: &str) -> bool;
-    fn executable(&self, path: &str) -> bool;
+    /// Query helpers default to `stat_full` (LLM-VFS G10/G7): a leaf only
+    /// needs to implement the authoritative stat surface, and every helper
+    /// shares its `is_dir`/`is_file`/permission decision.
+    fn exists(&self, path: &str) -> bool {
+        self.stat_full(path, true).is_ok()
+    }
+    fn is_file(&self, path: &str) -> bool {
+        self.stat_full(path, true)
+            .map(|s| s.is_file)
+            .unwrap_or(false)
+    }
+    fn is_dir(&self, path: &str) -> bool {
+        self.stat_full(path, true)
+            .map(|s| s.is_dir)
+            .unwrap_or(false)
+    }
+    fn size(&self, path: &str) -> std::io::Result<u64> {
+        self.stat_full(path, true).map(|s| s.size.max(0) as u64)
+    }
+    fn mtime(&self, path: &str) -> std::io::Result<i64> {
+        self.stat_full(path, true).map(|s| s.mtime)
+    }
+    fn atime(&self, path: &str) -> std::io::Result<i64> {
+        self.stat_full(path, true).map(|s| s.atime)
+    }
+    fn readable(&self, path: &str) -> bool {
+        self.stat_full(path, true)
+            .map(|s| s.readable)
+            .unwrap_or(false)
+    }
+    fn writable(&self, path: &str) -> bool {
+        self.stat_full(path, true)
+            .map(|s| s.writable)
+            .unwrap_or(false)
+    }
+    fn executable(&self, path: &str) -> bool {
+        self.stat_full(path, true)
+            .map(|s| s.executable)
+            .unwrap_or(false)
+    }
     fn mkdir(&self, path: &str, all: bool) -> std::io::Result<()>;
     fn delete(&self, path: &str) -> std::io::Result<()>;
     fn rename(&self, src: &str, dst: &str) -> std::io::Result<()>;
@@ -770,7 +801,14 @@ pub trait HostFs: Send {
     /// NotFound 错误 = 不存在。
     fn stat_full(&self, path: &str, follow: bool) -> std::io::Result<FsStat>;
     /// `file mtime name time` / `file atime name time`（None = 不变）。
-    fn set_times(&self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> std::io::Result<()>;
+    /// Default: unsupported, like the other write-side optional methods.
+    fn set_times(&self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> std::io::Result<()> {
+        let _ = (path, atime, mtime);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "set_times is not supported",
+        ))
+    }
     /// `file readlink`。
     fn read_link(&self, path: &str) -> std::io::Result<String>;
     /// Create a symbolic link (`link` -> `target`).

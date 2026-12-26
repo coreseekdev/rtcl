@@ -570,7 +570,7 @@ node judge/crash-wasm.mjs
 |---|---|---|
 | #3 | `MountTable` 三边界缺陷（NativeFs 非根 rel、umount 后 cwd、get_leaf take 重入） | 先修底层 HostFs 路由；为 #9 的 `AgentNamespaceFs`/双投影提供正确基座 |
 | #4 | `InterpLimits.steps` 父子/兄弟共享计数器隔离 | **已修（2026-12-26）**：`steps` 改 `Cell<u64>` per-Interp，inherit_from 不再 Rc::clone，set_max_steps 仅清自身；新增兄弟/父子隔离与嵌套 eval 累计测试。为 #9 多 agent 预算隔离前置。 |
-| #7 | `HostFs` 9 个查询默认实现 + `set_times` Unsupported 默认 | 先于 #6/#9：减少 `WtVfs`/`AgentNamespaceFs` 叶子样板并统一 stat 语义 |
+| #7 | `HostFs` 9 个查询默认实现 + `set_times` Unsupported 默认 | **已修（2026-12-26）**：查询默认由 `stat_full` 派生、`set_times` 默认 Unsupported；减少 `WtVfs`/`AgentNamespaceFs` 叶子样板并统一 stat 语义，先于 #6/#9。 |
 | #6 | `fork_child_with_vfs` 子解释器 VFS/zipfs 隔离 + safe 防逃逸骨架/白名单 | 依赖 #7；与 #9 的 agent namespace 注入配套 |
 | #5 | `exec` 收敛 `HostExec` 单一咽喉（cwd、`HostFdFs`→`host_fs`、`NativeHostExec`、`ScopedHostExec`、重定向 VFS 化） | 依赖 #3/#7；#9 M2 的 `ws run`/agent `run` 前置 |
 | #8 | `vwait` 非 `net`/wasm 空转防护 + `can_block_wait` 抽象 | 与 #9 M3 的 VFS 事件流回调解耦并行 |

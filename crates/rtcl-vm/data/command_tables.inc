@@ -321,6 +321,13 @@ static CMD_TABLE_TEST_SUPPORT: &[CmdEntry] = &[
     row! { "testsetplatform" => crate::interp::test_support::cmd_testsetplatform, Standard, None, "platform", "Set platform type" },
     row! { "testgetplatform" => crate::interp::test_support::cmd_testgetplatform, Standard, None, "", "Get platform type" },
     row! { "testbytelength" => crate::interp::test_support::cmd_testbytelength, Standard, None, "string", "Byte length" },
+    row! { "teststringbytes" => crate::interp::test_support::cmd_teststringbytes, Standard, None, "value", "Bytes in string rep" },
+    row! { "testutfnext" => crate::interp::test_support::cmd_testutfnext, Standard, None, "?-bytestring? bytes", "Tcl_UtfNext probe" },
+    row! { "testutfprev" => crate::interp::test_support::cmd_testutfprev, Standard, None, "bytes ?offset?", "Tcl_UtfPrev probe" },
+    row! { "testnumutfchars" => crate::interp::test_support::cmd_testnumutfchars, Standard, None, "bytes ?limit?", "Tcl_NumUtfChars probe" },
+    row! { "testgetunichar" => crate::interp::test_support::cmd_testgetunichar, Standard, None, "string index", "Tcl_GetUniChar probe" },
+    row! { "testfindfirst" => crate::interp::test_support::cmd_testfindfirst, Standard, None, "string ?char?", "Tcl_UtfFindFirst probe" },
+    row! { "testfindlast" => crate::interp::test_support::cmd_testfindlast, Standard, None, "string ?char?", "Tcl_UtfFindLast probe" },
 ];
 #[cfg(all(feature = "test-support", feature = "package"))]
 static CMD_TABLE_TEST_SUPPORT_PKG: &[CmdEntry] = &[

@@ -10,7 +10,7 @@
 ## 功能 / 对齐余项
 
 - [ ] **rtcl-unicode 类别/大小写表补齐到 Tcl 9.1 全集**：normalize 表已是 Unicode 18.0，probe5/6（Adlam 等）已对齐；但类别表仍是旧版子集（例：`string is alpha` 对 oracle 已认的 U+1E6C0：oracle=1 / rtcl=0）。
-- [ ] **test-support 约束解锁**：补齐 tcltest C 侧测试命令（`testobj`/`testlistapi` 等）与 `namespace import -force ::tcltest::*` 后 `info commands` 可列性；当前 acceptance 的 skipped 大头为 `testobj`(9444)、`testlistapi`(163)、`httpPipeline` 3992、`utfext` 2406 等约束跳过。
+- [ ] **test-support 约束解锁（进行中）**：已补 `teststringbytes`/`testutfnext`/`testutfprev`/`testnumutfchars`/`testgetunichar`/`testfindfirst`/`testfindlast`，`utf.test` 389/10/0、`encoding.test` 213/21/0；待补 `testencoding`（utfext 2406）、`testregexp`（reg 1115）、`testchannel`（io/chanio/ioCmd/ioTrans）、`testlistapi`（listTypes 9607）/`testobj`（abstractlist/stringObj/obj）、`serverNeeded`（httpPipeline 3992，兼容服务/慢测分段）与 `namespace import -force ::tcltest::*` 可见性。
 - [ ] **环境/平台 ERR**：`httpProxy`（访问外网超时，旧基线亦 ERR；属环境不可得）。
 
 ## 工具 / 文档余项

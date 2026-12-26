@@ -564,6 +564,26 @@ node judge/crash-wasm.mjs
 - 文档/工具：case 级 burndown、bench 基线重测、`docs/PRODUCTION.md` 对 9.1 重写；
 - 其他：C API 剩余项（`specs/TCL-CAPI-PROTOTYPE-2026-12.md` 末尾）、Tk/nsh/UI、Windows 进程模型、环境 `sysctl kernel.perf_event_paranoid` 等。
 
+### 合并需求（GitHub issues #3–#9，2026-12-26 纳入排期）
+
+| Issue | 主题 | 合并依赖/顺序 |
+|---|---|---|
+| #3 | `MountTable` 三边界缺陷（NativeFs 非根 rel、umount 后 cwd、get_leaf take 重入） | 先修底层 HostFs 路由；为 #9 的 `AgentNamespaceFs`/双投影提供正确基座 |
+| #4 | `InterpLimits.steps` 父子/兄弟共享计数器隔离 | 独立优先项；#9 多 agent 预算隔离前置 |
+| #7 | `HostFs` 9 个查询默认实现 + `set_times` Unsupported 默认 | 先于 #6/#9：减少 `WtVfs`/`AgentNamespaceFs` 叶子样板并统一 stat 语义 |
+| #6 | `fork_child_with_vfs` 子解释器 VFS/zipfs 隔离 + safe 防逃逸骨架/白名单 | 依赖 #7；与 #9 的 agent namespace 注入配套 |
+| #5 | `exec` 收敛 `HostExec` 单一咽喉（cwd、`HostFdFs`→`host_fs`、`NativeHostExec`、`ScopedHostExec`、重定向 VFS 化） | 依赖 #3/#7；#9 M2 的 `ws run`/agent `run` 前置 |
+| #8 | `vwait` 非 `net`/wasm 空转防护 + `can_block_wait` 抽象 | 与 #9 M3 的 VFS 事件流回调解耦并行 |
+| #9 | 内嵌分层 Git Worktree VFS（`rtcl-wtfs`）、`.git` gitfile、`.build` 指针、OS 投影、`ws::*`/agent 隔离 | 依赖 #3/#4/#5/#6/#7；#8 可选；按 M1（进程内 VFS）→M2（HostExec/.build）→M3（FUSE/COW/事件）落地 |
+
+### acceptance 约束兼容路线（2026-12-26 更新）
+
+- 已完成：`teststringbytes`、`testutfnext`、`testutfprev`、`testnumutfchars`、`testgetunichar`、`testfindfirst`、`testfindlast`（test-support 门控）。
+  - `utf.test`: 176 passed/223 skipped → **389 passed/10 skipped/0 failed**（余 `teststringobj` 9、`testuniclass` 1）。
+  - `encoding.test`: 212 passed/22 skipped → **213 passed/21 skipped/0 failed**（`encoding-15.3` 解锁；余 `testencoding` 16、`perf` 4、`win` 1）。
+- 下一批（按解锁收益/风险排序）：`testencoding`（utfext 2406 主因，需完整 External/Utf profile/prefix/charlimit/state 面）→ `testregexp`（reg 1115，需复用 Spencer flags/about/canmatch/expect）→ `testchannel`（io/chanio/ioCmd/ioTrans ~1000）→ `testlistapi`/`testobj`；`serverNeeded`（httpPipeline 3992，需外部 HTTP/1.1 兼容服务与慢测试分段，不放进 150s/文件 acceptance 主循环）。
+- C API 非 IR 面：优先用后续 `testencoding`/`testregexp`/`testchannel` 与 `rtcl-capi` 集成 smoke 覆盖，不以 IR/指令格式差异为豁免。
+
 ---
 
 ## 12. 立即下一步（本 GOAL 切入点）

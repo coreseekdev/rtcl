@@ -172,3 +172,349 @@ pub fn tcltest_init(interp: &mut Interp) -> Result<()> {
     interp.register_test_support();
     Ok(())
 }
+
+/// Tcl 9 内部字符串表示的字节：NUL 走 Modified-UTF-8 `C0 80`，孤立代理
+/// 回 3 字节 ED.. 形；普通码点标准 UTF-8（utf.test / encoding-15.3）。
+fn tcl_string_bytes(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() + 4);
+    for c in s.chars() {
+        if c == '\0' {
+            out.extend_from_slice(&[0xC0, 0x80]);
+        } else if let Some(sur) = rtcl_unicode::surrogate_from_internal(c) {
+            out.push(0xE0 | (sur >> 12) as u8);
+            out.push(0x80 | ((sur >> 6) & 0x3F) as u8);
+            out.push(0x80 | (sur & 0x3F) as u8);
+        } else {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    out
+}
+
+/// 值的 Tcl 字符串表示字节（C `Tcl_GetStringFromObj` 对位）：字节/原样
+/// 串 rep 保留原始字节，普通字符串走内部 Modified-UTF-8。
+fn value_tcl_bytes(v: &Value) -> Vec<u8> {
+    match v.bytes_rep() {
+        Some(b) => b.to_vec(),
+        None => tcl_string_bytes(v.as_str()),
+    }
+}
+
+const UTF_TOTAL_BYTES: [u8; 256] = {
+    let mut t = [1u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = match i {
+            0xC0 => 2,
+            0xC1 => 1,
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => 1,
+        };
+        i += 1;
+    }
+    t
+};
+
+fn utf_invalid(src: &[u8]) -> bool {
+    let b = src[0];
+    if (b & 0xC3) == 0xC0 {
+        const BOUNDS: [u8; 28] = [
+            0x80, 0x80, 0x80, 0xBF, 0x80, 0xBF, 0x80, 0xBF, 0x80, 0xBF, 0x80, 0xBF, 0x80, 0xBF,
+            0x80, 0xBF, 0xA0, 0xBF, 0x80, 0xBF, 0x80, 0xBF, 0x80, 0xBF, 0x90, 0xBF, 0x80, 0x8F,
+        ];
+        let idx = ((b - 0xC0) >> 1) as usize;
+        let next = src.get(1).copied().unwrap_or(0xA0);
+        if next < BOUNDS[idx] || next > BOUNDS[idx + 1] {
+            return true;
+        }
+    }
+    false
+}
+
+fn tcl_utf_next(src: &[u8]) -> usize {
+    let b = src.first().copied().unwrap_or(0);
+    if (b & 0xC0) == 0x80 {
+        let mut p = 1usize;
+        if src.get(p).is_some_and(|x| x & 0xC0 == 0x80) {
+            p += 1;
+            if src.get(p).is_some_and(|x| x & 0xC0 == 0x80) {
+                p += 1;
+            }
+        }
+        return p;
+    }
+    let left = UTF_TOTAL_BYTES[b as usize] as usize;
+    let mut next = 1usize;
+    let mut remaining = left - 1;
+    while remaining > 0 {
+        remaining -= 1;
+        if src.get(next).is_none_or(|x| x & 0xC0 != 0x80) {
+            return 1;
+        }
+        next += 1;
+    }
+    if next == 1 || utf_invalid(src) {
+        return 1;
+    }
+    next
+}
+
+fn tcl_utf_prev(bytes: &[u8], offset: usize) -> usize {
+    if offset <= 1 {
+        return 0;
+    }
+    let fallback = offset - 1;
+    let mut look = fallback;
+    let mut trail = 0usize;
+    loop {
+        let b = bytes[look];
+        if b < 0x80 {
+            return fallback;
+        }
+        if b >= 0xC0 {
+            if trail == 0 || trail >= UTF_TOTAL_BYTES[b as usize] as usize {
+                return fallback;
+            }
+            if utf_invalid(&bytes[look..]) {
+                return fallback;
+            }
+            return look;
+        }
+        trail += 1;
+        if look == 0 {
+            return fallback;
+        }
+        look -= 1;
+        if trail >= 4 {
+            return fallback;
+        }
+    }
+}
+
+/// `teststringbytes value` — tclTest.c TeststringbytesCmd：返回参数
+/// 字符串表示的字节序列（bytearray）。
+pub fn cmd_teststringbytes(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 2 {
+        return Err(wrong_usage(args, 2, "value"));
+    }
+    Ok(Value::from_bytes(value_tcl_bytes(&args[1])))
+}
+
+/// `testutfnext ?-bytestring? bytes` — tclTest.c TestUtfNextCmd：在带
+/// A0 护栏的缓冲区上验证 Tcl_UtfNext 的步进字节数。
+pub fn cmd_testutfnext(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 2 {
+        return Err(wrong_usage(args, 2, "?-bytestring? bytes"));
+    }
+    let raw = value_tcl_bytes(&args[1]);
+    if raw.len() > 28 {
+        return Err(Error::Msg(
+            "\"testutfnext\" can only handle 28 bytes".to_string(),
+        ));
+    }
+    let mut padded = vec![0xA0u8; raw.len() + 8];
+    padded[1..1 + raw.len()].copy_from_slice(&raw);
+    Ok(Value::from_int(tcl_utf_next(&padded[1..]) as i64))
+}
+
+/// `testutfprev bytes ?offset?` — tclTest.c TestUtfPrevCmd 对位。
+pub fn cmd_testutfprev(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(wrong_usage(args, 2, "bytes ?offset?"));
+    }
+    let raw = value_tcl_bytes(&args[1]);
+    let offset = if args.len() == 3 {
+        let s = args[2].as_str().trim();
+        let n = crate::interp::commands::list::tcl_get_int(s)
+            .ok_or_else(|| Error::Msg(format!("expected integer but got \"{}\"", s)))?;
+        if n < 0 {
+            0usize
+        } else {
+            (n as usize).min(raw.len())
+        }
+    } else {
+        raw.len()
+    };
+    Ok(Value::from_int(tcl_utf_prev(&raw, offset) as i64))
+}
+
+fn tcl_index_value(s: &str, end_value: usize) -> Option<i64> {
+    let t = s.trim();
+    if t == "end" {
+        return Some(end_value as i64);
+    }
+    for (op, base) in [("end-", end_value as i64), ("end+", end_value as i64)] {
+        if let Some(rest) = t.strip_prefix(op) {
+            let n: i64 = rest.trim().parse().ok()?;
+            return Some(if op == "end-" { base - n } else { base + n });
+        }
+    }
+    t.parse().ok()
+}
+
+fn tcl_complete(b: u8, remaining: usize) -> bool {
+    let need = match b {
+        0x80..=0xBF => 3,
+        0xC0 => 2,
+        0xC1 => 1,
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => 1,
+    };
+    remaining >= need
+}
+
+fn decode_utf_char(bytes: &[u8], i: usize) -> (u32, usize) {
+    let b = bytes.get(i).copied().unwrap_or(0);
+    let cont = |j: usize| bytes.get(j).is_some_and(|x| x & 0xC0 == 0x80);
+    match b {
+        0x00..=0x7F => (b as u32, 1),
+        0xC0 if bytes.get(i + 1) == Some(&0x80) => (0, 2),
+        0xC2..=0xDF if cont(i + 1) => (
+            (((b & 0x1F) as u32) << 6) | ((bytes[i + 1] & 0x3F) as u32),
+            2,
+        ),
+        0xE0..=0xEF if cont(i + 1) && cont(i + 2) => (
+            (((b & 0x0F) as u32) << 12)
+                | (((bytes[i + 1] & 0x3F) as u32) << 6)
+                | ((bytes[i + 2] & 0x3F) as u32),
+            3,
+        ),
+        0xF0..=0xF4 if cont(i + 1) && cont(i + 2) && cont(i + 3) => (
+            (((b & 0x07) as u32) << 18)
+                | (((bytes[i + 1] & 0x3F) as u32) << 12)
+                | (((bytes[i + 2] & 0x3F) as u32) << 6)
+                | ((bytes[i + 3] & 0x3F) as u32),
+            4,
+        ),
+        _ => (b as u32, 1),
+    }
+}
+
+/// `testnumutfchars bytes ?limit?` — tclTest.c TestNumUtfCharsCmd。
+pub fn cmd_testnumutfchars(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(wrong_usage(args, 2, "bytes ?limit?"));
+    }
+    let raw = value_tcl_bytes(&args[1]);
+    let num_bytes = raw.len();
+    let limit = if args.len() == 3 {
+        let mut lim = tcl_index_value(args[2].as_str(), num_bytes)
+            .ok_or_else(|| Error::Msg(format!("bad index \"{}\"", args[2].as_str())))?;
+        if lim > (num_bytes + 1) as i64 {
+            lim = (num_bytes + 1) as i64;
+        }
+        lim.max(0) as usize
+    } else {
+        num_bytes
+    };
+    let mut i = 0usize;
+    let mut count = 0usize;
+    while i < limit {
+        let remaining = limit - i;
+        let b = raw.get(i).copied().unwrap_or(0);
+        if tcl_complete(b, remaining) {
+            let (_, used) = decode_utf_char(&raw, i);
+            i += used.min(remaining).max(1);
+        } else {
+            i += 1;
+        }
+        count += 1;
+    }
+    Ok(Value::from_int(count as i64))
+}
+
+/// `testgetunichar string index` — tclTest.c TestGetUniCharCmd。
+pub fn cmd_testgetunichar(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 3 {
+        return Err(wrong_usage(args, 3, "string index"));
+    }
+    let idx = crate::interp::commands::list::tcl_get_int(args[2].as_str())
+        .ok_or_else(|| Error::Msg(format!("expected integer but got \"{}\"", args[2].as_str())))?;
+    if idx < 0 {
+        return Ok(Value::from_int(-1));
+    }
+    let s = args[1].as_str();
+    match s.chars().nth(idx as usize) {
+        Some(c) => Ok(Value::from_int(c as i64)),
+        None => Ok(Value::from_int(-1)),
+    }
+}
+
+fn test_find_bytes(args: &[Value], last: bool) -> Result<Value> {
+    if args.len() < 2 {
+        return Err(wrong_usage(args, 2, "string ?char?"));
+    }
+    let raw = value_tcl_bytes(&args[1]);
+    let ch = if args.len() == 3 {
+        crate::interp::commands::list::tcl_get_int(args[2].as_str()).ok_or_else(|| {
+            Error::Msg(format!("expected integer but got \"{}\"", args[2].as_str()))
+        })? as u32
+    } else {
+        -1i64 as u32
+    };
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    let mut i = 0usize;
+    let mut hit: Option<usize> = None;
+    while i <= end {
+        let (cp, used) = if i < end {
+            decode_utf_char(&raw, i)
+        } else {
+            (0u32, 1)
+        };
+        if cp == ch {
+            hit = Some(i);
+            if !last {
+                break;
+            }
+        }
+        if i >= end {
+            break;
+        }
+        i += used.max(1);
+    }
+    match hit {
+        Some(pos) => Ok(Value::from_string_bytes(raw[pos..end].to_vec())),
+        None => Ok(Value::from_str("")),
+    }
+}
+
+/// `testfindfirst string ?char?` — Tcl_UtfFindFirst 探针。
+pub fn cmd_testfindfirst(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    test_find_bytes(args, false)
+}
+
+/// `testfindlast string ?char?` — Tcl_UtfFindLast 探针。
+pub fn cmd_testfindlast(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    test_find_bytes(args, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf_next_and_prev_match_tcl_edges() {
+        assert_eq!(tcl_utf_next(&[0x41]), 1);
+        assert_eq!(tcl_utf_next(&[0xD0, 0xA0]), 2);
+        assert_eq!(tcl_utf_next(&[0xD0, 0x47]), 1);
+        assert_eq!(tcl_utf_next(&[0xE8, 0xA0, 0xA0]), 3);
+        assert_eq!(tcl_utf_next(&[0xA0, 0xA0, 0x00]), 2);
+        assert_eq!(tcl_utf_prev(b"A\xF8", 2), 1);
+        assert_eq!(tcl_utf_prev(b"A\xD0\xA0", 3), 1);
+        assert_eq!(tcl_utf_prev(b"A\xF4\x90\x80\x80", 3), 2);
+    }
+
+    #[test]
+    fn stringbytes_encodes_modified_nul() {
+        let mut interp = Interp::new();
+        let r = interp
+            .eval("binary scan [teststringbytes \\x00] H* z; set z")
+            .unwrap();
+        assert_eq!(r.as_str(), "c080");
+    }
+}

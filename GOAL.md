@@ -1,7 +1,7 @@
 # rtcl GOAL：OO 去状态化、统一页表与调用栈架构
 
 > 文档版本：2026-12-25  
-> 当前开发分支：`refactor/delete-oo-state`（HEAD `7b733a69`，已推送）  
+> 当前开发分支：`refactor/delete-oo-state`（HEAD `38602ad9`，已推送）  
 > 主线基线：`feat/wasm-world`（`13d40751`）  
 > 对照项目：Tcl 9.1.0（oracle `.refer/tcl910/inst/bin/tclsh9.1`）  
 > 主构建目标：`wasm32-unknown-unknown`，同时保持 native 测试/门禁可用  
@@ -220,7 +220,7 @@ Frame body:
 
 ---
 
-## 6. 当前基线（2026-12-26，HEAD `7b733a69`）
+## 6. 当前基线（2026-12-26，HEAD `38602ad9`）
 
 ### 6.1 分支与工作树状态
 
@@ -315,10 +315,11 @@ Frame body:
 | `7b617f00` | M2 帧栈收口补丁：可增长调用者 `return_frame` 容量按子帧弹出后的 `caller.sp` 判定（避免已满帧被子帧占位误拒）+ 单测；同步 `BYTECODE-SPEC` §7、`OO-BYTECODE-PEEL` §0.2、`P2-INTERP-COMPONENTS` §4；rtcl-vm 1008/0（frame_stack 17）；`cargo test --workspace --no-fail-fast -j 1` 全绿 |
 | `675f7b05` | M2 命名空间求值帧栈合并：`NsState.ns_frames: Vec<NsEvalFrame>` 统一 `ns_stack`/`ns_frame_ids`/`ns_level0`/`ns_call_text` 四平行向量（`NsEvalFrame { namespace, frame_id, level0, call_text }`，`push_ns_frame`/`pop_ns_frame`/`ns_depth`）；namespace eval/define body、uplevel 裁剪、协程 floor、package/event 全局快照、test_support 隔离、info/debug/TIP280 视图全部切单栈；同步 3 个 spec；rtcl-vm 1008/0、rtcl-oo 36/0、judge 97/0、probes 630/0、namespace-old 126/0、coroutine 79/3/0、namespace 310/1（已知 55.2 豁免） |
 | `7b733a69` | M2 命名空间帧栈页化：`NsState.ns_frames_page: Option<PageId>` 承载于统一 `PageTable` 的 `PageKind::Stack` typed 页（载荷 `Vec<NsEvalFrame>`），删除 `NsState` 内联帧 Vec；新增 `Interp::{ns_frames,ns_frame_count,ns_last_frame,ns_push_frame,ns_pop_frame,ns_take_frames,ns_restore_frames,ns_split_off_frames,ns_extend_frames,ns_frame_namespace,ns_replace_frame_namespace}` 页 API 并迁移 namespace/proc/coro/package/event/test_support/debug/TIP280/OO define 全链路；新增 Stack 页帧栈单测；rtcl-vm 1009/0（frame_stack 18）、rtcl-oo 36/0、judge 97/0、probes 630/0、namespace-old 126/0、coroutine 79/3/0、namespace 310/1（已知 55.2 豁免） |
+| `38602ad9` | M2 TIP280 CmdFrame 栈页化：`Interp.cmd_frames_page: Option<PageId>` 迁入统一 `PageTable` 的 `PageKind::Stack` typed 页（载荷 `Vec<tip280::CmdFrame>`），删除 `Interp.cmd_frames` 内联 Vec；新增 `Interp::{cmd_frames,cmd_frame_count,cmd_frame_top,cmd_frame_get,cmd_frames_is_empty,cmd_frames_push,cmd_frames_push_many,cmd_frame_pop,cmd_frame_top_mut,cmd_frames_take,cmd_frames_restore,cmd_frames_drain_above}` 页 API；迁移 tip280 push/pop/rebind、debug `info frame`、eval root 判定、uplevel body provenance、协程 CmdFrame 冻结/回放；新增 Stack 页 CmdFrame 单测；rtcl-vm 1010/0（frame_stack 19）、rtcl-oo 36/0、judge 97/0、probes 630/0、basic 70/77/0、info 283/5/0、coroutine 79/3/0、namespace-old 126/0、namespace 310/1（已知 55.2 豁免） |
 
 ### 6.3 当前测试/审计基线
 
-- `cargo test --release -p rtcl-vm --lib -j 2`：**1009 passed / 0 failed**（含 frame_stack 18、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1、errorCode 引用/跨 interp 派生 2、模块卸载 epoch bump 1、zlib push 缓冲注入 1、growable 操作数帧 3、ns-eval 帧栈页 1）；
+- `cargo test --release -p rtcl-vm --lib -j 2`：**1010 passed / 0 failed**（含 frame_stack 19、page_table 7、const_pool 页键 1、入口执行 1、SymStore 1、内部虚拟命令透明化 1、透明 ExtDispatch 1、errorCode 引用/跨 interp 派生 2、模块卸载 epoch bump 1、zlib push 缓冲注入 1、growable 操作数帧 3、ns-eval 帧栈页 1、CmdFrame 栈页 1）；
 - `cargo test --release -p rtcl-oo --lib -j 2`：**36 passed / 0 failed**（含 `renaming_my_hides_my_command`、`extension_info_hook_preserves_caller_site_provenance`、`internal_extension_steps_stay_out_of_exec_traces`、`namespace_eval_hides_internal_module_registers`、`destroy_unset_trace_sees_object_namespace_gone`）；
 - `bash tools/panic-surface-audit.sh`：strict（`rtcl-jit`、`rtcl-wasm`、`vendor`）**PASS**；剩余 RefCell borrow 站点 **14**（尚未清零）；
 - `bash judge/run.sh`：**97 passed / 0 failed / 0 skip**；

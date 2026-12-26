@@ -92,6 +92,7 @@
 
 - `Interp.syms` 类型由 `Rc<RefCell<StringPages>>` 改为 `SymStore` 封装，外部只经 `lookup`/`intern`/`get_owned`/`eq`/`starts_with`/`with_pages` 访问；`RuntimeShared.syms` 同步为 `SymStore`。
 - `CompileCache` 新增 `const_pool_pages: HashMap<CodeAddr, ConstPoolEntry>`；`Interp.pages` 统一页表提供 `PageId` 代际句柄、`Page.entries` 多入口与 `recycle_released` 槽位复用。
+- OO active 方法栈页改为 `PageKind::Stack` typed 页 `ActiveMethodStack`（`Deref` 到 `Vec<ActiveMethod>`），新增 `active_method_stack_lives_in_stack_page` 测试；仍未并入 `FrameStack` 帧扩展区。
 - `Interp.cmd_frames`（TIP #280 CmdFrame 栈）已迁入统一 `PageKind::Stack` 页（`cmd_frames_page`），`cmd_frame_*` 页 API 访问；debug/eval/tip280/协程冻结回放全部迁移。
 - `NsState` 的 ns-eval 四平行向量已合并为 `ns_frames_page` 统一 `PageKind::Stack` 页上的 `Vec<NsEvalFrame>`（名/frame_id/level0/call_text 同帧，push/pop/split_off/save-restore 单栈，`Interp::ns_*` 页 API 访问）。
 - `Interp.frames`/`VmState`/协程帧仍待迁入 `frame_stack` 页模型；`CallFrame` 槽与元数据暂保留在 `Vec<Box<CallFrame>>`；`frame_stack` 已增 `push_call`/`param_window`/`return_frame`/`caller`/`frame_at` 原语、按需增长操作数帧（`FrameDesc::growable`/`FRAME_FLAG_GROWABLE`）与 17 个单测。

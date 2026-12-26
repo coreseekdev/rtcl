@@ -92,10 +92,12 @@
   （含 `register_module_bytecode_service("oo.info")`、服务单元表）；后续
   迁到 `RuntimeModuleBytecode` 或等价数据表装载路径。
 - **已收口（2026-12-26）**：OO `run_define_script` 的命名空间求值作用域走核心统一 Stack 页帧栈（`Interp::ns_push_frame`/`ns_pop_frame`，页载荷 `Vec<NsEvalFrame>` 统一 ns 名/frame id/level0/call_text）。
-- `OoPages.active_page` 仍是 OO 独立 typed Data 页，尚未并入 `FrameStack`
-  帧扩展区；`CallFrame.frames`/`VmState`/协程 floor/chain 尚未切到统一
-  帧页模型；`FrameStack` 已增按需增长操作数帧（`FrameDesc::growable`）
-  及 17 个单测，为无静态 `max_stack` 的 ByteCode 帧接入准备。
+- `OoPages.active_page` 已改统一页表 `PageKind::Stack` typed 页，载荷
+  `ActiveMethodStack`（Deref 到 `Vec<ActiveMethod>`，测试断言 Stack 页存在），
+  尚未并入 `FrameStack` 帧扩展区；`CallFrame.frames`/`VmState`/协程
+  floor/chain 尚未切到统一帧页模型；`FrameStack` 已增按需增长操作数帧
+  （`FrameDesc::growable`）及 19 个单测，为无静态 `max_stack` 的
+  ByteCode 帧接入准备。
 - `channel`/`zipfs`/`host_string` 测试等仍有收口后的少量 RefCell 站点；
   `RuntimeShared.syms` 仍经共享 `Rc<RefCell<StringPages>>`。
 

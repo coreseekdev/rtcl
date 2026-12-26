@@ -586,7 +586,8 @@ pub(crate) use dispatch::cleanup_linked_cmds;
 pub(crate) use info::cmd_info_entry;
 pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use model::{
-    materialize_my_commands, oo_ctx_resume, oo_ctx_suspend, ActiveMethod, OoPages,
+    materialize_my_commands, oo_ctx_resume, oo_ctx_suspend, ActiveMethod, ActiveMethodStack,
+    OoPages,
 };
 
 use defwords::*;
@@ -1000,7 +1001,9 @@ fn register_define_word(interp: &mut Interp, key: &str, word: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_proc_memo, is_oo_cmd_key, oo_class_of, MethodDefId};
+    use super::{
+        inspect_proc_memo, is_oo_cmd_key, oo_class_of, oo_pages, ActiveMethodStack, MethodDefId,
+    };
     use rtcl_vm::interp::Interp;
 
     const CASES: &str = include_str!("../data/oo_cases.txt");
@@ -1803,6 +1806,20 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("class"));
+    }
+
+    #[test]
+    fn active_method_stack_lives_in_stack_page() {
+        let mut interp = Interp::new();
+        crate::register_and_load(&mut interp).unwrap();
+        let pages = oo_pages(&interp);
+        assert!(interp
+            .pages
+            .typed_by_id::<ActiveMethodStack>(pages.active_page)
+            .is_some());
+        assert!(interp
+            .eval("oo::class create S { method m {} { return s } }; [S new] m")
+            .is_ok());
     }
 
     #[test]
@@ -2665,7 +2682,7 @@ fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "coro_take" => {
             let state = active_stack_mut(interp)
-                .map(std::mem::take)
+                .map(|active| std::mem::take(&mut **active))
                 .unwrap_or_default();
             sync_active_tables(interp, false);
             let token = coro_store(interp, &state);
@@ -2678,7 +2695,7 @@ fn cmd_oo_internal(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let token = args.get(2).map(Value::as_str).unwrap_or("");
             if let Some(state) = coro_take_state(interp, token) {
                 if let Some(active) = active_stack_mut(interp) {
-                    *active = state;
+                    **active = state;
                 }
                 sync_active_tables(interp, true);
             }
@@ -2762,9 +2779,10 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     }
     let _ = interp
         .shared_data_or_init::<std::cell::Cell<usize>>("oo.ns_counter", || std::cell::Cell::new(0));
-    let active_page = interp
-        .pages
-        .alloc_typed_page_id(rtcl_vm::interp::PageKind::Data, Vec::<ActiveMethod>::new());
+    let active_page = interp.pages.alloc_typed_page_id(
+        rtcl_vm::interp::PageKind::Stack,
+        ActiveMethodStack::default(),
+    );
     let proc_memo_page = interp.pages.alloc_typed_page_id(
         rtcl_vm::interp::PageKind::Data,
         crate::oo::model::MethodCacheData::default(),
@@ -3041,7 +3059,7 @@ pub(crate) fn uninstall(interp: &mut Interp) {
     );
     if let Some(active) = interp
         .pages
-        .typed_mut_by_id::<Vec<ActiveMethod>>(active_page)
+        .typed_mut_by_id::<ActiveMethodStack>(active_page)
     {
         active.clear();
     }

@@ -549,6 +549,26 @@ impl PropertyStorage {
     }
 }
 
+/// OO active method 栈：统一页表 `PageKind::Stack` typed 页载荷（帧扩展区）。
+/// Deref 到 `Vec<ActiveMethod>` 保持既有序栈操作语义。
+#[derive(Default, Debug, Clone)]
+pub(crate) struct ActiveMethodStack {
+    frames: Vec<ActiveMethod>,
+}
+
+impl std::ops::Deref for ActiveMethodStack {
+    type Target = Vec<ActiveMethod>;
+    fn deref(&self) -> &Self::Target {
+        &self.frames
+    }
+}
+
+impl std::ops::DerefMut for ActiveMethodStack {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.frames
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveMethod {
     pub obj: u32,
@@ -1007,13 +1027,13 @@ pub(crate) fn active_stack(interp: &Interp) -> &[ActiveMethod] {
     let page_no = oo_pages(interp).active_page;
     interp
         .pages
-        .typed_by_id::<Vec<ActiveMethod>>(page_no)
-        .map_or(&[], Vec::as_slice)
+        .typed_by_id::<ActiveMethodStack>(page_no)
+        .map_or(&[], |stack| stack.frames.as_slice())
 }
 
-pub(crate) fn active_stack_mut(interp: &mut Interp) -> Option<&mut Vec<ActiveMethod>> {
+pub(crate) fn active_stack_mut(interp: &mut Interp) -> Option<&mut ActiveMethodStack> {
     let page_no = oo_pages(interp).active_page;
-    interp.pages.typed_mut_by_id::<Vec<ActiveMethod>>(page_no)
+    interp.pages.typed_mut_by_id::<ActiveMethodStack>(page_no)
 }
 
 pub(crate) fn take_proc_memo(interp: &mut Interp, id: MethodDefId) -> ProcMemo {

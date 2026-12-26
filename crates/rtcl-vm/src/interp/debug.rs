@@ -381,15 +381,15 @@ impl<'a> DebugView<'a> {
             .iter()
             .filter(|f| !f.is_ns_frame && !f.level_transparent)
             .count()
-            + self.interp.ns.ns_level0.len()
+            + self.interp.ns.ns_frames.len()
     }
 
     /// `info level 0` 的当前帧文本（含命名空间 eval 交错）。
     pub fn level0_current(&self) -> Option<String> {
         let frame_ns_depth = self.interp.frames.last().map(|f| f.ns_depth).unwrap_or(0);
-        if self.interp.ns.ns_stack.len() > frame_ns_depth {
-            if let Some(s) = self.interp.ns.ns_level0.last() {
-                return Some(s.clone());
+        if self.interp.ns.ns_frames.len() > frame_ns_depth {
+            if let Some(frame) = self.interp.ns.ns_frames.last() {
+                return Some(frame.level0.clone());
             }
         }
         self.interp
@@ -409,14 +409,14 @@ impl<'a> DebugView<'a> {
             if f.is_ns_frame {
                 continue;
             }
-            while consumed < f.ns_depth && consumed < self.interp.ns.ns_level0.len() {
-                entries.push(self.interp.ns.ns_level0[consumed].clone());
+            while consumed < f.ns_depth && consumed < self.interp.ns.ns_frames.len() {
+                entries.push(self.interp.ns.ns_frames[consumed].level0.clone());
                 consumed += 1;
             }
             entries.push(crate::interp::frame_level0(f));
         }
-        while consumed < self.interp.ns.ns_level0.len() {
-            entries.push(self.interp.ns.ns_level0[consumed].clone());
+        while consumed < self.interp.ns.ns_frames.len() {
+            entries.push(self.interp.ns.ns_frames[consumed].level0.clone());
             consumed += 1;
         }
         entries

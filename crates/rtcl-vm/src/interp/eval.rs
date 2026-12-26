@@ -814,12 +814,12 @@ impl Interp {
             }
         }
         let frame_ns_depth = self.frames.last().map(|f| f.ns_depth).unwrap_or(0);
-        if self.ns.ns_stack.len() > frame_ns_depth {
+        if self.ns.ns_frames.len() > frame_ns_depth {
             // 最内层作用域是 namespace eval（它的 varFrame 未随 proc
             // 帧记录）。
-            if let Some(words) = self.ns.ns_call_text.last() {
+            if let Some(frame) = self.ns.ns_frames.last() {
                 self.error_state.stack.push_call("CALL".to_string());
-                self.error_state.stack.push_call(words.clone());
+                self.error_state.stack.push_call(frame.call_text.clone());
             }
         } else if let Some(f) = self.frames.last() {
             let words = crate::interp::frame_level0(f);
@@ -1413,10 +1413,11 @@ impl Interp {
         }
         let lookup_id = self.current_namespace;
         let lookup_s = self.sym_str(lookup_id);
-        let ns_len = self.ns.ns_stack.len();
+        let ns_len = self.ns.ns_frames.len();
         let frame_depth = self.frames.last().map(|fr| fr.ns_depth).unwrap_or(0);
         let ns_idx = (ns_len > frame_depth && ns_len > 0).then(|| ns_len - 1);
-        let saved_ns = ns_idx.map(|i| std::mem::replace(&mut self.ns.ns_stack[i], lookup_s));
+        let saved_ns =
+            ns_idx.map(|i| std::mem::replace(&mut self.ns.ns_frames[i].namespace, lookup_s));
         let frame_idx =
             (ns_idx.is_none() && !self.frames.is_empty()).then(|| self.frames.len() - 1);
         let saved_frame_ns = frame_idx.map(|i| {
@@ -1427,8 +1428,8 @@ impl Interp {
         });
         let r = f(self);
         if let (Some(i), Some(old)) = (ns_idx, saved_ns) {
-            if let Some(slot) = self.ns.ns_stack.get_mut(i) {
-                *slot = old;
+            if let Some(frame) = self.ns.ns_frames.get_mut(i) {
+                frame.namespace = old;
             }
         }
         if let (Some(i), Some(old)) = (frame_idx, saved_frame_ns) {

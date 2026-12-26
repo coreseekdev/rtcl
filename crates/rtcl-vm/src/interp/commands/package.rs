@@ -907,20 +907,16 @@ fn append_script_frame(interp: &mut Interp, frame: &str) {
 /// Evaluate a `package unknown` or `package ifneeded` script at global scope
 /// (`::`, empty call frames — matching Tcl 9.1 `TCL_EVAL_GLOBAL` in `tclPkg.c`).
 fn eval_global_pkg(interp: &mut Interp, script: &str) -> Result<Value> {
-    let (saved_frames, saved_ns_stack, saved_ns_fids, saved_ns_l0) = (
+    let (saved_frames, saved_ns_frames) = (
         std::mem::take(&mut interp.frames),
-        std::mem::take(&mut interp.ns.ns_stack),
-        std::mem::take(&mut interp.ns.ns_frame_ids),
-        std::mem::take(&mut interp.ns.ns_level0),
+        std::mem::take(&mut interp.ns.ns_frames),
     );
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
     let saved_ns = interp.replace_current_namespace(interp.ns_root);
     let r = interp.eval(script);
     interp.set_current_namespace(saved_ns);
     interp.phys_call_frame = saved_phys;
-    interp.ns.ns_level0 = saved_ns_l0;
-    interp.ns.ns_frame_ids = saved_ns_fids;
-    interp.ns.ns_stack = saved_ns_stack;
+    interp.ns.ns_frames = saved_ns_frames;
     interp.frames = saved_frames;
     r
 }

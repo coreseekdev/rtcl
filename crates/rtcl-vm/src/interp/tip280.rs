@@ -491,18 +491,22 @@ impl Interp {
     // chain (`tclCmdIL.c:1409-1423`).
     ref_methods! {
         pub fn visible_var_frame_ids(s) -> Vec<u64> {
-            let mut out = Vec::with_capacity(1 + s.frames.len() + s.ns.ns_frame_ids.len());
+            let mut out = Vec::with_capacity(1 + s.frames.len() + s.ns.ns_frames.len());
             out.push(0u64);
             let mut ni = 0usize;
             for f in s.frames.iter().filter(|f| !f.is_ns_frame) {
-                let target_ns = f.ns_depth.min(s.ns.ns_frame_ids.len());
+                let target_ns = f.ns_depth.min(s.ns.ns_frames.len());
                 if target_ns > ni {
-                    out.extend_from_slice(&s.ns.ns_frame_ids[ni..target_ns]);
+                    for frame in &s.ns.ns_frames[ni..target_ns] {
+                        out.push(frame.frame_id);
+                    }
                     ni = target_ns;
                 }
                 out.push(f.frame_id);
             }
-            out.extend_from_slice(&s.ns.ns_frame_ids[ni..]);
+            for frame in &s.ns.ns_frames[ni..] {
+                out.push(frame.frame_id);
+            }
             out
         }
     }

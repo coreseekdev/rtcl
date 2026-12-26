@@ -847,7 +847,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // X15/B 批：ns 真帧不入计数（帧 + 其 scope 同一层级——原和式
     // 双计，NE-uplevel-lvl 钉形）。
     let scopes_total =
-        interp.frames.iter().filter(|f| !f.is_ns_frame).count() + interp.ns.ns_stack.len();
+        interp.frames.iter().filter(|f| !f.is_ns_frame).count() + interp.ns.ns_frames.len();
     let (num_to_pop_frames, ns_trim, target_ns, target_is_ns) = match &spec {
         LevelSpec::Abs(n, word) => {
             // `#N` names the absolute Nth scope above the global level
@@ -919,17 +919,15 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 目标是 ns eval 帧：split_off 保留到目标本体（含）——目标条目
     // 存活（info level / info level 0 可见）；仅其上的 ns eval 随帧弹出。
     let ns_keep = ns_trim + usize::from(target_is_ns);
-    let saved_ns_stack: Vec<_> = interp.ns.ns_stack.split_off(ns_keep);
-    let saved_ns_fids: Vec<_> = interp.ns.ns_frame_ids.split_off(ns_keep);
-    let saved_l0: Vec<_> = interp.ns.ns_level0.split_off(ns_keep);
+    let saved_ns_frames = interp.ns.ns_frames.split_off(ns_keep);
     let saved_ns = interp.current_namespace;
     let target_ns_sym = intern_sym(interp, &target_ns);
     interp.set_current_namespace(target_ns_sym);
     // D-3 -errorstack：uplevel 求值期间的错误日志事件记
     // `UP <framePtr.level - varFramePtr.level>`（tclsh Tcl_LogCommandInfo
     // 的 varFramePtr 分支），delta = 弹出的作用域数（proc 帧 + ns eval
-    // ——split_off 之前算，saved_ns_stack.len() 即被裁掉的数量）。
-    let up_delta = num_to_pop_frames + saved_ns_stack.len();
+    // ——split_off 之前算，saved_ns_frames.len() 即被裁掉的数量）。
+    let up_delta = num_to_pop_frames + saved_ns_frames.len();
     if up_delta > 0 {
         // (delta, 帧基)：UP 条目只在 frames.len() == 帧基（当前帧仍是
         // uplevel 帧）时记——uplevel 脚本里调用的 proc 帧记 CALL。
@@ -958,9 +956,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp.line_offset = saved_offset;
     when!(up_delta > 0, interp.error_state.stack.pop_uplevel());
     interp.set_current_namespace(saved_ns);
-    interp.ns.ns_level0.extend(saved_l0);
-    interp.ns.ns_frame_ids.extend(saved_ns_fids);
-    interp.ns.ns_stack.extend(saved_ns_stack);
+    interp.ns.ns_frames.extend(saved_ns_frames);
     interp.frames.extend(saved_frames);
     result
 }
@@ -970,11 +966,11 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// point or the ns-eval stack position plus the scope's namespace.
 fn uplevel_resolve(interp: &Interp, target: usize) -> (usize, usize, String, bool) {
     // X12 三环（oracle 位置链律，2026-12-07 归并走）：链 = 两创建序列表
-    // 的归并——ns 作用域（ns_stack 序）与 proc 帧（frames 序）交错，
+    // 的归并——ns 作用域（ns_frames 序）与 proc 帧（frames 序）交错，
     // 位置自底向顶 0..。scope si 的位置 = si + (si 前的帧数)；frame fi
     // 的位置 = fi + fi 前的作用域数（= frames[fi].ns_depth——其创建时
     // 已开 ns eval 计数 ✓ 归并不变式自洽）。
-    let ns_len = interp.ns.ns_stack.len();
+    let ns_len = interp.ns.ns_frames.len();
     let mut si = 0usize;
     let mut fi = 0usize;
     let mut pos = 0usize;
@@ -993,7 +989,7 @@ fn uplevel_resolve(interp: &Interp, target: usize) -> (usize, usize, String, boo
                 // 目标 = ns 作用域 si：其上的帧（fi..）全弹，其下作用域
                 // 全保留（oracle ln2 钉形：ln2 的 -1 帧 = `type eval
                 // line 1 cmd ln2 level 1`——level = 链位 + 1）。
-                let ns = interp.ns.ns_stack[si].clone();
+                let ns = interp.ns.ns_frames[si].namespace.clone();
                 return (interp.frames.len() - fi, si, ns, true);
             }
             si += 1;
@@ -1123,7 +1119,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     min_arity!(args, "upvar", 3, crate::interp::registry::usage("upvar"));
     let has_level = args.len().is_multiple_of(2)
         && (!interp.frames.is_empty()
-            || !interp.ns.ns_stack.is_empty()
+            || !interp.ns.ns_frames.is_empty()
             || level_shaped_global(args[1].as_str()));
     let spec = if !has_level {
         LevelSpec::Rel(1, "1".to_string())
@@ -1133,7 +1129,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Err(w) => {
                 let bad = if !w.starts_with('#')
                     && interp.frames.is_empty()
-                    && interp.ns.ns_stack.is_empty()
+                    && interp.ns.ns_frames.is_empty()
                 {
                     "1"
                 } else {
@@ -1150,7 +1146,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .iter()
         .filter(|f| !f.level_transparent)
         .count()
-        + interp.ns.ns_stack.len();
+        + interp.ns.ns_frames.len();
     let scope = match &spec {
         LevelSpec::Abs(n, w) => match *n {
             0 => TargetScope::Global,
@@ -1403,7 +1399,7 @@ enum UpvarTarget {
 /// Map a scope-chain index (bottom→top) to its upvar target.
 fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
     let mut idx = target;
-    let ns_len = interp.ns.ns_stack.len();
+    let ns_len = interp.ns.ns_frames.len();
     for i in 0..interp.frames.len() {
         let (transparent, depth) = {
             let f = &interp.frames[i];
@@ -1412,7 +1408,7 @@ fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
         continue_if!(transparent);
         let below = depth.min(ns_len);
         if idx < below {
-            let name = interp.ns.ns_stack[idx].clone();
+            let name = interp.ns.ns_frames[idx].namespace.clone();
             return UpvarTarget::Ns(intern_sym(interp, &name));
         }
         idx -= below;
@@ -1420,7 +1416,7 @@ fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
         idx -= 1;
     }
     if idx < ns_len {
-        let name = interp.ns.ns_stack[idx].clone();
+        let name = interp.ns.ns_frames[idx].namespace.clone();
         UpvarTarget::Ns(intern_sym(interp, &name))
     } else {
         UpvarTarget::GlobalNs

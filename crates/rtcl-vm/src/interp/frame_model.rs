@@ -221,7 +221,7 @@ impl Interp {
             .iter()
             .filter(|fr| !fr.is_ns_frame && !fr.level_transparent)
             .count()
-            + f.ns_depth.min(self.ns.ns_level0.len());
+            + f.ns_depth.min(self.ns.ns_frames.len());
         let proc_name = f
             .phys_proc
             .as_ref()

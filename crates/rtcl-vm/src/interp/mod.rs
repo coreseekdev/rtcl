@@ -1075,7 +1075,7 @@ pub struct Interp {
     /// specs/P2-INTERP-COMPONENTS.md §1.3；namespaces/ns_order/ns_dying/
     /// ns_resurrect_cmds/ns_zombie_children/ns_unknown/ns_command_path/
     /// ns_eval_keep/ns_eval_keep_rebuild + ns 平行四向量
-    /// ns_level0/ns_stack/ns_frame_ids/ns_call_text 十三字段一体迁入
+    /// ns_frames（NsEvalFrame 单栈）/ns 表一体迁入
     /// [`components::NsState`]，字段文档随迁——耦合族清单第 9 条）。
     pub ns: components::NsState,
     /// Var flat keys inside the pending-unset window of a teardown (tclsh
@@ -2784,7 +2784,7 @@ impl Interp {
                 }
             }
         }
-        self.ns.ns_stack.iter().any(|s| s == qualified)
+        self.ns.ns_frames.iter().any(|f| f.namespace == qualified)
     }
 
     /// Run deferred namespace teardowns whose last active scope exited.
@@ -2835,11 +2835,15 @@ impl Interp {
     /// namespace incarnation (Tcl's `NS_DYING` check in yieldto).
     pub fn current_ns_dying(&self) -> bool {
         let top_frame_ns_depth = self.frames.last().map(|f| f.ns_depth).unwrap_or(0);
-        if self.ns.ns_stack.len() > top_frame_ns_depth {
-            if let (Some(fid), Some(name)) = (self.ns.ns_frame_ids.last(), self.ns.ns_stack.last())
-            {
-                let recorded = self.ns.ns_frame_epochs.get(fid).copied().unwrap_or(0);
-                return recorded != self.ns_epoch_of(name);
+        if self.ns.ns_frames.len() > top_frame_ns_depth {
+            if let Some(frame) = self.ns.ns_frames.last() {
+                let recorded = self
+                    .ns
+                    .ns_frame_epochs
+                    .get(&frame.frame_id)
+                    .copied()
+                    .unwrap_or(0);
+                return recorded != self.ns_epoch_of(&frame.namespace);
             }
         }
         if let Some(frame) = self.frames.last() {

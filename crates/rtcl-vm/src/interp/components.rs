@@ -557,14 +557,13 @@ impl Default for CoroState {
 }
 
 /// 命名空间生命周期面（勘定报告批次 H，2026-12-14 自 Interp 迁入）。
-/// 十三字段一体（耦合族清单第 9 条 = ns 平行四向量 + 表/拆除窗口）：
+/// 十字段一体（耦合族清单第 9 条 = ns 帧栈 + 表/拆除窗口）：
 /// ns 表（`namespaces`）、创建序（`ns_order`）、两阶段拆除
 /// （`ns_dying`）、自删复活窗口（`ns_resurrect_cmds`/
 /// `ns_zombie_children`）、per-ns unknown/path（`ns_unknown`/
 /// `ns_command_path`）、存活窗口（`ns_eval_keep`/
-/// `ns_eval_keep_rebuild`）与 ns-eval 帧栈四平行向量
-/// （`ns_level0`/`ns_stack`/`ns_frame_ids`/`ns_call_text`——严格
-/// 同长同进退）。
+/// `ns_eval_keep_rebuild`）与单一 ns-eval 帧栈
+/// （`ns_frames: Vec<NsEvalFrame>`——名/frame id/level0/call_text 同帧）。
 ///
 /// 注意：`current_namespace`/`ns_root` 两个 SymId 热路径字段留置
 /// Interp 直挂（勘定报告 §1.2，205/9 处访问零间接红线）。
@@ -604,7 +603,7 @@ pub struct NsState {
     /// identity, keyed by qualified name here).
     pub ns_epochs: HashMap<String, u64>,
     /// Epoch recorded for each live `namespace eval`/define scope frame
-    /// id (`ns_frame_ids`), used by the current-namespace dying test.
+    /// id (`NsEvalFrame::frame_id`), used by the current-namespace dying test.
     pub ns_frame_epochs: HashMap<u64, u64>,
     /// 自删语境（`namespace delete [namespace current]` 后、eval 体尚
     /// 未退出）的**可复活命令名**（ns 全名 → 体帧窗口开始时在该 ns 的
@@ -628,19 +627,50 @@ pub struct NsState {
     /// C1 存活窗口（2026-12-06）：同前缀 ns-eval **重建体**入口自
     /// ns_eval_keep 移交的（键, 值快照）。
     pub ns_eval_keep_rebuild: Vec<(String, Value)>,
-    /// `info level 0` inside `namespace eval`: the ns-eval command's
-    /// source text, one entry per live `namespace eval` (tclsh's
-    /// namespace-eval varFrame is visible to `info level 0`).
-    pub ns_level0: Vec<String>,
-    /// The qualified namespace of each live `namespace eval`, parallel to
-    /// ns_level0 — uplevel's scope chain needs the target's
-    /// namespace, not just its level-0 text.
-    pub ns_stack: Vec<String>,
-    /// TIP #280 unique frame identities parallel to ns_stack.
-    pub ns_frame_ids: Vec<u64>,
-    /// 每个活动 `namespace eval` 的调用词重建文本（CALL 条目载荷；
-    /// 与 ns_stack 平行），不是 ns_level0 的源文本。
-    pub ns_call_text: Vec<String>,
+    /// 活动 `namespace eval` / define-body 作用域帧栈（单一权威：名、
+    /// TIP #280 frame id、`info level 0` 文本、CALL 条目调用词同帧）。
+    pub ns_frames: Vec<NsEvalFrame>,
+}
+
+/// 一个活动的命名空间求值作用域帧。
+#[derive(Clone)]
+pub struct NsEvalFrame {
+    /// 限定命名空间名。
+    pub namespace: String,
+    /// TIP #280 帧身份（对应 `ns_frame_epochs` 键）。
+    pub frame_id: u64,
+    /// `info level 0` 文本（ns-eval 命令源文本）。
+    pub level0: String,
+    /// CALL 条目的调用词重建文本（非 level0 源文本）。
+    pub call_text: String,
+}
+
+impl NsState {
+    #[inline]
+    pub fn push_ns_frame(
+        &mut self,
+        namespace: String,
+        frame_id: u64,
+        level0: String,
+        call_text: String,
+    ) {
+        self.ns_frames.push(NsEvalFrame {
+            namespace,
+            frame_id,
+            level0,
+            call_text,
+        });
+    }
+
+    #[inline]
+    pub fn pop_ns_frame(&mut self) {
+        self.ns_frames.pop();
+    }
+
+    #[inline]
+    pub fn ns_depth(&self) -> usize {
+        self.ns_frames.len()
+    }
 }
 
 impl Default for NsState {
@@ -669,10 +699,7 @@ impl Default for NsState {
             ns_command_path: HashMap::default(),
             ns_eval_keep: Vec::new(),
             ns_eval_keep_rebuild: Vec::new(),
-            ns_level0: Vec::new(),
-            ns_stack: Vec::new(),
-            ns_frame_ids: Vec::new(),
-            ns_call_text: Vec::new(),
+            ns_frames: Vec::new(),
         }
     }
 }

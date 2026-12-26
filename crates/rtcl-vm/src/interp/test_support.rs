@@ -81,18 +81,14 @@ pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() == 3 {
         let saved = (
             std::mem::take(&mut interp.frames),
-            std::mem::take(&mut interp.ns.ns_stack),
-            std::mem::take(&mut interp.ns.ns_frame_ids),
-            std::mem::take(&mut interp.ns.ns_level0),
+            std::mem::take(&mut interp.ns.ns_frames),
             std::mem::replace(&mut interp.phys_call_frame, (0, None, None)),
             interp.replace_current_namespace(interp.ns_root),
         );
         let r = eval(interp, cl);
-        let (frames, ns_stack, ns_frame_ids, ns_level0, phys, saved_ns) = saved;
+        let (frames, ns_frames, phys, saved_ns) = saved;
         interp.frames = frames;
-        interp.ns.ns_stack = ns_stack;
-        interp.ns.ns_frame_ids = ns_frame_ids;
-        interp.ns.ns_level0 = ns_level0;
+        interp.ns.ns_frames = ns_frames;
         interp.phys_call_frame = phys;
         interp.replace_current_namespace(saved_ns);
         return r;

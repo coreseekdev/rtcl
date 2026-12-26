@@ -590,12 +590,11 @@ fn in_ns_body_scope(
     call_text: String,
     f: impl FnOnce(&mut Interp) -> Result<Value>,
 ) -> Result<Value> {
-    interp.ns.ns_level0.push(level0_text);
     let ns_fid = interp.alloc_frame_id();
-    interp.ns.ns_stack.push(qualified.to_string());
-    interp.ns.ns_frame_ids.push(ns_fid);
+    interp
+        .ns
+        .push_ns_frame(qualified.to_string(), ns_fid, level0_text, call_text);
     interp.record_ns_frame_epoch(qualified, ns_fid);
-    interp.ns.ns_call_text.push(call_text);
     let ns_sym = interp.sym_intern(qualified);
     let prev = interp.replace_current_namespace(ns_sym);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (ns_fid, None, None));
@@ -614,10 +613,7 @@ fn in_ns_body_scope(
         interp.top_invalidate();
     }
     interp.set_current_namespace(prev);
-    interp.ns.ns_stack.pop();
-    interp.ns.ns_frame_ids.pop();
-    interp.ns.ns_level0.pop();
-    interp.ns.ns_call_text.pop();
+    interp.ns.pop_ns_frame();
     interp.finish_deferred_ns_deletes();
     result
 }
@@ -783,9 +779,9 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 出的 D-2 前缀清扫收场。
         let live_body = interp
             .ns
-            .ns_stack
+            .ns_frames
             .iter()
-            .any(|ns| ns == &qualified || ns.starts_with(&prefix));
+            .any(|f| f.namespace == qualified || f.namespace.starts_with(&prefix));
         if inside {
             interp.ns.namespaces.retain(|k, _| !in_tree(k));
         } else {

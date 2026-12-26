@@ -286,9 +286,7 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// units come back at every exit (coroutine-3.1/4.6/4.7/7.12).
 pub struct CoroFloor {
     frames: Vec<Box<crate::interp::CallFrame>>,
-    ns_stack: Vec<String>,
-    ns_frame_ids: Vec<u64>,
-    ns_level0: Vec<String>,
+    ns_frames: Vec<crate::interp::components::NsEvalFrame>,
     depth: usize,
     /// Resumer's active OO method contexts — hidden while the coroutine
     /// runs (they belong to the outer frame chain) and restored on exit.
@@ -300,9 +298,7 @@ pub struct CoroFloor {
 fn coro_floor_take(interp: &mut Interp) -> CoroFloor {
     CoroFloor {
         frames: std::mem::take(&mut interp.frames),
-        ns_stack: std::mem::take(&mut interp.ns.ns_stack),
-        ns_frame_ids: std::mem::take(&mut interp.ns.ns_frame_ids),
-        ns_level0: std::mem::take(&mut interp.ns.ns_level0),
+        ns_frames: std::mem::take(&mut interp.ns.ns_frames),
         depth: std::mem::take(&mut interp.limits.call_depth),
         ext_state: crate::interp::extensions::coro_take(interp),
         phys: std::mem::replace(&mut interp.phys_call_frame, (0, None, None)),
@@ -311,9 +307,7 @@ fn coro_floor_take(interp: &mut Interp) -> CoroFloor {
 
 fn coro_floor_restore(interp: &mut Interp, floor: CoroFloor) {
     interp.frames = floor.frames;
-    interp.ns.ns_stack = floor.ns_stack;
-    interp.ns.ns_frame_ids = floor.ns_frame_ids;
-    interp.ns.ns_level0 = floor.ns_level0;
+    interp.ns.ns_frames = floor.ns_frames;
     interp.limits.call_depth = floor.depth;
     crate::interp::extensions::coro_restore(interp, floor.ext_state);
     interp.phys_call_frame = floor.phys;
